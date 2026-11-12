@@ -81,6 +81,15 @@ func Lint(root string) []error {
 		for _, m := range lintHistory(w.History) {
 			fail("%s", m)
 		}
+		switch {
+		case w.State.ActiveRun() && (w.Claim == nil || w.Claim.LaunchID == "" || w.Attempts == nil):
+			fail("state %s needs a claim with a launch_id, and attempts", w.State)
+		case !w.State.ActiveRun() && w.Claim != nil:
+			fail("state %s must not hold a claim; only RUNNING, GATING and RETRY_ENV do", w.State)
+		}
+		if a := w.Attempts; a != nil && (a.MaxRuns < 1 || a.Runs < 0 || a.Runs > a.MaxRuns) {
+			fail("attempts runs=%d max_runs=%d out of range", a.Runs, a.MaxRuns)
+		}
 		if other, dup := seen[w.Key]; dup {
 			fail("duplicate key %q (also in %s)", w.Key, other)
 		}
