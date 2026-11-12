@@ -245,3 +245,15 @@ func Marshal(w *WorkItem) ([]byte, error) {
 	}
 	return buf.Bytes(), nil
 }
+
+var prNumberRE = regexp.MustCompile(`^[1-9][0-9]{0,9}$`)
+
+// PRInRepo reports whether pr is a pull request URL in repo. An empty repo
+// matches nothing.
+func PRInRepo(repo, pr string) bool {
+	if repo == "" {
+		return false
+	}
+	n, ok := strings.CutPrefix(pr, "https://github.com/"+repo+"/pull/")
+	return ok && prNumberRE.MatchString(n)
+}
