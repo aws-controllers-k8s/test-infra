@@ -23,14 +23,14 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// ingestScript is scripts/autopilot-ingest.sh, relative to this package.
-const ingestScript = "../../../../../../scripts/autopilot-ingest.sh"
+// dispatchScript is scripts/autopilot-dispatch.sh, relative to this package.
+const dispatchScript = "../../../../../../scripts/autopilot-dispatch.sh"
 
-// runIngestScript runs the ingest script with a fake git that, on clone,
+// runDispatchScript runs the dispatch script with a fake git that, on clone,
 // records what the askpass helper hands it and then fails, so nothing is
 // fetched. It returns the script's output and the recorded password, or ""
 // when git never ran a clone.
-func runIngestScript(t *testing.T, env ...string) (string, string) {
+func runDispatchScript(t *testing.T, env ...string) (string, string) {
 	t.Helper()
 	if _, err := exec.LookPath("sh"); err != nil {
 		t.Skip("no sh")
@@ -42,7 +42,7 @@ func runIngestScript(t *testing.T, env ...string) (string, string) {
 	bin := filepath.Join(dir, "ack-build-tools")
 	require.NoError(t, os.WriteFile(bin, []byte("#!/bin/sh\nexit 0\n"), 0o755))
 
-	cmd := exec.Command("sh", ingestScript, "aws-controllers-k8s")
+	cmd := exec.Command("sh", dispatchScript, "aws-controllers-k8s")
 	cmd.Env = append([]string{
 		"PATH=" + dir + ":" + os.Getenv("PATH"),
 		"HOME=" + dir,
@@ -60,26 +60,32 @@ func runIngestScript(t *testing.T, env ...string) (string, string) {
 	return string(out), string(got)
 }
 
-func TestIngestScriptWriteModeNeedsLedgerToken(t *testing.T) {
-	out, pass := runIngestScript(t, "AUTOPILOT_LEDGER_WRITE=true")
+func TestDispatchScriptWriteModeNeedsLedgerToken(t *testing.T) {
+	out, pass := runDispatchScript(t, "AUTOPILOT_LEDGER_WRITE=true")
 	assert.Contains(t, out, "needs AUTOPILOT_LEDGER_TOKEN")
 	assert.Empty(t, pass, "must fail before cloning")
 }
 
-func TestIngestScriptWriteModeRefusesSharedToken(t *testing.T) {
-	out, pass := runIngestScript(t, "AUTOPILOT_LEDGER_WRITE=true", "AUTOPILOT_LEDGER_TOKEN=shared-pat")
+func TestDispatchScriptWriteModeRefusesSharedToken(t *testing.T) {
+	out, pass := runDispatchScript(t, "AUTOPILOT_LEDGER_WRITE=true", "AUTOPILOT_LEDGER_TOKEN=shared-pat")
 	assert.Contains(t, out, "must not be the shared GITHUB_TOKEN")
 	assert.Empty(t, pass, "must fail before cloning")
 }
 
-func TestIngestScriptWriteModeUsesLedgerToken(t *testing.T) {
-	out, pass := runIngestScript(t, "AUTOPILOT_LEDGER_WRITE=true", "AUTOPILOT_LEDGER_TOKEN=ledger-token")
+func TestDispatchScriptWriteModeUsesLedgerToken(t *testing.T) {
+	out, pass := runDispatchScript(t, "AUTOPILOT_LEDGER_WRITE=true", "AUTOPILOT_LEDGER_TOKEN=ledger-token")
 	assert.Contains(t, out, "could not clone")
 	assert.Equal(t, "ledger-token\n", pass)
 }
 
-func TestIngestScriptDryRunUsesGitHubToken(t *testing.T) {
-	out, pass := runIngestScript(t, "AUTOPILOT_LEDGER_TOKEN=ledger-token")
+func TestDispatchScriptDryRunUsesGitHubToken(t *testing.T) {
+	out, pass := runDispatchScript(t, "AUTOPILOT_LEDGER_TOKEN=ledger-token")
 	assert.Contains(t, out, "could not clone")
 	assert.Equal(t, "shared-pat\n", pass)
+}
+
+func TestDispatchScriptCommentNeedsLedgerWrite(t *testing.T) {
+	out, pass := runDispatchScript(t, "AUTOPILOT_COMMENT=true", "AUTOPILOT_LEDGER_TOKEN=ledger-token")
+	assert.Contains(t, out, "AUTOPILOT_COMMENT=true needs AUTOPILOT_LEDGER_WRITE=true")
+	assert.Empty(t, pass, "must fail before cloning")
 }
