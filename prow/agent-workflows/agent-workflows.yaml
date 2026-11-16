@@ -9,7 +9,7 @@ workflows:
         image: ${PROW_IMAGES_REPO_URI}:add-resource-0.0.30
         command: ["/app/prow-job.sh"]
         required_args: ["service", "resource", "field"]
-        optional_args: ["model", "aws-sdk-version"]
+        optional_args: ["model", "aws-sdk-version", "work-item", "change-class"]
         environment:
             GITHUB_ORG: ${TEST_INFRA_ORG}
             GITHUB_EMAIL_PREFIX: "327606448"
@@ -48,7 +48,7 @@ workflows:
         # "./prow-job.sh" would not resolve.
         command: ["/app/prow-job.sh"]
         required_args: ["service", "resource"]
-        optional_args: ["model", "aws-sdk-version"]
+        optional_args: ["model", "aws-sdk-version", "work-item", "change-class"]
         environment:
             GITHUB_ORG: ${TEST_INFRA_ORG}
             GITHUB_EMAIL_PREFIX: "327606448"
