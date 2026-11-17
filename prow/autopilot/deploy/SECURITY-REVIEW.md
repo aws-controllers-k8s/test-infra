@@ -15,10 +15,10 @@ Nothing in this directory is deployed by Argo CD or Flux
 
 | Before | After (live) |
 |---|---|
-| The Dispatcher logs the runs it would start (shadow launcher) | It creates ProwJobs in `prow`: `agent-workflow-add-field` (config-only lane, at most 2 at once) and `autopilot-sdk-bump` (SDK-bump lane and `--mode refresh`) |
+| The Dispatcher logs the runs it would start (shadow launcher) | It creates ProwJobs in `prow`: `agent-workflow-add-field` (config-only lane, at most 2 at once), `autopilot-sdk-bump` (SDK-bump lane and `--mode refresh`) and `agent-workflow-triage` (triage lane) |
 | Runs as `periodic-service-account` | Runs as `autopilot-dispatcher` (test-pods) with the Role in `rbac.yaml` and the AWS role in `pod-identity.yaml` |
 | No cluster API calls | `create`, `get`, `list`, `patch` on `prowjobs` in `prow` |
-| No result reads | One S3 GET per finished run: `logs/<job>/<build id>/artifacts/agent-result.json`, at most 64 KiB; `s3:ListBucket` only under the two jobs' `logs/<job>/` prefixes, so a missing result is a 404 and a 403 is an error (a wrong role or bucket never reads as "the run wrote nothing") |
+| No result reads | One S3 GET per finished run: `logs/<job>/<build id>/artifacts/agent-result.json`, at most 64 KiB; `s3:ListBucket` only under the three jobs' `logs/<job>/` prefixes, so a missing result is a 404 and a 403 is an error (a wrong role or bucket never reads as "the run wrote nothing") |
 
 No listener is opened anywhere: the Dispatcher is a client of the Kubernetes
 API (pod ServiceAccount token, cluster CA, no proxy) and of S3 (SigV4 with the
@@ -61,7 +61,7 @@ namespace; no ClusterRole.
   on `prowjobs`, cluster-wide).
 - **What closes it: `admission-policy.yaml`.** A ValidatingAdmissionPolicy that
   matches only this ServiceAccount's requests (`failurePolicy: Fail`,
-  `Deny`). CREATE: only the two allowlisted job names, named by a launch id,
+  `Deny`). CREATE: only the three allowlisted job names, named by a launch id,
   labelled `ack-autopilot/managed-by=autopilot-dispatcher`; for each, exactly
   the cluster, ServiceAccount, image repository and tag prefix, command,
   secret, SecretProviderClass and volumes `prowlaunch.Build` makes; no
@@ -70,8 +70,11 @@ namespace; no ClusterRole.
   images; extra_refs only `main` of four org repos; only the annotations
   `Build` sets (Prow copies a job's annotations to its pod, so no AppArmor,
   seccomp or other pod annotation), with `karpenter.sh/do-not-disrupt` only as
-  `"true"` (both jobs carry it: API-made jobs miss Prow's
-  `default_decoration_configs`, and agent-plugin's generator sets it too).
+  `"true"` (every job it makes carries it: API-made jobs miss Prow's
+  `default_decoration_configs`, and agent-plugin's generator sets it too);
+  `agent-workflow-triage` only with no volume, no secret in its environment,
+  no extra ref and no security context, and named by a triage launch id
+  (`-t<n>`, which no other job may carry).
   UPDATE: only an abort of a running job it made (spec, labels, annotations, finalizers, ownerReferences
   and every status field but `state` and `description` unchanged; old state
   not `success`/`failure`/`aborted`/`error`; new state `aborted`).
@@ -79,10 +82,11 @@ namespace; no ClusterRole.
   against the CRD.
   `prowlaunch.TestAdmissionPolicyAllowsWhatBuildMakes` fails when `Build`
   gains an annotation or secret volume the policy does not name.
-- **Residual with the policy applied.** The token can start the two workflows
+- **Residual with the policy applied.** The token can start the three workflows
   for any args the policy does not check (service, resource, field), so a
   stolen token can start up to "add-field on any controller" runs (5 h, e2e
-  pod, ack-agent fork PAT) and sdk-bump runs (ack-bot token). It can abort
+  pod, ack-agent fork PAT), sdk-bump runs (ack-bot token) and triage runs
+  (30 min, no token, one Bedrock call each). It can abort
   only the Dispatcher's own jobs, and read their state. On this branch the
   CREATE rules still leave free: env entries with a literal value (any name,
   duplicates; for example `GH_HOST`, `HTTPS_PROXY`, `GIT_CONFIG_*`, which could
@@ -122,19 +126,30 @@ holds the token too); it never writes.
   (from `prow/agent-workflows/agent-workflows.yaml`, the same entry agent-plugin
   uses) and `sdk-bump` -> `autopilot-sdk-bump` (defined in code, kept out of
   `agent-workflows.yaml` so no `/agent` comment can start it with ack-bot's
-  token). `add-resource` and `address-feedback` are refused.
+  token), and `triage` -> `agent-workflow-triage` (from `agent-workflows.yaml`;
+  the triage lane). `add-resource` and `address-feedback` are refused.
 - **Args**: every arg must be in the workflow's `required_args`/`optional_args`
   and match a fixed shape (`prowlaunch` `validators`); `work-item` must be the
-  launch id's key hash; `change-class` must be the workflow's class. Args reach
-  the pod as container args or environment variables, never through a shell.
+  launch id's key hash; `change-class` must be the workflow's class. Triage has
+  its own shapes (`prowlaunch` `workflowValidators`: `finding-class`, any
+  lower-case detector work name, change class `config-only` or
+  `hand-written-code`). Args reach the pod as container args or environment
+  variables, never through a shell.
   An item whose args or launch id fail these checks can never launch: it is
   escalated `INVALID_LAUNCH_ARGS` at once (`dispatcher.ErrLaunchInvalid`) and
   gives its lane slot back, so it cannot hold a slot tick after tick.
 - **Names**: the job name is the launch id
-  (`autopilot-<16 hex>-g<gen>-(r<run>|f<8 hex>)`), so Launch is idempotent and
-  adopts a job only when its `ack-autopilot/request` digest matches.
-- **Golden test**: `prowlaunch.TestAddFieldMatchesAgentPlugin` and agent-plugin's
+  (`autopilot-<16 hex>-g<gen>-(r<run>|f<8 hex>|t<run>)`), so Launch is
+  idempotent and adopts a job only when its `ack-autopilot/request` digest
+  matches. A `t` id names only a triage run, and a triage run only a `t` id.
+- **Golden tests**: `prowlaunch.TestAddFieldMatchesAgentPlugin` and agent-plugin's
   `TestAutopilotGolden` pin the add-field job to what agent-plugin builds.
+  `prowlaunch.TestTriageGolden` pins the triage job, which has **no** secrets
+  volume, secret env, extra ref or privilege (`NewCatalog` refuses a triage
+  entry with any of them, and the admission policy denies such a pod).
+- **Residual**: a team member's `/agent triage` through agent-plugin still gets
+  the `agent-secrets` volume (agent-plugin's generator mounts it on every pod);
+  the Dispatcher never reconciles such a run.
 
 ## Log censoring
 
@@ -176,7 +191,10 @@ its hash). The Dispatcher:
   as a run's own failure, so it counts against `max_runs_per_item` with no
   back-off; only a missing file or a job Prow could not run backs off, and a
   newer schema escalates as `RESULT_SCHEMA_UNSUPPORTED`;
-- keeps only token-shaped reasons and PR links in the item's repo.
+- keeps only token-shaped reasons and PR links in the item's repo;
+- reads a triage verdict only after the cross-check passes, and checks it
+  again with `dispatcher.ParseTriage`, which fails closed to `undecided`; the
+  worst case is a wrong proposal that waits for a maintainer.
 
 Residual: an agent, or any job that can write the bucket, can still make a
 failed run look like a different failure, send an item to a person early, or
@@ -209,14 +227,16 @@ minutes), and the inventory counts it against the caps.
 | `AUTOPILOT_SDK_BUMP_WRITE_ENABLED` in `autopilot-dispatch.tpl` | test-infra PR | not `"true"`: sdk-bump runs (bump and refresh) are dry runs; nothing pushed, no PR edited |
 | `launcher: shadow` in `policy/autopilot.yaml` | ack-private PR | no runs start; runs in flight report unknown and are reaped after deadline + grace |
 | `paused: true` | ack-private PR | no launches (runs in flight continue) |
-| `abort_inflight: true` | ack-private PR | every run in flight (and every orphan) is aborted on the next tick, its item ESCALATED `ABORTED_BY_POLICY`; nothing launches |
+| `abort_inflight: true` | ack-private PR | every run in flight (and every orphan) is aborted on the next tick, its item ESCALATED `ABORTED_BY_POLICY`; every triage run in flight is aborted too (its item returns to `DETECTED`, `TRIAGE_FAILED ABORTED_BY_POLICY`); nothing launches |
 | `paused_repos`, `services` | ack-private PR | per repo / per service |
 | delete the RoleBinding | cluster admin | every create, read and abort fails; the tick reports problems and changes nothing |
 
 Caps (`policy/budgets.yaml`) plus a code ceiling: the config-only
 lane never runs more than 2 at once whatever the budgets say. Runs in flight
 that no item claims (a lost ledger push) are counted against the caps, and if
-the run list cannot be read, nothing launches. A tick is at most 30 minutes
+the run list cannot be read, nothing launches. Triage has its own caps
+(`policy/triage.yaml`, default 1 at once and 10 a day); without that file no
+triage run starts. A tick is at most 30 minutes
 apart, so the time to stop everything is one tick after the switch merges.
 
 ## Blast radius (worst case per lane, Phase 1 caps)
@@ -226,6 +246,7 @@ apart, so the time to stop everything is one tick after the switch merges.
 | config-only (add-field) | 2 | bounded by caps and `max_runs_per_item` | 5 h privileged e2e pod on the build cluster, not evicted by Karpenter (`do-not-disrupt`); push to the ack-agent fork; open a PR (human-merge); real-AWS e2e in the agent test account |
 | SDK-bump | 1 per repo | 5 (`max_sdk_bump_launches_per_day`) | 3 h on 8 CPU / 8 Gi, not evicted by Karpenter (`do-not-disrupt`); with `AUTOPILOT_SDK_BUMP_WRITE_ENABLED`, push `autopilot/<svc>/sdk-bump` with ack-bot's token and open a draft PR |
 | sdk-bump refresh | 1 per bump (none while one is in flight); outside the caps | one per change of a bump's dependents, plus at most 2 retries of a failed one | 30 min on 2 CPU / 4 Gi; with `AUTOPILOT_SDK_BUMP_WRITE_ENABLED`, edit the bump PR's body, labels, status and draft state |
+| triage | 1 (max_concurrent_triage_runs) | 10 (max_triage_launches_per_day) | 30-min unprivileged pod on the build cluster as workflow-runner; no GitHub token or secrets volume; reads public GitHub; one tool-less Bedrock Converse call through workflow-runner's Pod Identity (which can do more than that); writes only agent-result.json |
 
 All PRs stay human-merge (Phases 1-4); the org rulesets make that a control.
 
