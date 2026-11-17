@@ -912,3 +912,9 @@ func TestReadResult(t *testing.T) {
 	require.NoError(t, readResult("dispatcher/testdata/agent-result-v1.json", "", &out))
 	assert.Contains(t, out.String(), `outcome="pr_opened"`)
 }
+
+func TestReadResultAcceptsTheSDKBumpGolden(t *testing.T) {
+	var out bytes.Buffer
+	require.NoError(t, readResult("sdkbump/testdata/agent-result-sdk-bump-v1.json", "sha256:0123456789abcdef", &out))
+	assert.Contains(t, out.String(), "pr_opened")
+}
