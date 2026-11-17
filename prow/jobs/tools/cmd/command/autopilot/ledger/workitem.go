@@ -237,11 +237,13 @@ type WorkItem struct {
 	// NotBefore (RFC 3339 UTC) is the earliest time the Dispatcher may launch
 	// the item: the back-off after an infrastructure failure. Only a QUEUED
 	// item has one.
-	NotBefore string       `json:"not_before,omitempty"`
-	Links     Links        `json:"links"`
-	Claim     *Claim       `json:"claim,omitempty"`
-	Verdict   *Verdict     `json:"verdict"`
-	History   []Transition `json:"history"`
+	NotBefore string   `json:"not_before,omitempty"`
+	Links     Links    `json:"links"`
+	Claim     *Claim   `json:"claim,omitempty"`
+	Verdict   *Verdict `json:"verdict"`
+	// Triage is the triage workflow's record; needs-config items only.
+	Triage  *Triage      `json:"triage,omitempty"`
+	History []Transition `json:"history"`
 }
 
 // KeyHash is the short, stable id of a key: "sha256:" and 16 hex digits.
