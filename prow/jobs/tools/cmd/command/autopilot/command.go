@@ -54,6 +54,9 @@ type ingestOptions struct {
 	// alias in it whose members' /autopilot commands count.
 	OwnersAliases, TeamAlias string
 	DryRun                   bool
+	// TestInfraDir is the test-infra checkout the prow launcher reads
+	// (dispatch only).
+	TestInfraDir string
 }
 
 // validate rejects empty values. MarkFlagRequired only checks that a flag was
@@ -321,11 +324,13 @@ var dispatchCmd = &cobra.Command{
 	Long: `Ingests detect-api-changes issues (read-only, as ingest-issues does), then
 reconciles finished runs, routes items through the state machine, applies the
 caps in policy/budgets.yaml and launches with the launcher policy/autopilot.yaml
-names (only "shadow", which starts nothing). Saves and lints the ledger unless
---dry-run. Like ingest-issues, it fails when issues were read but none came
-from --bot-login, and a dry run fails if a second ingest would change anything.
-Tick problems (unreadable run status, launch errors) are printed and counted
-but do not fail the command. The GitHub token is read from GITHUB_TOKEN.`,
+names: "shadow" starts nothing; "prow" creates ProwJobs, and only when
+AUTOPILOT_LAUNCHER_ENABLED=true and --test-infra-dir is given. --dry-run never
+starts or aborts a run. Saves and lints the ledger unless --dry-run. Like
+ingest-issues, it fails when issues were read but none came from --bot-login,
+and a dry run fails if a second ingest would change anything. Tick problems
+(unreadable run status, launch errors) are printed and counted but do not fail
+the command. The GitHub token is read from GITHUB_TOKEN.`,
 	RunE: func(cmd *cobra.Command, _ []string) error {
 		client, err := githubClient()
 		if err != nil {
@@ -387,7 +392,7 @@ func dispatch(ctx context.Context, client *github.Client, o ingestOptions, now t
 	cfg := dispatcher.Config{Now: now, DryRun: o.DryRun}
 	if pol, perr := policy.Load(o.LedgerDir); perr != nil {
 		cfg.PolicyErr = perr
-	} else if l, lerr := dispatcher.NewLauncher(pol); lerr != nil {
+	} else if l, lerr := launcherFor(ctx, pol, o.TestInfraDir, getenv); lerr != nil {
 		cfg.PolicyErr = lerr
 	} else {
 		cfg.Policy, cfg.Launcher = &pol, l
