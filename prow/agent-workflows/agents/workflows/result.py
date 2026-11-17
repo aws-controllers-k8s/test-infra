@@ -40,8 +40,11 @@ from pathlib import Path
 
 SCHEMA = "ack.autopilot.result/v1"
 # Every workflow that writes a result. A new one must be added here: the
-# writer and the shared golden tests refuse an unknown one.
-WORKFLOWS = ("add-resource", "add-field", "address-feedback")
+# writer and the shared golden tests refuse an unknown one. sdk-bump
+# is written by Go (ack-build-tools autopilot sdk-bump,
+# autopilot/sdkbump/result.go) with the same bytes;
+# tests/test_roles_offline.py checks its golden file here.
+WORKFLOWS = ("add-resource", "add-field", "address-feedback", "sdk-bump")
 # The outcomes a run can report, plus pr_opened (a run that left a PR
 # for review) and pr_updated (address-feedback pushed to an existing PR).
 OUTCOMES = frozenset({

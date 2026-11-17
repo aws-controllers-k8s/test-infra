@@ -54,6 +54,12 @@ workflow faked. It needs bash 4 or later (macOS `/bin/bash` is 3.2): it finds
 one on `PATH` or under `brew --prefix`, or set `ACK_TEST_BASH`, and skips
 otherwise.
 
+The sdk-bump workflow (no LLM; `ack-build-tools autopilot sdk-bump`)
+writes the same file from Go, with the same bytes `result.py` would write
+(`autopilot/sdkbump/testdata/agent-result-sdk-bump-v1.json` is checked by
+both test suites). It does not run `prow-job.sh` or `validation.py`; the Go
+command validates its own inputs with the same rules.
+
 ## Running locally
 
 Prerequisites: Python 3.10+ (the job image uses 3.12), [uv](https://github.com/astral-sh/uv), AWS
