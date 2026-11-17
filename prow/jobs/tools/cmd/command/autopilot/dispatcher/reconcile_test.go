@@ -448,7 +448,10 @@ func TestReconcileGoldenResults(t *testing.T) {
 	assert.ErrorContains(t, err, "work item")
 	r, err := ParseResultAny(data)
 	require.NoError(t, err)
-	assert.Equal(t, RunResult{Outcome: OutcomeNoChange, Reason: "NO_CODE_CHANGE"}, r)
+	assert.Equal(t, RunResult{
+		Outcome: OutcomeNoChange, Reason: "NO_CODE_CHANGE",
+		Workflow: "add-field", ProwJobID: "b2f1c3d4-0000-4000-8000-000000000001",
+	}, r)
 }
 
 func TestApplySDKBumpOutcomes(t *testing.T) {
