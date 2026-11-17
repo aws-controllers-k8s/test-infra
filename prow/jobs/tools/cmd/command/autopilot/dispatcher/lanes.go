@@ -65,6 +65,7 @@ var lanes = map[string]lane{
 }
 
 // skipsTriage holds the change classes that go from DETECTED straight to
-// TRIAGED. Every other class waits in DETECTED for the triage workflow,
-// which is not built yet.
+// TRIAGED. Every other class waits in DETECTED for triage:
+// needs-config items for the mode-api triage lane (triageHold), other
+// classes as awaiting-triage.
 var skipsTriage = map[string]bool{"SDK-bump": true}
