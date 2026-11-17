@@ -98,7 +98,6 @@ func TestRejectWithADecisionIsAMaintainersDecision(t *testing.T) {
 func TestBareRejectHoldsUntilADecidingReply(t *testing.T) {
 	// route moves a TRIAGED needs-config item on whether or not it
 	// is decided, so nothing holds it as triage-rejected yet.
-	t.Skip("route does not hold triage-rejected items yet; remove this skip once it does")
 	w := proposed(t, needsConfig(fieldKey, "config-only", "create-only"), ledger.DecisionFieldHook)
 	items := ledgerOf(item(bumpKey, "SDK-bump", ledger.Queued), w)
 	applyTriageCommands(items, cmds(reply(w, 1, "reject", "")), replyTS)
