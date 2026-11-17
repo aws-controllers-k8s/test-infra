@@ -40,6 +40,7 @@ type JobsConfig struct {
 	IRSTestServices               []string `yaml:"irs_test_services"`
 	IgnoreFieldDriftTestServices  []string `yaml:"ignore_field_drift_test_services"`
 	ChainsawTestServices          []string `yaml:"chainsaw_test_services"`
+	AutopilotSDKBumpServices      []string `yaml:"autopilot_sdk_bump_services"` // autopilot-sdk-bump-<service> periodic, a dry run unless its write flag is flipped; empty in Phase 1
 	SoakTestOnReleaseServiceNames []string `yaml:"soak_test_on_release_service_names"`
 	CodegenPresubmitServices      []string `yaml:"code_gen_presubmit_services"`
 	RuntimePresubmitServices      []string `yaml:"runtime_presubmit_services"`
