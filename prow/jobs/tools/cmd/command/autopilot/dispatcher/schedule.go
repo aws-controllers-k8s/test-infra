@@ -51,7 +51,22 @@ const (
 	// CapRetryBackoff: the item's not-before time (back-off after an
 	// infrastructure failure) has not passed.
 	CapRetryBackoff = "RETRY_BACKOFF"
+	// CapNewResourceOff: policy/new-resource.yaml is missing or not enabled.
+	CapNewResourceOff = "new-resource-off"
+	// CapNewResourceDaily and CapNewResourceOpenPR are policy/new-resource.yaml
+	// max_launches_per_day (org-wide) and max_open_prs_per_repo.
+	CapNewResourceDaily  = "new-resource max_launches_per_day"
+	CapNewResourceOpenPR = "new-resource max_open_prs_per_repo"
+	// CapRuntimeRelease: an ack-bot runtime-release PR (head ack-bot/rt-*)
+	// opened in the last RuntimeReleaseBackoff is open in the repo
+	// (conflict avoidance).
+	CapRuntimeRelease = "runtime-release-open"
 )
+
+// RuntimeReleaseBackoff bounds the runtime-release back-off: a runtime PR
+// older than this no longer holds the repo, so a repo whose runtime PR stays
+// open for weeks is not starved.
+const RuntimeReleaseBackoff = 7 * 24 * time.Hour
 
 // candidate is a QUEUED item schedule picked, with its lane.
 type candidate struct {
@@ -106,9 +121,9 @@ func newLoad(items map[string]*ledger.WorkItem, b policy.Budgets, now time.Time,
 		if w.State.OpenPR() {
 			l.openPRs[w.Repo+"|"+w.ChangeClass]++
 		}
-		// A run of a human-merge item will open a PR that needs a human, so
-		// active runs count against review backpressure too.
-		if w.AutonomyLevel == "human-merge" && (w.State.ActiveRun() || (w.State.OpenPR() && w.State != ledger.MergeSoak)) {
+		// A run of a human-merge or draft item will open a PR that needs a
+		// human, so active runs count against review backpressure too.
+		if needsReview(w) && (w.State.ActiveRun() || (w.State.OpenPR() && w.State != ledger.MergeSoak)) {
 			l.awaitingReview++
 		}
 		for _, h := range w.History {
@@ -139,9 +154,15 @@ func (l *load) add(w *ledger.WorkItem, ln lane, b policy.Budgets) {
 	if b.Expensive(w.Service) {
 		l.expensiveToday[w.Service]++
 	}
-	if w.AutonomyLevel == "human-merge" {
+	if needsReview(w) {
 		l.awaitingReview++
 	}
+}
+
+// needsReview reports whether the item's PR waits for a person: human-merge,
+// and draft (new-resource PRs get their API review on the draft).
+func needsReview(w *ledger.WorkItem) bool {
+	return w.AutonomyLevel == "human-merge" || w.AutonomyLevel == "draft"
 }
 
 // schedule picks the QUEUED items to launch this tick, in launch order, and
@@ -157,6 +178,12 @@ func schedule(items map[string]*ledger.WorkItem, p policy.Policy, now time.Time)
 // adopts the running job, so picking it starts nothing, and its run must be
 // counted before anything else is weighed.
 func scheduleWith(items map[string]*ledger.WorkItem, p policy.Policy, now time.Time, orphans []ActiveJob, adopt map[string]bool) ([]candidate, []capped) {
+	return scheduleHeld(items, p, now, orphans, adopt, nil)
+}
+
+// scheduleHeld is scheduleWith plus the repos where a runtime-release PR is
+// open (CapRuntimeRelease).
+func scheduleHeld(items map[string]*ledger.WorkItem, p policy.Policy, now time.Time, orphans []ActiveJob, adopt map[string]bool, runtimeRelease map[string]bool) ([]candidate, []capped) {
 	sw, b := p.Switches, p.Budgets
 	lastVisit := map[string]string{}
 	var queue []*ledger.WorkItem
@@ -236,10 +263,19 @@ func scheduleWith(items map[string]*ledger.WorkItem, p policy.Policy, now time.T
 			cap = CapRetryBackoff
 		case runs >= maxRuns:
 			cap = CapRuns
+		case w.ChangeClass == "new-resource" && !p.NewResourceEnabled():
+			cap = CapNewResourceOff
 		case adopt[nextLaunchID(w)]:
 			// Already running: no load cap applies.
 		case l.runsPerRepo[w.Repo] >= b.MaxConcurrentRunsPerRepo || l.busyServices[w.Service]:
 			cap = CapRepoBusy
+		case runtimeRelease[w.Repo]:
+			cap = CapRuntimeRelease
+		// The owner's new-resource caps hold in every band.
+		case w.ChangeClass == "new-resource" && l.launchesToday["new-resource"] >= p.NewResource.MaxLaunchesPerDay:
+			cap = CapNewResourceDaily
+		case w.ChangeClass == "new-resource" && l.openPRs[w.Repo+"|new-resource"] >= p.NewResource.MaxOpenPRsPerRepo:
+			cap = CapNewResourceOpenPR
 		case ln.LLM && l.llmRuns >= b.MaxConcurrentLLMRuns:
 			cap = CapLLM
 		case ln.MaxRunning > 0 && l.laneRuns[ln.Workflow] >= ln.MaxRunning:
@@ -250,7 +286,7 @@ func scheduleWith(items map[string]*ledger.WorkItem, p policy.Policy, now time.T
 			cap = CapOpenPRs
 		case perClass && w.ChangeClass == "SDK-bump" && l.launchesToday["SDK-bump"] >= b.MaxSDKBumpLaunchesPerDay:
 			cap = CapSDKBumpDaily
-		case w.AutonomyLevel == "human-merge" && l.awaitingReview >= b.MaxPRsAwaitingReview:
+		case needsReview(w) && l.awaitingReview >= b.MaxPRsAwaitingReview:
 			cap = CapReview
 		case w.ChangeClass == "SDK-bump" && w.AutonomyLevel == "human-merge" && reserve > 0 &&
 			l.awaitingReview >= b.MaxPRsAwaitingReview-reserve:
