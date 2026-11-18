@@ -15,6 +15,7 @@ package autopilot
 
 import (
 	"context"
+	"crypto/ed25519"
 	"errors"
 	"fmt"
 	"io"
@@ -45,7 +46,7 @@ type dodFlags struct {
 	codegenDir, runtimeDir, ackGenerate, crdCompat, sdkModel        string
 	cacheDir, prBody, output, verdictOut, trailerOut                string
 	checks, delegatedRef, execResultOut                             string
-	buildSandbox                                                    string
+	buildSandbox, signKey, signatureOut                             string
 	timeout                                                         time.Duration
 }
 
@@ -151,6 +152,8 @@ func init() {
 	f.StringVar(&dodOpts.delegatedRef, "delegated-ref", "", "with --checks static: where the delegated checks run, recorded as delegated_ref")
 	f.StringVar(&dodOpts.execResultOut, "exec-result-out", "", "with --checks exec: write the unsigned exec result here")
 	f.StringVar(&dodOpts.buildSandbox, "build-sandbox", "", "run every build step as <path> go <args> (an unprivileged sandbox); a sandbox that cannot run fails the build check")
+	f.StringVar(&dodOpts.signKey, "sign-key", "", "Ed25519 seed file (base64, mode 0600 or tighter) to sign the verdict bytes with; needs --signature-out")
+	f.StringVar(&dodOpts.signatureOut, "signature-out", "", "write the verdict's signature (base64) here; needs --sign-key")
 	f.DurationVar(&dodOpts.timeout, "timeout", 90*time.Minute, "give up (exit 2) after this long")
 	for _, name := range []string{"service", "base-ref", "change-class"} {
 		_ = dodCmd.MarkFlagRequired(name)
@@ -191,6 +194,20 @@ func runDod(ctx context.Context, f dodFlags, stdin io.Reader, out, errw io.Write
 		return noVerdict(errors.New("--checks exec writes no verdict: give --exec-result-out, not --verdict-out or --trailer-out"))
 	case !exec && f.execResultOut != "":
 		return noVerdict(errors.New("--exec-result-out needs --checks exec"))
+	case exec && (f.signKey != "" || f.signatureOut != ""):
+		return noVerdict(errors.New("--checks exec writes no verdict to sign: no --sign-key or --signature-out"))
+	}
+	if (f.signKey == "") != (f.signatureOut == "") {
+		return noVerdict(errors.New("give both --sign-key and --signature-out, or neither"))
+	}
+	// Load the key before the run: a key that cannot sign is no verdict.
+	var signKey ed25519.PrivateKey
+	if f.signKey != "" {
+		k, err := dod.LoadSigningKey(f.signKey)
+		if err != nil {
+			return noVerdict(err)
+		}
+		signKey = k
 	}
 	o := dod.Options{
 		RepoDir: f.repoDir, Repo: f.repo, Service: f.service, BaseRef: f.baseRef, HeadRef: f.headRef,
@@ -233,6 +250,11 @@ func runDod(ctx context.Context, f dodFlags, stdin io.Reader, out, errw io.Write
 	}
 	if f.verdictOut != "" {
 		if err := os.WriteFile(f.verdictOut, b, 0o644); err != nil {
+			return noVerdict(err)
+		}
+	}
+	if signKey != nil {
+		if err := os.WriteFile(f.signatureOut, dod.Sign(signKey, b), 0o644); err != nil {
 			return noVerdict(err)
 		}
 	}
