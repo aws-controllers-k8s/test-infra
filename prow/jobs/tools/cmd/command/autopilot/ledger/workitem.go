@@ -47,10 +47,13 @@ func ControllerRepo(service string) string {
 type State string
 
 const (
-	Detected    State = "DETECTED"
-	Triaged     State = "TRIAGED"
-	Queued      State = "QUEUED"
-	Blocked     State = "BLOCKED"
+	Detected State = "DETECTED"
+	Triaged  State = "TRIAGED"
+	Queued   State = "QUEUED"
+	Blocked  State = "BLOCKED"
+	// PlanPending is no longer entered (no plan gate since 2026-11-17); it
+	// stays so ledgers that hold it still load, and route moves such an item
+	// on to TRIAGED.
 	PlanPending State = "PLAN_PENDING"
 	Running     State = "RUNNING"
 	Gating      State = "GATING"
@@ -242,7 +245,11 @@ type WorkItem struct {
 	Claim     *Claim   `json:"claim,omitempty"`
 	Verdict   *Verdict `json:"verdict"`
 	// Triage is the triage workflow's record; needs-config items only.
-	Triage  *Triage      `json:"triage,omitempty"`
+	Triage *Triage `json:"triage,omitempty"`
+	// Gate is the last GATING pass and Review the PR's human outcome
+	// so far. Only items with a PR have them.
+	Gate    *Gate        `json:"gate,omitempty"`
+	Review  *Review      `json:"review,omitempty"`
 	History []Transition `json:"history"`
 }
 
