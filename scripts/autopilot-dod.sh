@@ -54,6 +54,19 @@
 #                              static only: where the delegated checks run,
 #                              recorded in the verdict (dod --delegated-ref)
 #
+# Dispatched mode: the Dispatcher's autopilot-dod job is a periodic with the
+# controller at main as an extra ref, so Prow sets no PULL_* variables and
+# JOB_SPEC has no refs. It passes the PR instead, all read from the GitHub API:
+#   AUTOPILOT_DOD_PR           PR number
+#   AUTOPILOT_DOD_HEAD_SHA     the PR head to gate (40 hex)
+#   AUTOPILOT_DOD_BASE_SHA     the PR's base commit (40 hex)
+#   AUTOPILOT_DOD_PR_AUTHOR    the PR author's login
+#   TEST_INFRA_ORG             the org of the controller repo (default
+#                              aws-controllers-k8s); the repo is
+#                              <SERVICE>-controller
+# The script fetches pull/<pr>/head and gives no verdict (exit 2) unless it is
+# AUTOPILOT_DOD_HEAD_SHA: the head moved, and the Dispatcher gates the new one.
+#
 # dod itself needs no credentials, but with all or exec the build check runs
 # the PR's code (go build/vet/test) with whatever the caller's environment
 # holds, in the same container that writes the verdict or exec result. An
@@ -80,23 +93,42 @@ if [ -n "${AUTOPILOT_DOD_ACK_GENERATE:-}" ] && [ -n "${AUTOPILOT_DOD_CRD_COMPAT_
   die "give AUTOPILOT_DOD_ACK_GENERATE or AUTOPILOT_DOD_CRD_COMPAT_JSON, not both"
 fi
 [ -n "${SERVICE:-}" ] || die "SERVICE must be set"
-[ -n "${PULL_BASE_SHA:-}" ] || die "PULL_BASE_SHA must be set"
+[ -n "${PULL_BASE_SHA:-}${AUTOPILOT_DOD_HEAD_SHA:-}" ] || die "PULL_BASE_SHA must be set"
 TARGET_DIR="$WORKSPACE_DIR/${SERVICE}-controller"
 ARTIFACTS="${ARTIFACTS:-/tmp/artifacts}"
 mkdir -p "$ARTIFACTS"
 
+ORG="${TEST_INFRA_ORG:-aws-controllers-k8s}"
+if [ -n "${AUTOPILOT_DOD_HEAD_SHA:-}" ]; then
+  [[ "${AUTOPILOT_DOD_PR:-}" =~ ^[1-9][0-9]{0,9}$ ]] || die "AUTOPILOT_DOD_PR must be a PR number"
+  [[ "$AUTOPILOT_DOD_HEAD_SHA" =~ ^[0-9a-f]{40}$ ]] || die "AUTOPILOT_DOD_HEAD_SHA must be a full commit SHA"
+  [[ "${AUTOPILOT_DOD_BASE_SHA:-}" =~ ^[0-9a-f]{40}$ ]] || die "AUTOPILOT_DOD_BASE_SHA must be a full commit SHA"
+  [[ "${AUTOPILOT_DOD_PR_AUTHOR:-}" =~ ^[A-Za-z0-9][A-Za-z0-9-]{0,38}$ ]] || die "AUTOPILOT_DOD_PR_AUTHOR must be a GitHub login"
+  [[ "$ORG" =~ ^[A-Za-z0-9][A-Za-z0-9-]{0,38}$ ]] || die "TEST_INFRA_ORG must be a GitHub org"
+  git -C "$TARGET_DIR" fetch --quiet --no-tags origin "pull/${AUTOPILOT_DOD_PR}/head" || die "could not fetch pull/${AUTOPILOT_DOD_PR}/head"
+  fetched="$(git -C "$TARGET_DIR" rev-parse FETCH_HEAD)"
+  [ "$fetched" = "$AUTOPILOT_DOD_HEAD_SHA" ] || die "pull/${AUTOPILOT_DOD_PR}/head is $fetched, not $AUTOPILOT_DOD_HEAD_SHA: the head moved"
+  git -C "$TARGET_DIR" cat-file -e "${AUTOPILOT_DOD_BASE_SHA}^{commit}" || die "base $AUTOPILOT_DOD_BASE_SHA is not in the controller checkout"
+  PULL_PULL_SHA="$AUTOPILOT_DOD_HEAD_SHA"
+  PULL_BASE_SHA="$AUTOPILOT_DOD_BASE_SHA"
+  PR_AUTHOR="$AUTOPILOT_DOD_PR_AUTHOR"
+  PR_NUMBER="$AUTOPILOT_DOD_PR"
+  REPO="${SERVICE}-controller"
+fi
 [ -n "${PULL_PULL_SHA:-}" ] || die "PULL_PULL_SHA must be set"
 [ -n "${AUTOPILOT_DOD_CLASS:-}" ] || die "AUTOPILOT_DOD_CLASS must be set (from the ledger)"
 [ -n "${AUTOPILOT_DOD_WORK_ITEM:-}" ] || die "AUTOPILOT_DOD_WORK_ITEM must be set (from the ledger)"
-PR_AUTHOR="$(jq -r '.refs.pulls[0].author // empty' <<<"${JOB_SPEC:-}")" || die "JOB_SPEC is not JSON"
-[ -n "$PR_AUTHOR" ] || die "JOB_SPEC has no PR author"
-PR_NUMBER="$(jq -r '.refs.pulls[0].number // empty' <<<"${JOB_SPEC:-}")"
-# The repository Prow checked out, never a hard-coded org (a fork's Prow).
-ORG="$(jq -r '.refs.org // empty' <<<"${JOB_SPEC:-}")"
-REPO="$(jq -r '.refs.repo // empty' <<<"${JOB_SPEC:-}")"
-name_re='^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$'
-[[ "$ORG" =~ $name_re ]] || die "JOB_SPEC .refs.org ${ORG@Q} is not a GitHub owner"
-[[ "$REPO" =~ $name_re ]] || die "JOB_SPEC .refs.repo ${REPO@Q} is not a GitHub repository"
+if [ -z "${AUTOPILOT_DOD_HEAD_SHA:-}" ]; then
+  PR_AUTHOR="$(jq -r '.refs.pulls[0].author // empty' <<<"${JOB_SPEC:-}")" || die "JOB_SPEC is not JSON"
+  [ -n "$PR_AUTHOR" ] || die "JOB_SPEC has no PR author"
+  PR_NUMBER="$(jq -r '.refs.pulls[0].number // empty' <<<"${JOB_SPEC:-}")"
+  # The repository Prow checked out, never a hard-coded org (a fork's Prow).
+  ORG="$(jq -r '.refs.org // empty' <<<"${JOB_SPEC:-}")"
+  REPO="$(jq -r '.refs.repo // empty' <<<"${JOB_SPEC:-}")"
+  name_re='^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$'
+  [[ "$ORG" =~ $name_re ]] || die "JOB_SPEC .refs.org ${ORG@Q} is not a GitHub owner"
+  [[ "$REPO" =~ $name_re ]] || die "JOB_SPEC .refs.repo ${REPO@Q} is not a GitHub repository"
+fi
 
 PR_BODY="${AUTOPILOT_DOD_PR_BODY_FILE:-}"
 if [ -z "$PR_BODY" ] && [ "$CHECKS" != exec ]; then
