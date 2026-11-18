@@ -71,6 +71,12 @@
           # live" items in prow/autopilot/deploy/SECURITY-REVIEW.md are done.
           - name: AUTOPILOT_SDK_BUMP_WRITE_ENABLED
             value: "false"
+          # "true" lets the Dispatcher mark a gated draft PR ready for review
+          # with AUTOPILOT_PR_GITHUB_TOKEN (a
+          # controller-repo token, mounted the same way as GITHUB_TOKEN). Off:
+          # gated drafts stay draft and a person marks them ready.
+          - name: AUTOPILOT_PR_WRITE
+            value: "false"
           # The prow launcher resolves agent-workflows.yaml's image repository
           # with it, as the agent-workflow-config chart does for agent-plugin.
           - name: PROW_IMAGES_REPO_URI
