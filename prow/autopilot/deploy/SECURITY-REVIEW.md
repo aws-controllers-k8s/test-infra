@@ -144,6 +144,19 @@ holds the token too); it never writes.
   in-process verdict is trusted because that pod runs no LLM; it is still bound
   to the PR body's `Gate-Verdict` trailer and checked against the head with
   `dod.VerifyWith` (tree and ancestry through the GitHub API).
+  The dod job itself runs the PR's code in its `build` check (go build, vet,
+  test, mod tidy). So that this code cannot forge the verdict,
+  dispatched mode runs every build step through
+  `scripts/autopilot-dod-sandbox.sh` (`--build-sandbox`): as uid/gid 65532
+  (`setpriv --clear-groups --no-new-privs`), with a clean environment and its
+  own HOME, Go caches and TMPDIR, and every process of that uid is killed
+  (`pkill -9 -U 65532`) after each step; a survivor fails the step.
+  `verdict.json` and `gate-verdict.txt` are written only by root: first into a
+  private `mktemp -d` directory, then copied into `$ARTIFACTS`, which must be
+  root-owned and is made 0755. It fails closed: if the pod cannot `setpriv`
+  (not root, no `setpriv`/`pkill`/`pgrep`), the build check records
+  `BUILD_SANDBOX_FAILED`, nothing runs unsandboxed, and the Dispatcher counts
+  it as an environment failure (RETRY_ENV, then ESCALATED); it never passes.
 - **Args**: every arg must be in the workflow's `required_args`/`optional_args`
   and match a fixed shape (`prowlaunch` `validators`); `work-item` must be the
   launch id's key hash; `change-class` must be the workflow's class. Triage has
@@ -309,6 +322,7 @@ All PRs stay human-merge (Phases 1-4); the org rulesets make that a control.
 - [ ] Before `AUTOPILOT_SDK_BUMP_WRITE_ENABLED: "true"`: sdk-bump has its own fine-grained token (Contents and Pull requests on the controller repos only; org admin), so a stolen token is bounded by GitHub, not by the binary.
 - [ ] After the first finished run: the next tick reads its `agent-result.json` with the new role (no `problem` line for it), and a GET of a key that does not exist under `logs/autopilot-sdk-bump/` answers 404, not 403 (the `s3:prefix` condition on `s3:ListBucket`). If staging shows 403, drop the condition (ListBucket on the bucket shows only key names Deck already serves).
 - [ ] Before any lane gates for real: verify the `autopilot-dod` rule too (a dod job with a secret env, a volume or another controller repo is denied), and that `pre-submit-service-account` in `test-pods` carries no AWS identity.
+- [ ] Before any lane gates for real: one staging `autopilot-dod` run shows the `build` check passing under the sandbox (its log has no `build sandbox probe` failure and the verdict has no `build:BUILD_SANDBOX_FAILED`), so the pod can `setpriv` to uid 65532.
 - [ ] To mark drafts ready: a test-infra PR adds `AUTOPILOT_PR_GITHUB_TOKEN` (a controller-repo token with Pull requests: write; ack-bot's PAT in Phase 1) to `autopilot-dispatch.tpl` and sets `AUTOPILOT_PR_WRITE: "true"`. Until then every gated draft stays draft and a person marks it ready.
 - [ ] After the first runs: check the Dispatcher's own logs upload (`OwnLogs` in `pod-identity.yaml` is the minimum Prow needs; widen only inside `logs/autopilot-dispatch/`).
 

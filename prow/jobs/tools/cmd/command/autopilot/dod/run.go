@@ -67,6 +67,9 @@ type Options struct {
 	// DelegatedRef is recorded as a static verdict's delegated_ref: where
 	// the delegated checks run (for example the exec job's launch and head).
 	DelegatedRef string
+	// BuildSandbox is a command prefix the build check runs every go step
+	// through, so PR code cannot write the verdict. Empty runs go directly.
+	BuildSandbox []string
 	ToolRevision string
 	Run          Runner
 	Log          io.Writer
@@ -670,7 +673,7 @@ func runChecks(ctx context.Context, o Options) (*ran, error) {
 			if err := scratchAtHead(ctx, scratch, head); err != nil {
 				return nil, fmt.Errorf("build: %w", err)
 			}
-			c = checkBuild(ctx, o.ChangeClass, scratch, o.Run, o.Log)
+			c = checkBuild(ctx, o.ChangeClass, scratch, o.Run, o.Log, o.BuildSandbox)
 		case CheckCRDDiff:
 			if p, bad := crdDocProblem(id, compat, compatErr, runFailed); bad {
 				c = p
