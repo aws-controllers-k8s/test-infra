@@ -1,13 +1,15 @@
 #!/usr/bin/env bash
 # Runs ack-dod (ack-build-tools autopilot dod) on the controller PR a Prow
 # job checked out, the way the sdk-bump workflow does in-process. Writes
-# $ARTIFACTS/verdict.json and $ARTIFACTS/gate-verdict.txt (or, with
-# AUTOPILOT_DOD_CHECKS=exec, $ARTIFACTS/exec-result.json) and exits with dod's
-# code: 0 pass, 1 fail, 2 no verdict, 3 pending (static: the checks that ran
-# passed; build and regen-clean are delegated and must pass in their own job).
+# $ARTIFACTS/verdict.json and $ARTIFACTS/gate-verdict.txt (and, dispatched,
+# $ARTIFACTS/verdict.sig; or, with AUTOPILOT_DOD_CHECKS=exec,
+# $ARTIFACTS/exec-result.json) and exits with dod's code: 0 pass, 1 fail, 2 no
+# verdict, 3 pending (static: the checks that ran passed; build and regen-clean
+# are delegated and must pass in their own job).
 #
-# No Prow job runs this script yet; the default (AUTOPILOT_DOD_CHECKS=all) is
-# for running every check by hand on a checkout.
+# The Dispatcher's autopilot-dod job runs it in dispatched mode (below); the
+# default (AUTOPILOT_DOD_CHECKS=all) is for running every check by hand on a
+# checkout.
 #
 # Environment:
 #   SERVICE                    service alias (required)
@@ -70,12 +72,21 @@
 # (autopilot-dod-sandbox.sh), $ARTIFACTS must be owned by
 # this (root) uid and is made 0755, and the verdict and trailer are written to
 # a private directory first and copied into $ARTIFACTS after dod exits.
+#   AUTOPILOT_DOD_SIGNING_KEY  the verdict signing key (default
+#                              /etc/autopilot-dod-signing/key, the secret
+#                              autopilot-dod-signing-key mounted 0400, root
+#                              only). dod signs the exact verdict bytes into
+#                              verdict.sig; the Dispatcher trusts a dod verdict
+#                              only with a valid signature, because presubmits
+#                              can write the logs bucket. No
+#                              key, no verdict (exit 2).
 #
-# dod itself needs no credentials, but with all or exec the build check runs
-# the PR's code (go build/vet/test) with whatever the caller's environment
-# holds, in the same container that writes the verdict or exec result. An
-# unsigned verdict from all is therefore advisory, and an exec result is never
-# trusted, whoever runs it.
+# dod itself needs no credentials. With all or exec the build check runs the
+# PR's code (go build/vet/test) with whatever the caller's environment holds,
+# in the same container that writes the verdict or exec result. An unsigned
+# verdict from all is therefore advisory, and the Dispatcher never trusts it.
+# An exec result is never trusted, whoever runs it. The dispatched job mounts
+# only the signing key, which the sandboxed build uid cannot read.
 set -euo pipefail
 
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -105,13 +116,20 @@ mkdir -p "$ARTIFACTS"
 ORG="${TEST_INFRA_ORG:-aws-controllers-k8s}"
 OUT_DIR="$ARTIFACTS"
 sandbox_args=()
+sign_args=()
 if [ -n "${AUTOPILOT_DOD_HEAD_SHA:-}" ]; then
+  # Sign the verdict. A Kubernetes secret volume's file is a
+  # symlink into ..data/, and dod refuses a symlinked key, so resolve it.
+  SIGN_KEY_PATH="${AUTOPILOT_DOD_SIGNING_KEY:-/etc/autopilot-dod-signing/key}"
+  [ -f "$SIGN_KEY_PATH" ] || die "no verdict signing key at $SIGN_KEY_PATH"
+  SIGN_KEY="$(realpath -e "$SIGN_KEY_PATH")" || die "could not resolve $SIGN_KEY_PATH"
   # The sandboxed build must not be able to write here.
   [ "$(stat -c %u "$ARTIFACTS")" = "$(id -u)" ] || die "$ARTIFACTS is not owned by uid $(id -u)"
   chmod 0755 "$ARTIFACTS" || die "could not chmod $ARTIFACTS"
   OUT_DIR="$(mktemp -d)" || die "could not create a private verdict directory"
   chmod 0700 "$OUT_DIR"
   sandbox_args=(--build-sandbox "$DIR/autopilot-dod-sandbox.sh")
+  sign_args=(--sign-key "$SIGN_KEY" --signature-out "$OUT_DIR/verdict.sig")
   [[ "${AUTOPILOT_DOD_PR:-}" =~ ^[1-9][0-9]{0,9}$ ]] || die "AUTOPILOT_DOD_PR must be a PR number"
   [[ "$AUTOPILOT_DOD_HEAD_SHA" =~ ^[0-9a-f]{40}$ ]] || die "AUTOPILOT_DOD_HEAD_SHA must be a full commit SHA"
   [[ "${AUTOPILOT_DOD_BASE_SHA:-}" =~ ^[0-9a-f]{40}$ ]] || die "AUTOPILOT_DOD_BASE_SHA must be a full commit SHA"
@@ -189,13 +207,14 @@ case "$CHECKS" in
     ;;
 esac
 args+=(${sandbox_args[@]+"${sandbox_args[@]}"})
+args+=(${sign_args[@]+"${sign_args[@]}"})
 
 set +e
 /tmp/ack-build-tools "${args[@]}"
 code=$?
 set -e
 if [ "$OUT_DIR" != "$ARTIFACTS" ]; then
-  for f in verdict.json gate-verdict.txt exec-result.json; do
+  for f in verdict.json gate-verdict.txt verdict.sig exec-result.json; do
     if [ -f "$OUT_DIR/$f" ]; then
       cp "$OUT_DIR/$f" "$ARTIFACTS/$f" || die "could not copy $f into $ARTIFACTS"
     fi
