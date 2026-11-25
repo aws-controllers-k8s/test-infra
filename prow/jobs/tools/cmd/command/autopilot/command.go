@@ -166,6 +166,10 @@ func init() {
 	Command.AddCommand(ingestCmd, lintCmd)
 
 	bindIngestFlags(dispatchCmd.Flags(), &dispatchOpts, "report the tick without writing the ledger or starting any run")
+	dispatchCmd.Flags().StringVar(&dispatchMetrics.Namespace, "metrics-namespace", "",
+		"CloudWatch namespace for the tick's metrics (ACK/Autopilot); empty publishes nothing")
+	dispatchCmd.Flags().StringVar(&dispatchMetrics.Region, "metrics-region", "",
+		"AWS region for the tick's metrics; required with --metrics-namespace")
 	for _, name := range []string{"bot-login", "team-slug", "ledger-dir"} {
 		_ = dispatchCmd.MarkFlagRequired(name)
 	}
@@ -314,8 +318,9 @@ func (o statusOptions) validate() error {
 }
 
 var (
-	dispatchOpts ingestOptions
-	statusOpts   statusOptions
+	dispatchOpts    ingestOptions
+	dispatchMetrics metricsOptions
+	statusOpts      statusOptions
 )
 
 func githubClient() (*github.Client, error) {
@@ -347,15 +352,25 @@ AUTOPILOT_PR_WRITE=true, with AUTOPILOT_PR_GITHUB_TOKEN. Saves and lints the
 ledger unless --dry-run. Like ingest-issues, it fails when issues were read but
 none came from --bot-login, and a dry run fails if a second ingest would change
 anything. Tick problems (unreadable run status, launch errors) are printed and
-counted but do not fail the command. The GitHub token is read from GITHUB_TOKEN.`,
+counted but do not fail the command. The GitHub token is read from GITHUB_TOKEN.
+With --metrics-namespace and --metrics-region it publishes the tick's metrics
+(RunSucceeded, WorkItemsReapedToday, GateFirstPass, GateFirstFail,
+RunsCompleted, RunsFailed, ItemsEscalated) to CloudWatch, dry run or not; it
+always prints them on a "metrics" line.`,
 	RunE: func(cmd *cobra.Command, _ []string) error {
 		client, err := githubClient()
 		if err != nil {
 			return err
 		}
+		if err := dispatchMetrics.validate(); err != nil {
+			return err
+		}
 		ctx, cancel := context.WithTimeout(cmd.Context(), githubTimeout)
 		defer cancel()
-		return dispatch(ctx, client, dispatchOpts, time.Now().UTC(), cmd.OutOrStdout())
+		now := time.Now().UTC()
+		res, err := runDispatch(ctx, client, dispatchOpts, now, cmd.OutOrStdout())
+		publishTickMetrics(dispatchMetrics, res, err, now, cmd.OutOrStdout(), newMetricPutter)
+		return err
 	},
 }
 
@@ -389,36 +404,43 @@ prints the planned edits. The GitHub token is read from GITHUB_TOKEN.`,
 // its policy. Tick problems are printed and counted, never an error: they are
 // retried next tick, and a dry run before the bootstrap always has one.
 func dispatch(ctx context.Context, client *github.Client, o ingestOptions, now time.Time, out io.Writer) error {
+	_, err := runDispatch(ctx, client, o, now, out)
+	return err
+}
+
+// runDispatch is dispatch, also returning the tick's result once Tick ran
+// (nil before), for the metrics.
+func runDispatch(ctx context.Context, client *github.Client, o ingestOptions, now time.Time, out io.Writer) (*dispatcher.Result, error) {
 	if err := o.validate(); err != nil {
-		return err
+		return nil, err
 	}
 	if err := prOpts.validate(); err != nil {
-		return err
+		return nil, err
 	}
 	if !o.DryRun {
 		if err := requireDir(o.LedgerDir); err != nil {
-			return err
+			return nil, err
 		}
 	}
 	pw, err := prWriterFor(getenv)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	dodKey, err := dodPublicKeyFor(getenv)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	team, err := issuefinder.FetchTeam(ctx, client, o.teamOwner(), o.TeamSlug)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	issues, err := issuefinder.FetchIssues(ctx, client, o.Owner, o.Repo)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	items, err := ledger.Load(o.LedgerDir)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	cfg := dispatcher.Config{Now: now, DryRun: o.DryRun, GitHub: prReader(client), PRWriter: pw, Team: team,
 		PRAuthors: prOpts.prAuthors(), BotLogins: prOpts.bots(), DodPublicKey: dodKey}
@@ -432,7 +454,7 @@ func dispatch(ctx context.Context, client *github.Client, o ingestOptions, now t
 
 	before, err := snapshot(items)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	icfg := issuefinder.Config{BotLogin: o.BotLogin, Team: team, Now: now.UTC().Format(time.RFC3339)}
 	ing := ingestFunc(icfg, issues, items)
@@ -446,16 +468,17 @@ func dispatch(ctx context.Context, client *github.Client, o ingestOptions, now t
 	}
 	// Before Tick, which changes items further: the checks are about Ingest.
 	if err := checkIngest(icfg, issues, items, ing, o); err != nil {
-		return err
+		return nil, err
 	}
 	tick := dispatcher.Tick(ctx, cfg, items)
+	res := &tick
 	for _, s := range tick.Skipped {
 		fmt.Fprintf(out, "skipped %s\n", s)
 	}
 	skipped = append(skipped, tick.Skipped...)
 	changed, err := changedKeys(before, items)
 	if err != nil {
-		return err
+		return res, err
 	}
 	for _, k := range changed {
 		kind := "new"
@@ -513,18 +536,18 @@ func dispatch(ctx context.Context, client *github.Client, o ingestOptions, now t
 		len(issues), len(skipped), len(changed), len(tick.Launched), len(tick.Waiting), held, len(tick.Problems))
 	if o.DryRun {
 		fmt.Fprintln(out, "dry run: ledger not written")
-		return nil
+		return res, nil
 	}
 	if cfg.PolicyErr != nil {
-		return fmt.Errorf("policy: %w; ledger not written (seed copies: %s)", cfg.PolicyErr, policySeeds)
+		return res, fmt.Errorf("policy: %w; ledger not written (seed copies: %s)", cfg.PolicyErr, policySeeds)
 	}
 	if err := ledger.Save(o.LedgerDir, items); err != nil {
-		return err
+		return res, err
 	}
 	if errs := append(ledger.Lint(o.LedgerDir), policy.Lint(o.LedgerDir)...); len(errs) > 0 {
-		return fmt.Errorf("ledger written but does not lint clean: %w", errors.Join(errs...))
+		return res, fmt.Errorf("ledger written but does not lint clean: %w", errors.Join(errs...))
 	}
-	return nil
+	return res, nil
 }
 
 // policySeeds holds the policy files to bootstrap a ledger with.
