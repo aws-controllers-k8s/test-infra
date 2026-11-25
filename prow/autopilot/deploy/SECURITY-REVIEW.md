@@ -21,10 +21,11 @@ Nothing in this directory is deployed by Argo CD or Flux
 | No result reads | One S3 GET per finished run: `logs/<job>/<build id>/artifacts/agent-result.json`, at most 64 KiB; and, for GATING, `verdict.json` of a finished `autopilot-sdk-bump` or `autopilot-dod` job, at most 1 MiB, and the `autopilot-dod` job's `verdict.sig`, at most 1 KiB; nothing of `autopilot-dod-exec`, whose ProwJob state alone counts; `s3:ListBucket` only under the five reading jobs' `logs/<job>/` prefixes, so a missing result is a 404 and a 403 is an error (a wrong role or bucket never reads as "the run wrote nothing") |
 | No PR reads or writes | Reads, with `GITHUB_TOKEN`, only the PRs the ledger's `links.pr` names (pull, commits, reviews, commit tree, compare) and each queued repo's open PRs (runtime-release back-off). Its writes, marking a gated draft ready for review and turning a PR it marked ready back into a draft while a new head re-gates, need `AUTOPILOT_PR_WRITE=true` and a separate `AUTOPILOT_PR_GITHUB_TOKEN`; both are off/absent in the periodic |
 | No other ProwJob reads | `list` of agent-plugin's `address-feedback` jobs for one PR (label selector), to wait while one runs and to see one finish without a push (FEEDBACK back to HUMAN_REVIEW, `FEEDBACK_NO_PUSH`); read only, never adopted, aborted or reconciled |
+| No metrics | One `cloudwatch:PutMetricData` per tick, in namespace `ACK/Autopilot` only (`RunSucceeded` with `Job=autopilot-dispatch`, `WorkItemsReapedToday`, `GateFirstPass`, `GateFirstFail`, `RunsCompleted`, `RunsFailed`, `ItemsEscalated`), only when `AUTOPILOT_METRICS_NAMESPACE` is set in `autopilot-dispatch.tpl`. Until the dedicated role is applied it runs as `periodic-service-account`, whose role has the same statement (`CloudWatchAutopilotMetrics` in `flux/ack/charts/ack-pod-identity-roles/templates/prow-iam-roles.yaml`) |
 
 No listener is opened anywhere: the Dispatcher is a client of the Kubernetes
-API (pod ServiceAccount token, cluster CA, no proxy) and of S3 (SigV4 with the
-pod's Pod Identity credentials). There is no new endpoint, port, Service or
+API (pod ServiceAccount token, cluster CA, no proxy), of S3 and of CloudWatch
+(SigV4 with the pod's Pod Identity credentials). There is no new endpoint, port, Service or
 Ingress, and no new public storage.
 
 ## Identities and credentials
@@ -32,7 +33,7 @@ Ingress, and no new public storage.
 | Credential | Where it lives | Who can read it | Lifetime |
 |---|---|---|---|
 | `autopilot-dispatcher` ServiceAccount token | projected into every container of the Dispatcher pod (test container, clonerefs, initupload, sidecar) | code running in that pod | bound token, rotated by the kubelet (about 1 h); the client re-reads it on every request |
-| Pod Identity credentials of `<stack>-autopilot-dispatcher-role` | EKS Pod Identity agent, per pod | code running in that pod | short-lived STS credentials |
+| Pod Identity credentials of `<stack>-autopilot-dispatcher-role` | EKS Pod Identity agent, per pod | code running in that pod | short-lived STS credentials; can read the ack-bot token, read the run result files, write `logs/autopilot-dispatch/*`, and `cloudwatch:PutMetricData` in namespace `ACK/Autopilot` only. PutMetricData has no resource-level permissions, so that statement is `"Resource": "*"` scoped by the `cloudwatch:namespace` condition; the worst a stolen credential does with it is write misleading Autopilot metrics (false or silenced alarms), nothing else |
 | ack-bot PAT (`ack/prow/github-pat-token`) | `prow-secrets` CSI mount, as today through `preset-github-secrets` | code running in that pod | long-lived (the `ack-autopilot` App replaces it before the Dispatcher writes the ledger) |
 
 Code in the Dispatcher pod is test-infra `main`, built in the pod at every tick
