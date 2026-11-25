@@ -16,6 +16,10 @@
 # AUTOPILOT_COMMENT=true posts the status comments (only with ledger writes on,
 # so they are posted with the ledger token); anything else prints the planned
 # comment edits.
+# AUTOPILOT_METRICS_NAMESPACE and AUTOPILOT_METRICS_REGION (the periodic sets
+# ACK/Autopilot, us-west-2) publish the tick's CloudWatch metrics, dry
+# run or not; unset publishes nothing. A rejected push re-runs the tick, so its
+# counts publish again for that attempt (rare: the job is the only writer).
 #
 # Bootstrap: before writes are enabled, ack-private needs autopilot/workitems/
 # and autopilot/policy/, seeded from
@@ -93,6 +97,8 @@ SDK_BUMP_AUTHOR="${AUTOPILOT_SDK_BUMP_AUTHOR:-ack-bot}"
 GIT_NAME="${AUTOPILOT_GIT_NAME:-ack-bot}"
 GIT_EMAIL="${AUTOPILOT_GIT_EMAIL:-ack-bot@users.noreply.github.com}"
 COMMENT="${AUTOPILOT_COMMENT:-false}"
+METRICS_NAMESPACE="${AUTOPILOT_METRICS_NAMESPACE:-}"
+METRICS_REGION="${AUTOPILOT_METRICS_REGION:-}"
 : "${GITHUB_TOKEN:?GITHUB_TOKEN is required}"
 
 fail() { echo "autopilot-dispatch: $*" >&2; exit 1; }
@@ -147,7 +153,8 @@ dispatch() {
     --issues-owner "$OWNER" --issues-repo "$ISSUES_REPO" \
     --bot-login "$BOT_LOGIN" --team-owner "$TEAM_OWNER" --team-slug "$TEAM_SLUG" \
     --ledger-dir "$LEDGER_DIR" --test-infra-dir "$TEST_INFRA_DIR" \
-    --agent-author "$AGENT_AUTHOR" --sdk-bump-author "$SDK_BUMP_AUTHOR" "$@"
+    --agent-author "$AGENT_AUTHOR" --sdk-bump-author "$SDK_BUMP_AUTHOR" \
+    --metrics-namespace "$METRICS_NAMESPACE" --metrics-region "$METRICS_REGION" "$@"
 }
 
 post_status() {

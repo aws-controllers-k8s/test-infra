@@ -10,7 +10,10 @@
 #     always means this role is wrong. Nothing of autopilot-dod-exec, whose
 #     pod runs the PR's code: the gate reads only that job's ProwJob state;
 #   - write its own Prow logs (Prow's initupload and sidecar use the pod's
-#     credentials).
+#     credentials);
+#   - publish its tick metrics to CloudWatch namespace ACK/Autopilot only
+#     (PutMetricData has no resource-level permissions, so the
+#     cloudwatch:namespace condition is what scopes it).
 # Nothing else: no other secret, no other bucket prefix, no AWS test account.
 #
 # Below it, three job roles. Prow's initupload and sidecar upload a job's
@@ -108,6 +111,20 @@ spec:
             "Effect": "Allow",
             "Action": ["s3:PutObject", "s3:GetObject"],
             "Resource": "arn:aws:s3:::${STACK_NAME}-prow-logs-${ACCOUNT_ID}/logs/autopilot-dispatch/*"
+          }
+        ]
+      }
+    Metrics: |
+      {
+        "Version": "2012-10-17",
+        "Statement": [
+          {
+            "Effect": "Allow",
+            "Action": ["cloudwatch:PutMetricData"],
+            "Resource": "*",
+            "Condition": {
+              "StringEquals": {"cloudwatch:namespace": "ACK/Autopilot"}
+            }
           }
         ]
       }
