@@ -62,6 +62,7 @@ aws_services:
 - lambda
 - lambdacore
 - lambdamicrovms
+- lambdaweb
 - memorydb
 - mq
 - mwaa
