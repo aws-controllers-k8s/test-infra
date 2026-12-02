@@ -183,6 +183,37 @@ def patch_custom_resource(
         custom_resource
     )
 
+def patch_custom_resource_status(
+    reference: CustomResourceReference, custom_resource: dict):
+    """Patch the status subresource of a custom resource.
+
+    When a CRD enables the status subresource, the API server ignores
+    `status` in a regular patch, so `patch_custom_resource` cannot change it.
+    This helper patches `/status` instead.
+
+    The body is sent as a JSON merge patch, so setting a field to None removes
+    it, e.g. `{"status": {"ackResourceMetadata": {"arn": None}}}`.
+    """
+    _api_client = _get_k8s_api_client()
+    _api = client.CustomObjectsApi(_api_client)
+
+    if reference.namespace is None:
+        return _api.patch_cluster_custom_object_status(
+            reference.group.lower(),
+            reference.version.lower(),
+            reference.plural.lower(),
+            reference.name.lower(),
+            custom_resource
+        )
+    return _api.patch_namespaced_custom_object_status(
+        reference.group.lower(),
+        reference.version.lower(),
+        reference.namespace.lower(),
+        reference.plural.lower(),
+        reference.name.lower(),
+        custom_resource
+    )
+
 def replace_custom_resource(
     reference: CustomResourceReference, custom_resource: dict):
     _api_client = _get_k8s_api_client()
