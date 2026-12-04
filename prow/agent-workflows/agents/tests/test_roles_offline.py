@@ -1390,6 +1390,31 @@ def test_record_result():
 REASONS_FIXTURE = RESULT_FIXTURE.parent / "result-reasons-v1.json"
 
 
+def test_result_golden_files():
+    """The other golden files the Go reader applies, written byte for byte by
+    result.py's CLI the way prow-job.sh writes them."""
+    print("result golden files:")
+    script = _PKG_ROOT / "workflows" / "result.py"
+    item = "sha256:0123456789abcdef"
+    cases = (
+        ("agent-result-v1-incomplete.json", "autopilot-0123456789abcdef-g1-r1",
+         [("init", "--workflow", "add-field", "--work-item", item)]),
+        ("agent-result-v1-needs-human.json", "autopilot-0123456789abcdef-g1-r1",
+         [("init", "--workflow", "add-field", "--work-item", item),
+          ("set", "--outcome", "needs_human", "--reason", "NO_CODE_CHANGE", "--pr", "")]),
+        ("agent-result-v1-no-change.json", "b2f1c3d4-0000-4000-8000-000000000001",
+         [("init", "--workflow", "add-field"),
+          ("set", "--outcome", "completed_no_change", "--reason", "NO_CODE_CHANGE", "--pr", "")]),
+    )
+    with tempfile.TemporaryDirectory() as d:
+        for name, job_id, calls in cases:
+            path = Path(d) / name
+            env = {**os.environ, "AGENT_RESULT_FILE": str(path), "PROW_JOB_ID": job_id}
+            for args in calls:
+                subprocess.run([sys.executable, str(script), *args], env=env, check=True)
+            check(f"{name} matches", path.read_bytes(), (RESULT_FIXTURE.parent / name).read_bytes())
+
+
 def test_infra_reasons():
     """INFRA_REASONS matches the Go reader's list, and every failed reason the
     harness and prow-job.sh write is classified."""
@@ -1698,6 +1723,7 @@ def main():
                test_editable_files_allow_hand_written_go,
                test_result_contract,
                test_result_cli,
+               test_result_golden_files,
                test_token_accounting,
                test_harness_result_fields,
                test_record_result,
