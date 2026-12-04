@@ -429,6 +429,10 @@ func dispatch(ctx context.Context, client *github.Client, o ingestOptions, now t
 		fmt.Fprintf(out, "launch %s %s %s %s (%s)\n", l.KeyHash, l.Workflow, l.LaunchID, l.Key, mode)
 	}
 	for _, w := range tick.Waiting {
+		if w.Until != "" {
+			fmt.Fprintf(out, "waiting %s %s %s (until %s)\n", w.KeyHash, w.Cap, w.Key, w.Until)
+			continue
+		}
 		fmt.Fprintf(out, "waiting %s %s %s\n", w.KeyHash, w.Cap, w.Key)
 	}
 	reasons := make([]string, 0, len(tick.Held))

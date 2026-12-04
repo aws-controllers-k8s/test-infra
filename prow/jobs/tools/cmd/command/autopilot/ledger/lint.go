@@ -106,6 +106,14 @@ func Lint(root string) []error {
 				fail("claim launch_id %q is not in links.prowjobs", c.LaunchID)
 			}
 		}
+		if w.NotBefore != "" {
+			if !utcRFC3339(w.NotBefore) {
+				fail("not_before %q is not RFC 3339 UTC", w.NotBefore)
+			}
+			if w.State != Queued {
+				fail("state %s must not have not_before; only QUEUED does", w.State)
+			}
+		}
 		if a := w.Attempts; a != nil && (a.MaxRuns < 1 || a.Runs < 0 || a.Runs > a.MaxRuns) {
 			fail("attempts runs=%d max_runs=%d out of range", a.Runs, a.MaxRuns)
 		}

@@ -61,6 +61,8 @@ type Budgets struct {
 	MaxSDKBumpLaunchesPerDay   int      `yaml:"max_sdk_bump_launches_per_day"`
 	ExpensiveServices          []string `yaml:"expensive_services"`
 	MaxExpensiveLaunchesPerDay int      `yaml:"max_expensive_launches_per_service_per_day"`
+	// MaxRunsPerItem bounds the runs per item and generation. Infrastructure
+	// failures also back off and start new generations (dispatcher.infraRetry).
 	MaxRunsPerItem             int      `yaml:"max_runs_per_item"`
 	JobTimeoutMinutes          int      `yaml:"job_timeout_minutes"`
 	ReaperGraceMinutes         int      `yaml:"reaper_grace_minutes"`

@@ -101,8 +101,9 @@ func route(items map[string]*ledger.WorkItem, ts string) map[string]int {
 }
 
 // blockedByDependency reports whether the transition that last moved w to
-// BLOCKED was route's own dependency block. Other writers (env retry,
-// back-off) also use BLOCKED, and route must not release those.
+// BLOCKED was route's own dependency block. Only route writes BLOCKED today
+// (a retry back-off waits in QUEUED with a not-before time), but route must
+// not release a BLOCKED that some other writer or a person set.
 func blockedByDependency(w *ledger.WorkItem) bool {
 	for i := len(w.History) - 1; i >= 0; i-- {
 		if w.History[i].To == ledger.Blocked {
@@ -131,8 +132,11 @@ func unmetDependency(w *ledger.WorkItem, items map[string]*ledger.WorkItem) (why
 	return "", false, false
 }
 
+// transition moves w and clears any not-before time: only infraRetry sets
+// one, after its transition to QUEUED.
 func transition(w *ledger.WorkItem, to ledger.State, ts, reason string) {
 	w.State = to
+	w.NotBefore = ""
 	w.History = append(w.History, ledger.Transition{TS: ts, To: to, By: actor, Reason: reason})
 }
 
