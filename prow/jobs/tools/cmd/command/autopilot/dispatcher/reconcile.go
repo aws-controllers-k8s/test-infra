@@ -71,13 +71,15 @@ func reconcile(ctx context.Context, items map[string]*ledger.WorkItem, l Launche
 		case st.Phase == PhaseFinished && st.Result != nil:
 			apply(w, *st.Result, ts)
 		case st.Phase == PhaseFinished:
-			retry(w, "INFRA_NO_VERDICT", ts)
+			// The job ended without a verdict: it errored.
+			infraRetry(w, "INFRA_NO_VERDICT", b, now)
 		case overdue(w.Claim, b.ReaperGrace(), now) && (st.Phase == PhasePending || st.Phase == PhaseRunning):
 			// The run is still live and Launcher has no Abort. Requeueing
 			// could open a second PR while the first run is going.
 			finish(w, ledger.Escalated, ts, "RUN_OVERDUE", &ledger.Verdict{Outcome: OutcomeNeedsHuman, Reason: "RUN_OVERDUE"})
 		case overdue(w.Claim, b.ReaperGrace(), now):
-			retry(w, "INFRA_NO_VERDICT", ts)
+			// Timed out, or the launcher lost it.
+			infraRetry(w, "INFRA_NO_VERDICT", b, now)
 		}
 	}
 	return problems
@@ -117,7 +119,9 @@ func apply(w *ledger.WorkItem, r RunResult, ts string) {
 	}
 }
 
-// retry requeues a failed run while it has attempts left, else escalates.
+// retry requeues a run whose work failed (the run reported "failed") while it
+// has attempts left, else escalates. There is no back-off: the next run may
+// start on the next tick, and max_runs_per_item bounds the cost.
 func retry(w *ledger.WorkItem, reason, ts string) {
 	if w.Attempts == nil || w.Attempts.Runs >= w.Attempts.MaxRuns {
 		finish(w, ledger.Escalated, ts, "ATTEMPTS_EXHAUSTED", &ledger.Verdict{Outcome: OutcomeFailed, Reason: reason})
@@ -125,6 +129,55 @@ func retry(w *ledger.WorkItem, reason, ts string) {
 	}
 	w.Verdict = nil
 	finish(w, ledger.Queued, ts, "RETRY "+reason, nil)
+}
+
+// Back-off after infrastructure failures. Within a generation,
+// the run after run n waits roundBackoff[n-1] (the last entry for later
+// runs). When a generation's runs are used up, the item starts generation+1
+// with fresh attempts after generationBackoff[i] for its i-th new
+// generation; after the last one it escalates.
+var (
+	roundBackoff      = []time.Duration{time.Hour, 4 * time.Hour}
+	generationBackoff = []time.Duration{24 * time.Hour, 72 * time.Hour, 168 * time.Hour}
+)
+
+// newGenerationReason starts the history reason of a back-off generation bump.
+const newGenerationReason = "NEW_GENERATION"
+
+// infraRetry handles a run that failed for an infrastructure reason (the job
+// errored or timed out): requeue with a not-before time, start a new
+// generation once the attempts are used up, or escalate after the last one.
+// The wait is visible as RETRY_BACKOFF in schedule's waiting lines.
+func infraRetry(w *ledger.WorkItem, reason string, b policy.Budgets, now time.Time) {
+	ts := now.UTC().Format(time.RFC3339)
+	switch gen := newGenerations(w); {
+	case w.Attempts != nil && w.Attempts.Runs < w.Attempts.MaxRuns:
+		w.Verdict = nil
+		finish(w, ledger.Queued, ts, "RETRY "+reason, nil)
+		i := min(w.Attempts.Runs, len(roundBackoff)) - 1
+		w.NotBefore = now.Add(roundBackoff[max(i, 0)]).UTC().Format(time.RFC3339)
+	case w.Attempts != nil && gen < len(generationBackoff):
+		// A new launch id space (launchID includes the generation) and fresh
+		// attempts under the current policy.
+		w.Generation++
+		w.Attempts = &ledger.Attempts{MaxRuns: b.MaxRunsPerItem}
+		w.Verdict = nil
+		finish(w, ledger.Queued, ts, fmt.Sprintf("%s %d %s", newGenerationReason, w.Generation, reason), nil)
+		w.NotBefore = now.Add(generationBackoff[gen]).UTC().Format(time.RFC3339)
+	default:
+		finish(w, ledger.Escalated, ts, "ATTEMPTS_EXHAUSTED", &ledger.Verdict{Outcome: OutcomeFailed, Reason: reason})
+	}
+}
+
+// newGenerations counts the back-off generations infraRetry has started.
+func newGenerations(w *ledger.WorkItem) int {
+	n := 0
+	for _, h := range w.History {
+		if strings.HasPrefix(h.Reason, newGenerationReason+" ") {
+			n++
+		}
+	}
+	return n
 }
 
 func finish(w *ledger.WorkItem, to ledger.State, ts, reason string, v *ledger.Verdict) {

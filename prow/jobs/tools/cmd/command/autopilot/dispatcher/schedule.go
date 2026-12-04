@@ -40,6 +40,9 @@ const (
 	CapNoLane = "no-lane"
 	// CapObserve: a QUEUED item at autonomy level "observe" never launches.
 	CapObserve = "observe"
+	// CapRetryBackoff: the item's not-before time (back-off after an
+	// infrastructure failure) has not passed.
+	CapRetryBackoff = "RETRY_BACKOFF"
 )
 
 // candidate is a QUEUED item schedule picked, with its lane.
@@ -179,6 +182,8 @@ func schedule(items map[string]*ledger.WorkItem, p policy.Policy, now time.Time)
 			cap = CapRepoPaused
 		case !sw.ServiceEnabled(w.Service):
 			cap = CapServiceNotEnabled
+		case backingOff(w, now):
+			cap = CapRetryBackoff
 		case runs >= maxRuns:
 			cap = CapRuns
 		case l.runsPerRepo[w.Repo] >= b.MaxConcurrentRunsPerRepo:
@@ -202,6 +207,16 @@ func schedule(items map[string]*ledger.WorkItem, p policy.Policy, now time.Time)
 		l.add(w, ln, b)
 	}
 	return picks, waits
+}
+
+// backingOff reports whether w's not-before time is still ahead. An
+// unreadable one counts as ahead: lint rejects it, and waiting is safe.
+func backingOff(w *ledger.WorkItem, now time.Time) bool {
+	if w.NotBefore == "" {
+		return false
+	}
+	t, err := time.Parse(time.RFC3339, w.NotBefore)
+	return err != nil || now.Before(t)
 }
 
 // queuedSince is when the item last entered QUEUED.

@@ -582,6 +582,20 @@ func TestDispatchDryRunChecksIdempotency(t *testing.T) {
 	assert.Equal(t, 1, calls)
 }
 
+func TestDispatchReportsBackoffUntil(t *testing.T) {
+	dir := t.TempDir()
+	copyPolicy(t, dir)
+	require.NoError(t, dispatch(context.Background(), fakeGitHub(t), opts(dir), tickTime, io.Discard))
+	items, err := ledger.Load(dir)
+	require.NoError(t, err)
+	items[bumpKey].NotBefore = "2026-11-12T11:00:00Z"
+	require.NoError(t, ledger.Save(dir, items))
+
+	var out strings.Builder
+	require.NoError(t, dispatch(context.Background(), fakeGitHub(t), opts(dir), tickTime.Add(time.Hour), &out))
+	assert.Contains(t, out.String(), "waiting "+ledger.KeyHash(bumpKey)+" RETRY_BACKOFF "+bumpKey+" (until 2026-11-12T11:00:00Z)\n")
+}
+
 func TestDispatchAndPostStatusFlagsAreRequired(t *testing.T) {
 	for _, c := range []struct {
 		cmd   *cobra.Command

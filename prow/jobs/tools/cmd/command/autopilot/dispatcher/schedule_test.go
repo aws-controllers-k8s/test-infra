@@ -273,3 +273,24 @@ func TestScheduleNoQueuedHistorySortsLast(t *testing.T) {
 	picks, _ := schedule(ledgerOf(a, b), p, now)
 	assert.Equal(t, []string{b.Key, a.Key}, pickKeys(picks))
 }
+
+func TestScheduleRetryBackoff(t *testing.T) {
+	w := item(bumpKey, "SDK-bump", ledger.Queued)
+	w.NotBefore = "2026-11-12T10:00:00Z"
+	p := testPolicy(t)
+	picks, waits := schedule(ledgerOf(w), p, now)
+	assert.Empty(t, picks)
+	if assert.Len(t, waits, 1) {
+		assert.Equal(t, CapRetryBackoff, waits[0].cap)
+	}
+
+	// At the not-before time it may launch.
+	picks, waits = schedule(ledgerOf(w), p, mustTime("2026-11-12T10:00:00Z"))
+	assert.Len(t, picks, 1)
+	assert.Empty(t, waits)
+
+	// An unreadable time waits.
+	w.NotBefore = "soon"
+	picks, _ = schedule(ledgerOf(w), p, now.Add(24*time.Hour))
+	assert.Empty(t, picks)
+}

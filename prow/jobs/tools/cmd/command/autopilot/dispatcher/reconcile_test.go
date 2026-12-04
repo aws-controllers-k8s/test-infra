@@ -16,6 +16,7 @@ package dispatcher
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -266,4 +267,74 @@ func TestReconcileFailedWithoutAttempts(t *testing.T) {
 	reconcile(context.Background(), ledgerOf(w), f, testPolicy(t).Budgets, now)
 	assert.Equal(t, ledger.Escalated, w.State)
 	assert.Equal(t, "ATTEMPTS_EXHAUSTED", last(w).Reason)
+}
+
+func TestReconcileInfraFailureBacksOff(t *testing.T) {
+	noVerdict := &Status{Phase: PhaseFinished}
+	// Run 1 failed: wait 1h. Run 2: 4h. Run 3 of 3: generation 2 after a day.
+	for _, c := range []struct {
+		runs      int
+		notBefore string
+	}{{1, "2026-11-12T10:00:00Z"}, {2, "2026-11-12T13:00:00Z"}} {
+		w, _ := runWith(t, c.runs, 3, noVerdict)
+		assert.Equal(t, ledger.Queued, w.State, c.runs)
+		assert.Equal(t, "RETRY INFRA_NO_VERDICT", last(w).Reason, c.runs)
+		assert.Equal(t, c.notBefore, w.NotBefore, c.runs)
+		assert.Equal(t, c.runs, w.Attempts.Runs, "a retry keeps its attempts")
+	}
+
+	w, _ := runWith(t, 3, 3, noVerdict)
+	assert.Equal(t, ledger.Queued, w.State)
+	assert.Equal(t, "NEW_GENERATION 2 INFRA_NO_VERDICT", last(w).Reason)
+	assert.Equal(t, 2, w.Generation)
+	assert.Equal(t, &ledger.Attempts{Runs: 0, MaxRuns: 3}, w.Attempts)
+	assert.Equal(t, "2026-11-13T09:00:00Z", w.NotBefore)
+	assert.Nil(t, w.Verdict)
+}
+
+func TestReconcileInfraGenerationsThenEscalates(t *testing.T) {
+	// The i-th new generation waits 1d, 3d, then 7d; after the third, the
+	// item escalates.
+	for gens, want := range []string{"2026-11-13T09:00:00Z", "2026-11-15T09:00:00Z", "2026-11-19T09:00:00Z", ""} {
+		w := item(bumpKey, "SDK-bump", ledger.Queued)
+		w.History[0].TS = "2026-11-01T00:00:00Z"
+		for g := 0; g < gens; g++ {
+			w.Generation++
+			w.History = append(w.History, ledger.Transition{TS: "2026-11-02T00:00:00Z", To: ledger.Queued, By: actor,
+				Reason: fmt.Sprintf("NEW_GENERATION %d INFRA_NO_VERDICT", w.Generation)})
+		}
+		w = running(w, "2026-11-12T08:30:00Z", 3, 3)
+		f := &fakeLauncher{statuses: map[string]Status{w.Claim.LaunchID: {Phase: PhaseFinished}}}
+		items := ledgerOf(w)
+		reconcile(context.Background(), items, f, testPolicy(t).Budgets, now)
+		assertLints(t, items)
+		if want == "" {
+			assert.Equal(t, ledger.Escalated, w.State)
+			assert.Equal(t, "ATTEMPTS_EXHAUSTED", last(w).Reason)
+			assert.Equal(t, &ledger.Verdict{Outcome: "failed", Reason: "INFRA_NO_VERDICT"}, w.Verdict)
+			assert.Empty(t, w.NotBefore)
+			continue
+		}
+		assert.Equal(t, ledger.Queued, w.State, gens)
+		assert.Equal(t, gens+2, w.Generation, gens)
+		assert.Equal(t, want, w.NotBefore, gens)
+	}
+}
+
+func TestReconcileReapedRunBacksOff(t *testing.T) {
+	// A timeout is an infrastructure failure too.
+	w := reapAt(t, "2026-11-12T03:29:00Z", now, PhaseUnknown)
+	assert.Equal(t, ledger.Queued, w.State)
+	assert.Equal(t, "2026-11-12T10:00:00Z", w.NotBefore)
+}
+
+func TestReconcileWorkFailureHasNoBackoff(t *testing.T) {
+	// A run that reports "failed" did its work and failed: no back-off, and
+	// no new generation once max_runs_per_item is used up.
+	w, _ := runWith(t, 1, 3, finished("failed", "TESTS_RED", ""))
+	assert.Equal(t, ledger.Queued, w.State)
+	assert.Empty(t, w.NotBefore)
+	w, _ = runWith(t, 3, 3, finished("failed", "TESTS_RED", ""))
+	assert.Equal(t, ledger.Escalated, w.State)
+	assert.Equal(t, 1, w.Generation)
 }
