@@ -906,4 +906,9 @@ func TestReadResult(t *testing.T) {
 	err := readResult("dispatcher/testdata/agent-result-v1.json", "sha256:ffffffffffffffff", &out)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "work item")
+
+	// No --work-item: any work item is accepted.
+	out.Reset()
+	require.NoError(t, readResult("dispatcher/testdata/agent-result-v1.json", "", &out))
+	assert.Contains(t, out.String(), `outcome="pr_opened"`)
 }
