@@ -123,10 +123,13 @@ The agents share the pod and can write `agent-result.json`. The Dispatcher:
   report `failed`/`needs_human`, a succeeded one only
   `pr_opened`/`pr_updated`/`completed_no_change`); a mismatch is retried as
   `RESULT_STATE_MISMATCH` and nothing from the file reaches the ledger;
+- never lets an LLM run (add-field, add-resource) close its finding: its
+  `completed_no_change`, `needs_human` or `wont_fix:*` goes to ESCALATED for a
+  person, whatever the exit state, and is not retried;
 - keeps only token-shaped reasons and PR links in the item's repo.
 
 Residual: an agent can still make a failed run look like a different failure,
-or a succeeded run report "no change". The gate-agreement record and
+or send an item to a person early. The gate-agreement record and
 the ledger's `links.pr` (not trailers) are the checks after that.
 
 ## Launch ids are used once

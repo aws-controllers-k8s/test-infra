@@ -527,6 +527,55 @@ func TestReconcileCrossChecksTheJobState(t *testing.T) {
 	}
 }
 
+// TestReconcileLLMDecisionsEscalate: an add-field run may not close its
+// finding (DONE, WONT_FIX) or be retried when it asks for a human. Every such
+// outcome goes to ESCALATED with the run's words in the verdict, whatever the
+// exit code. failed still retries.
+func TestReconcileLLMDecisionsEscalate(t *testing.T) {
+	for name, tc := range map[string]struct {
+		st     *Status
+		state  ledger.State
+		reason string
+	}{
+		"no change (older image)":        {finishedAs(JobSucceeded, "completed_no_change", "NO_CODE_CHANGE", ""), ledger.Escalated, "NO_CODE_CHANGE"},
+		"no change, no job state":        {finished("completed_no_change", "", ""), ledger.Escalated, "COMPLETED_NO_CHANGE"},
+		"needs_human NO_CODE_CHANGE":     {finishedAs(JobFailed, "needs_human", "NO_CODE_CHANGE", ""), ledger.Escalated, "NO_CODE_CHANGE"},
+		"needs_human, job succeeded":     {finishedAs(JobSucceeded, "needs_human", "NO_CODE_CHANGE", ""), ledger.Escalated, "NO_CODE_CHANGE"},
+		"wont_fix, job succeeded":        {finishedAs(JobSucceeded, "wont_fix:not_real", "", ""), ledger.Escalated, "WONT_FIX_NOT_REAL"},
+		"wont_fix, job failed":           {finishedAs(JobFailed, "wont_fix:aws_api_blocker", "NO_API", ""), ledger.Escalated, "NO_API"},
+		"wont_fix, no job state":         {finished("wont_fix:product_decision", "", ""), ledger.Escalated, "WONT_FIX_PRODUCT_DECISION"},
+		"failed still retries":           {finishedAs(JobFailed, "failed", "REVIEW_REJECTED", ""), ledger.Queued, "RETRY REVIEW_REJECTED"},
+		"failed job says no change":      {finishedAs(JobFailed, "completed_no_change", "", ""), ledger.Escalated, "COMPLETED_NO_CHANGE"},
+		"succeeded job says failed":      {finishedAs(JobSucceeded, "failed", "X", ""), ledger.Queued, "RETRY RESULT_STATE_MISMATCH"},
+		"unknown wont_fix stays unknown": {finishedAs(JobSucceeded, "wont_fix:bogus", "", ""), ledger.Queued, "RETRY RESULT_STATE_MISMATCH"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := running(item(fieldKey, "config-only", ledger.Queued), "2026-11-12T08:30:00Z", 1, 3)
+			require.Equal(t, "add-field", w.Claim.Workflow)
+			st := *tc.st
+			res := *st.Result
+			res.Tokens = 100
+			st.Result = &res
+			f := &fakeLauncher{statuses: map[string]Status{w.Claim.LaunchID: st}}
+			items := ledgerOf(w)
+			assert.Empty(t, reconcile(context.Background(), items, f, testPolicy(t).Budgets, now))
+			assertLints(t, items)
+			assert.Equal(t, tc.state, w.State)
+			assert.Equal(t, tc.reason, last(w).Reason)
+			assert.Nil(t, w.Claim)
+			assert.Equal(t, 1, w.Attempts.Runs)
+			if tc.state == ledger.Escalated {
+				assert.Equal(t, &ledger.Verdict{Outcome: res.Outcome, Reason: tc.reason}, w.Verdict)
+				if consistent(st.Job, res.Outcome) {
+					assert.Equal(t, int64(100), w.Usage.Tokens)
+				} else {
+					assert.Nil(t, w.Usage, "a mismatched file adds no usage")
+				}
+			}
+		})
+	}
+}
+
 func TestReconcileAbortsLiveOverdueRuns(t *testing.T) {
 	w := running(item(bumpKey, "SDK-bump", ledger.Queued), "2026-11-12T02:00:00Z", 1, 3)
 	f := &fakeLauncher{statuses: map[string]Status{w.Claim.LaunchID: {Phase: PhaseRunning}}}
