@@ -362,8 +362,9 @@ comment per pending triage proposal (never edited) with the reply lines a team
 member uses to accept or reject it. Never edits the issue body or anyone else's
 comment. It fails before writing unless the token is --comment-login (checked
 with GET /user; a "[bot]" login is taken as given), and creates at most 10
-comments per run. --dry-run prints the planned edits. The GitHub token is read
-from GITHUB_TOKEN.`,
+comments per run. A failed write on one issue does not stop the others; the
+command exits non-zero with all the errors. --dry-run prints the planned edits.
+The GitHub token is read from GITHUB_TOKEN.`,
 	RunE: func(cmd *cobra.Command, _ []string) error {
 		client, err := githubClient()
 		if err != nil {
@@ -541,6 +542,7 @@ func postStatus(ctx context.Context, client *github.Client, o statusOptions, out
 	}
 	sort.Slice(issues, func(i, j int) bool { return issues[i].Number < issues[j].Number })
 	creates, overCap := 0, 0
+	var errs []error
 	for _, is := range issues {
 		// GitHub logins are case-insensitive.
 		if !strings.EqualFold(is.Author, o.BotLogin) || len(byIssue[is.URL]) == 0 {
@@ -554,7 +556,10 @@ func postStatus(ctx context.Context, client *github.Client, o statusOptions, out
 				continue
 			}
 			if is.Comments, err = issuefinder.FetchComments(ctx, client, o.Owner, o.Repo, is.Number); err != nil {
-				return err
+				err = fmt.Errorf("status #%d: %w", is.Number, err)
+				fmt.Fprintln(out, err)
+				errs = append(errs, err)
+				continue
 			}
 		}
 		a := viewstatus.Plan(is, o.CommentLogin, viewstatus.Render(byIssue[is.URL]))
@@ -585,9 +590,13 @@ func postStatus(ctx context.Context, client *github.Client, o statusOptions, out
 		if o.DryRun {
 			continue
 		}
+		// A failed write (locked issue, missing permission) must not stop the
+		// comments for the other issues; the errors are returned at the end.
 		for _, act := range actions {
 			if err := viewstatus.Apply(ctx, client, o.Owner, o.Repo, act); err != nil {
-				return err
+				err = fmt.Errorf("status #%d: %w", is.Number, err)
+				fmt.Fprintln(out, err)
+				errs = append(errs, err)
 			}
 		}
 	}
@@ -597,9 +606,9 @@ func postStatus(ctx context.Context, client *github.Client, o statusOptions, out
 	}
 	if overCap > 0 {
 		// Updates still ran; the rest are created by later runs.
-		return fmt.Errorf("%d status comment(s) not created: more than %d new comments in one run; check that --comment-login %q is the account the token comments as", overCap, maxStatusCreates, o.CommentLogin)
+		errs = append(errs, fmt.Errorf("%d status comment(s) not created: more than %d new comments in one run; check that --comment-login %q is the account the token comments as", overCap, maxStatusCreates, o.CommentLogin))
 	}
-	return nil
+	return errors.Join(errs...)
 }
 
 // finalUpdateWindow is how long after its items last changed a closed issue's
