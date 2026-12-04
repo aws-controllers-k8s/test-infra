@@ -37,6 +37,41 @@ const (
 	maxResultCount  = 1000
 )
 
+// infraReasons are the reasons of a "failed" run that the job's environment
+// caused, not the agent's work: a setup step, GitHub, the model service or the
+// job itself failed. reconcile backs them off (infraRetry); every other
+// "failed" reason, including an unknown one, is the agent's work failing, which
+// is retried at once and escalates after max_runs_per_item. Keep in sync with
+// INFRA_REASONS in prow/agent-workflows/agents/workflows/result.py; both sides
+// test against testdata/result-reasons-v1.json.
+var infraReasons = map[string]bool{
+	// prow-job.sh: the file it creates, so the job died before recording
+	// anything (a clone, sync or auth step failed, or the pod was killed).
+	"JOB_INCOMPLETE": true,
+	// prow-job.sh: GitHub and git.
+	"FORK_FAILED":                true,
+	"CLONE_MISMATCH":             true,
+	"FEEDBACK_COLLECTION_FAILED": true,
+	"PUSH_FAILED":                true,
+	"PR_CREATE_FAILED":           true,
+	// prow-job.sh and the harness: e2e setup (Docker, the test role, the
+	// test config) or an e2e run that timed out or could not start.
+	"E2E_SETUP_FAILED": true,
+	"E2E_NOT_RUN":      true,
+	"E2E_ERROR":        true,
+	// The harness: inputs or checkouts the job should have provided, the model
+	// service throttling or unavailable, or any other harness exception.
+	"MISSING_INPUTS":    true,
+	"MISSING_CHECKOUT":  true,
+	"MODEL_UNAVAILABLE": true,
+	"HARNESS_ERROR":     true,
+}
+
+// InfraReason reports whether reason, from a run whose outcome is "failed",
+// is an infrastructure failure. An unknown reason is not: it fails toward a
+// person.
+func InfraReason(reason string) bool { return infraReasons[reason] }
+
 type resultFile struct {
 	Schema    string `json:"schema"`
 	Workflow  string `json:"workflow"`

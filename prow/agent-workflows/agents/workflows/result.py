@@ -20,6 +20,10 @@ e2e result and any failure reason. prow-job.sh records the final outcome on
 each exit path. Every value is checked here, and the Dispatcher checks again,
 since it trusts nothing a run reports.
 
+Rollout: additive changes stay inside v1 (the reader ignores unknown keys).
+A new schema ships reader first: the Dispatcher must read it before any image
+writes it, since the reader refuses a schema it does not know.
+
 The file lives in $ARTIFACTS, which Prow uploads with the job's artifacts.
 Standard library only: prow-job.sh runs this file directly.
 """
@@ -35,8 +39,8 @@ import tempfile
 from pathlib import Path
 
 SCHEMA = "ack.autopilot.result/v1"
-# Every workflow that writes a result. A new one (such as sdk-bump) must be
-# added here, or its runs cannot record anything.
+# Every workflow that writes a result. A new one must be added here: the
+# writer and the shared golden tests refuse an unknown one.
 WORKFLOWS = ("add-resource", "add-field", "address-feedback")
 # The outcomes a run can report, plus pr_opened (a run that left a PR
 # for review) and pr_updated (address-feedback pushed to an existing PR).
@@ -50,6 +54,29 @@ OUTCOMES = frozenset({
     "wont_fix:aws_api_blocker",
     "wont_fix:env_blocker",
     "wont_fix:product_decision",
+})
+# Reasons of a "failed" run that the job's environment caused, not the agent's
+# work: a setup step, GitHub, the model service or the job itself failed. The
+# Dispatcher backs these off and retries later; any other "failed" reason,
+# including one not listed anywhere, is the agent's work failing (for example
+# REVIEW_NOT_APPROVED, REVIEWER_NO_VERDICT, E2E_FAIL, E2E_SKIPPED), which is
+# retried at once and goes to a person after max_runs_per_item. Keep in sync
+# with infraReasons in the Go reader; both test against
+# dispatcher/testdata/result-reasons-v1.json.
+INFRA_REASONS = frozenset({
+    "JOB_INCOMPLETE",              # the job died before recording anything
+    "FORK_FAILED",                 # prow-job.sh: GitHub and git
+    "CLONE_MISMATCH",
+    "FEEDBACK_COLLECTION_FAILED",
+    "PUSH_FAILED",
+    "PR_CREATE_FAILED",
+    "E2E_SETUP_FAILED",            # Docker, the test role, the test config,
+    "E2E_NOT_RUN",                 # or an e2e run that timed out or could
+    "E2E_ERROR",                   # not start
+    "MISSING_INPUTS",              # the harness: what the job should provide,
+    "MISSING_CHECKOUT",
+    "MODEL_UNAVAILABLE",           # the model service throttling or down,
+    "HARNESS_ERROR",               # or any other harness exception
 })
 # roles/e2e.py E2EResult.status values.
 E2E_STATUSES = frozenset({"PASS", "FAIL", "SKIPPED", "NOT_RUN", "ERROR", "NOT_NEEDED"})
