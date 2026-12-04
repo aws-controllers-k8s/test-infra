@@ -34,7 +34,7 @@ func TestFetchIssuesAndTeam(t *testing.T) {
 		  {"number":27,"html_url":"https://x/27","state":"open","user":{"login":"ack-bot"},
 		   "labels":[{"name":"service/s3"}],"body":"b"},
 		  {"number":28,"state":"open","pull_request":{"url":"u"}},
-		  {"number":29,"html_url":"https://x/29","state":"closed","user":{"login":"ack-bot"},"body":"c"}]`)
+		  {"number":29,"html_url":"https://x/29","state":"closed","state_reason":"not_planned","user":{"login":"ack-bot"},"body":"c"}]`)
 	})
 	mux.HandleFunc("/repos/o/r/issues/27/comments", func(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprint(w, `[{"user":{"login":"maintainer"},"body":"/autopilot wontfix sha256:0123456789abcdef"}]`)
@@ -56,6 +56,7 @@ func TestFetchIssuesAndTeam(t *testing.T) {
 	}, issues[0])
 	assert.Equal(t, 29, issues[1].Number)
 	assert.False(t, issues[1].Open)
+	assert.Equal(t, "not_planned", issues[1].StateReason)
 	assert.Nil(t, issues[1].Comments)
 
 	team, err := FetchTeam(context.Background(), client, "o", "t")
