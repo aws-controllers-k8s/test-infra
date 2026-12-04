@@ -566,9 +566,43 @@ func TestMarkServerDefaultsSkipsNotGeneratedAndPreexisting(t *testing.T) {
 
 func TestServerDefaultReadParsesRoleEntries(t *testing.T) {
 	in := &ControllerInputs{UsedOps: map[string]map[string]bool{"widget": {"GetWidget": true}}}
-	assert.True(t, serverDefaultRead(in, Finding{Kind: "Widget", ReadBy: "DescribeWidgetHistory,GetWidget=Widget.Color"}))
-	assert.False(t, serverDefaultRead(in, Finding{Kind: "Widget", ReadBy: "DescribeWidgetHistory=Widget.Color"}))
+	assert.True(t, serverDefaultRead(in, Finding{Kind: "Widget", ReadBy: "DescribeWidgetHistory,GetWidget"}))
+	assert.True(t, serverDefaultRead(in, Finding{Kind: "Widget", ReadBy: "DescribeWidgetHistory,GetWidget=Widget.Colour",
+		SDKPaths: "GetWidget=Widget.Colour"}), "a recorded SDK path is one codegen fills Spec from")
+	assert.False(t, serverDefaultRead(in, Finding{Kind: "Widget", ReadBy: "DescribeWidgetHistory,GetWidget=Entries.Color"}),
+		"a nested member matched by name only")
+	assert.False(t, serverDefaultRead(in, Finding{Kind: "Widget", ReadBy: "DescribeWidgetHistory"}))
 	assert.False(t, serverDefaultRead(in, Finding{Kind: "Widget"}))
+}
+
+// TestMarkServerDefaultsIgnoresNestedSameName: a read that returns another,
+// nested member named like the field (an `Entries[].Color`) is not a read-back,
+// because codegen fills Spec only from a top-level member or the resource
+// wrapper.
+func TestMarkServerDefaultsIgnoresNestedSameName(t *testing.T) {
+	m, err := LoadSmithyModel([]byte(`{"shapes": {
+		"demo#CreateWidget": {"type": "operation", "input": {"target": "demo#WidgetInput"}},
+		"demo#UpdateWidget": {"type": "operation", "input": {"target": "demo#WidgetInput"}},
+		"demo#WidgetInput": {"type": "structure", "members": {
+			"Name": {"target": "smithy.api#String"}, "Color": {"target": "smithy.api#String"}}},
+		"demo#GetWidget": {"type": "operation", "input": {"target": "demo#GetWidgetInput"},
+			"output": {"target": "demo#GetWidgetOutput"}},
+		"demo#GetWidgetInput": {"type": "structure", "members": {"Name": {"target": "smithy.api#String"}}},
+		"demo#GetWidgetOutput": {"type": "structure", "members": {
+			"Name": {"target": "smithy.api#String"}, "Entries": {"target": "demo#EntryList"},
+			"Other": {"target": "demo#Entry"}}},
+		"demo#EntryList": {"type": "list", "member": {"target": "demo#Entry"}},
+		"demo#Entry": {"type": "structure", "members": {"Color": {"target": "smithy.api#String"}}}
+	}}`))
+	require.NoError(t, err)
+	in := &ControllerInputs{Config: &generatorConfig{}, UsedOps: map[string]map[string]bool{
+		"widget": {"CreateWidget": true, "UpdateWidget": true, "GetWidget": true}}}
+
+	got := markServerDefaults(in, annotateFields(m, in, colorFinding()))
+	require.Len(t, got, 1)
+	assert.Equal(t, "GetWidget=Entries.Color", got[0].ReadBy)
+	assert.Equal(t, workNone, got[0].Work)
+	assert.Empty(t, got[0].Detail)
 }
 
 // TestFindingsWithCodegenRunsServerDefaultsLast: the server-default pass runs
