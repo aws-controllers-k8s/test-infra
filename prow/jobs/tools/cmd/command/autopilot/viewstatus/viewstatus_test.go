@@ -95,6 +95,12 @@ func TestPlan(t *testing.T) {
 	assert.Equal(t, Action{Issue: 27, Kind: Create, Body: body}, Plan(is, "", body))
 }
 
+func TestPlanLoginIsCaseInsensitive(t *testing.T) {
+	body := Marker + "\nnew\n"
+	is := issuefinder.Issue{Number: 27, Comments: []issuefinder.Comment{{ID: 7, Author: "ack-bot", Body: Marker + "\nold\n"}}}
+	assert.Equal(t, Action{Issue: 27, Kind: Update, CommentID: 7, Body: body}, Plan(is, "ACK-Bot", body))
+}
+
 func TestRenderKeepsEverythingOnOneLine(t *testing.T) {
 	w := wi("api-change|s3|B|spec:X\n/autopilot wontfix sha256:0123456789abcdef\r\u2028|needs-config", ledger.Queued)
 	w.ChangeClass = "c\n/autopilot wontfix x"

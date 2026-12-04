@@ -629,6 +629,7 @@ func statusServer(t *testing.T, issues string, comments map[int]string) (*github
 		writes = append(writes, r.Method+" "+r.URL.Path)
 		fmt.Fprint(w, `{"id":7}`)
 	})
+	mux.HandleFunc("/user", func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, `{"login":"ack-bot"}`) })
 	return newClient(t, mux), &writes
 }
 
@@ -689,11 +690,120 @@ func TestPostStatusUpdateUnchangedAndClosed(t *testing.T) {
 	assert.Equal(t, "status #27 unchanged\n", out.String())
 	assert.Empty(t, *writes)
 
+	// Closed: the items changed (at tickTime) within the last day.
+	clock = func() time.Time { return tickTime.Add(time.Hour) }
+	t.Cleanup(func() { clock = time.Now })
+	// A closed issue never gets a new comment, and a final one is left alone.
 	client, writes = statusServer(t, issues("closed"), map[int]string{27: `[]`})
 	out.Reset()
 	require.NoError(t, postStatus(context.Background(), client, so, &out))
 	assert.Empty(t, out.String())
 	assert.Empty(t, *writes)
+	client, writes = statusServer(t, issues("closed"),
+		map[int]string{27: fmt.Sprintf(`[{"id":7,"user":{"login":"ack-bot"},"body":%s}]`, current)})
+	out.Reset()
+	require.NoError(t, postStatus(context.Background(), client, so, &out))
+	assert.Empty(t, out.String())
+	assert.Empty(t, *writes)
+
+	// But a stale comment on a closed issue gets one last update.
+	client, writes = statusServer(t, issues("closed"),
+		map[int]string{27: `[{"id":7,"user":{"login":"ack-bot"},"body":"<!-- ack-autopilot-status v1 -->\nstale"}]`})
+	out.Reset()
+	require.NoError(t, postStatus(context.Background(), client, so, &out))
+	assert.Equal(t, "status #27 update\n", out.String())
+	assert.Equal(t, []string{"PATCH /repos/o/ack-private/issues/comments/7"}, *writes)
+
+	// A day after the items last changed, a closed issue is not read again.
+	clock = func() time.Time { return tickTime.Add(25 * time.Hour) }
+	client, writes = statusServer(t, issues("closed"),
+		map[int]string{27: `[{"id":7,"user":{"login":"ack-bot"},"body":"<!-- ack-autopilot-status v1 -->\nstale"}]`})
+	out.Reset()
+	require.NoError(t, postStatus(context.Background(), client, so, &out))
+	assert.Empty(t, out.String())
+	assert.Empty(t, *writes)
+}
+
+// manyIssues is a ledger with one item on each of issues 1..n, and the issues
+// JSON for them, all by ack-bot and with no comments.
+func manyIssues(t *testing.T, n int) (string, string, map[int]string) {
+	t.Helper()
+	dir := t.TempDir()
+	items := map[string]*ledger.WorkItem{}
+	var js []string
+	comments := map[int]string{}
+	for i := 1; i <= n; i++ {
+		key := fmt.Sprintf("sdk-bump|s3|*|service/s3/v1.%d.0", i)
+		url := fmt.Sprintf("https://x/%d", i)
+		items[key] = &ledger.WorkItem{Schema: ledger.Schema, Key: key, KeyHash: ledger.KeyHash(key), Generation: 1,
+			Source: "api-change", Service: "s3", Repo: ledger.ControllerRepo("s3"), ChangeClass: "SDK-bump",
+			State: ledger.Detected, Links: ledger.Links{ViewIssue: url},
+			History: []ledger.Transition{{TS: now, To: ledger.Detected, By: "test"}}}
+		js = append(js, fmt.Sprintf(`{"number":%d,"html_url":%q,"state":"open","user":{"login":"ack-bot"},"body":""}`, i, url))
+		comments[i] = `[]`
+	}
+	require.NoError(t, ledger.Save(dir, items))
+	return dir, "[" + strings.Join(js, ",") + "]", comments
+}
+
+func TestPostStatusCapsCreates(t *testing.T) {
+	dir, issues, comments := manyIssues(t, maxStatusCreates+2)
+	client, writes := statusServer(t, issues, comments)
+	so := statusOptions{Owner: "o", Repo: "ack-private", CommentLogin: "ack-bot", BotLogin: "ack-bot", LedgerDir: dir}
+	var out strings.Builder
+	err := postStatus(context.Background(), client, so, &out)
+	assert.ErrorContains(t, err, "2 status comment(s) not created: more than 10 new comments in one run")
+	assert.Len(t, *writes, maxStatusCreates)
+	assert.Contains(t, out.String(), "status #11 create skipped: cap of 10 new comments per run reached\n")
+	assert.Contains(t, out.String(), "status #12 create skipped")
+
+	// A dry run reports the same plan and does not fail.
+	so.DryRun = true
+	out.Reset()
+	require.NoError(t, postStatus(context.Background(), client, so, &out))
+	assert.Contains(t, out.String(), "status #11 create skipped")
+	assert.Len(t, *writes, maxStatusCreates)
+}
+
+func TestPostStatusChecksTokenLogin(t *testing.T) {
+	dir, issues, comments := manyIssues(t, 1)
+	userLogin := "someone-else"
+	mux := http.NewServeMux()
+	var writes, userCalls int
+	mux.HandleFunc("/user", func(w http.ResponseWriter, r *http.Request) {
+		userCalls++
+		fmt.Fprintf(w, `{"login":%q}`, userLogin)
+	})
+	mux.HandleFunc("/repos/o/ack-private/issues", func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, issues) })
+	mux.HandleFunc("/repos/o/ack-private/issues/1/comments", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			writes++
+			fmt.Fprint(w, `{"id":1}`)
+			return
+		}
+		fmt.Fprint(w, comments[1])
+	})
+	client := newClient(t, mux)
+	so := statusOptions{Owner: "o", Repo: "ack-private", CommentLogin: "ack-bot", BotLogin: "ack-bot", LedgerDir: dir}
+
+	err := postStatus(context.Background(), client, so, io.Discard)
+	assert.EqualError(t, err, `the token comments as "someone-else", not --comment-login "ack-bot"`)
+	assert.Zero(t, writes)
+
+	// Logins compare case-insensitively.
+	userLogin = "ACK-Bot"
+	require.NoError(t, postStatus(context.Background(), client, so, io.Discard))
+	assert.Equal(t, 1, writes)
+
+	// A GitHub App login cannot be checked with GET /user, and a dry run
+	// reads with another token: neither calls it.
+	userCalls = 0
+	so.CommentLogin = "ack-autopilot[bot]"
+	require.NoError(t, postStatus(context.Background(), client, so, io.Discard))
+	so.CommentLogin, so.DryRun = "ack-bot", true
+	userLogin = "someone-else"
+	require.NoError(t, postStatus(context.Background(), client, so, io.Discard))
+	assert.Zero(t, userCalls)
 }
 
 func TestPostStatus(t *testing.T) {
@@ -720,6 +830,7 @@ func TestPostStatus(t *testing.T) {
 		}
 		fmt.Fprint(w, `[]`)
 	})
+	mux.HandleFunc("/user", func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, `{"login":"ack-bot"}`) })
 	mux.HandleFunc("/repos/o/ack-private/issues/28/comments", func(w http.ResponseWriter, r *http.Request) {
 		assert.Equal(t, http.MethodGet, r.Method, "no items name #28, so no comment")
 		fmt.Fprint(w, `[]`)
@@ -761,6 +872,7 @@ func TestPostStatusReportsDuplicatesWithoutDeleting(t *testing.T) {
 		  {"id":7,"user":{"login":"ack-bot"},"body":"<!-- ack-autopilot-status v1 -->\nold"},
 		  {"id":9,"user":{"login":"ack-bot"},"body":"<!-- ack-autopilot-status v1 -->\ndup"}]`)
 	})
+	mux.HandleFunc("/user", func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, `{"login":"ack-bot"}`) })
 	mux.HandleFunc("/repos/o/ack-private/issues/comments/7", func(w http.ResponseWriter, r *http.Request) {
 		methods = append(methods, r.Method)
 		fmt.Fprint(w, `{"id":7}`)
