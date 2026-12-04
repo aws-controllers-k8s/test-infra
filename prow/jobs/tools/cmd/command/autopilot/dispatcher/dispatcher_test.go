@@ -326,6 +326,44 @@ func TestTickRefreshesBumpWhenDependentsChange(t *testing.T) {
 	assert.NotEqual(t, first.LaunchID, f.launched[1].LaunchID)
 }
 
+// TestTickSkipsRefreshInFlight: while a bump's refresh is still running, a
+// dependent state change launches nothing. The first tick after it ends
+// launches one refresh, for the states then.
+func TestTickSkipsRefreshInFlight(t *testing.T) {
+	bump := item(bumpKey, "SDK-bump", ledger.HumanReview)
+	bump.Links.PR = "https://github.com/aws-controllers-k8s/s3-controller/pull/9"
+	dep := item(fieldKey, "config-only", ledger.Blocked)
+	dep.DetectorWork, dep.DependsOn = "server-default", []string{bumpKey}
+	dep2 := item("api-change|s3|Bucket|spec:Other|needs-config", "config-only", ledger.Blocked)
+	dep2.DetectorWork, dep2.DependsOn = "server-default", []string{bumpKey}
+	items := ledgerOf(bump, dep, dep2)
+	p := testPolicy(t)
+	f := &fakeLauncher{}
+	inv := inventoryLauncher{f}
+
+	Tick(context.Background(), Config{Now: now, Policy: &p, Launcher: inv}, items)
+	require.Len(t, f.launched, 1)
+	f.active = []ActiveJob{{LaunchID: f.launched[0].LaunchID, Workflow: "sdk-bump", Service: "s3", Refresh: true}}
+
+	// Two state changes while the first refresh runs: nothing launched.
+	dep.State = ledger.WontFix
+	dep.History = append(dep.History, ledger.Transition{TS: "2026-11-12T09:10:00Z", To: ledger.WontFix, By: "issuefinder"})
+	res := Tick(context.Background(), Config{Now: now.Add(10 * time.Minute), Policy: &p, Launcher: inv}, items)
+	dep2.State = ledger.WontFix
+	dep2.History = append(dep2.History, ledger.Transition{TS: "2026-11-12T09:20:00Z", To: ledger.WontFix, By: "issuefinder"})
+	Tick(context.Background(), Config{Now: now.Add(20 * time.Minute), Policy: &p, Launcher: inv}, items)
+	assert.Len(t, f.launched, 1)
+	assert.Empty(t, res.Problems, "an in-flight refresh is not an orphan")
+
+	// The refresh ended: one launch, for the latest states.
+	f.active = nil
+	Tick(context.Background(), Config{Now: now.Add(30 * time.Minute), Policy: &p, Launcher: inv}, items)
+	require.Len(t, f.launched, 2)
+	assert.Equal(t, refreshID(bump, []*ledger.WorkItem{dep, dep2}), f.launched[1].LaunchID)
+	assert.Len(t, bump.Links.ProwJobs, 2)
+	assertLints(t, items)
+}
+
 func TestNextLaunch(t *testing.T) {
 	w := item(fieldKey, "config-only", ledger.Queued)
 	w.Resource, w.FieldPath, w.DetectorWork = "Bucket", "Mode", "server-default"
