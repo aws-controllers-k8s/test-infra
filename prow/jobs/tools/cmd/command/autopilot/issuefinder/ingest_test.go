@@ -501,9 +501,17 @@ func TestIngestSkipsUntrustedIssues(t *testing.T) {
 	noBlock := issueWith(t, 4, true, s3Header, modeField)
 	noBlock.Body = "<!-- ack-api-change-begin -->\nprose only\n<!-- ack-api-change-end -->\n"
 	wrongService := issueWith(t, 5, true, findingsblock.Header{Service: "iam", From: "a", To: "b"}, modeField)
+	// The label service becomes part of a repo name; the block agrees with
+	// the label, so only the name check stops these.
+	var badNames []Issue
+	for i, svc := range []string{"x/../y", "S3", "", "s3-controller", "s 3"} {
+		is := issueWith(t, 6+i, true, findingsblock.Header{Service: svc, From: "a", To: "b"}, modeField)
+		is.Labels = []string{"ack/api-change-detected", "service/" + svc}
+		badNames = append(badNames, is)
+	}
 
 	items := map[string]*ledger.WorkItem{}
-	res := Ingest(cfg, []Issue{wrongService, stranger, unlabelled, twoServices, noBlock}, items)
+	res := Ingest(cfg, append([]Issue{wrongService, stranger, unlabelled, twoServices, noBlock}, badNames...), items)
 	assert.Empty(t, items)
 	want := []string{
 		`#1: author "someone" is not "ack-bot"`,
@@ -511,6 +519,11 @@ func TestIngestSkipsUntrustedIssues(t *testing.T) {
 		"#3: want exactly one service/ label, got 2",
 		"#4: no findings block",
 		`#5: block service "iam" != label service "s3"`,
+		`#6: label service "x/../y" is not a service name`,
+		`#7: label service "S3" is not a service name`,
+		`#8: label service "" is not a service name`,
+		`#9: label service "s3-controller" is not a service name`,
+		`#10: label service "s 3" is not a service name`,
 	}
 	require.Len(t, res.Skipped, len(want))
 	for i, w := range want {

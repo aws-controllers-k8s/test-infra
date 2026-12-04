@@ -383,6 +383,9 @@ func trusted(cfg Config, is Issue) (string, string) {
 	if len(services) != 1 {
 		return "", fmt.Sprintf("want exactly one service/ label, got %d", len(services))
 	}
+	if !ledger.ValidService(services[0]) {
+		return "", fmt.Sprintf("label service %q is not a service name", services[0])
+	}
 	return services[0], ""
 }
 
