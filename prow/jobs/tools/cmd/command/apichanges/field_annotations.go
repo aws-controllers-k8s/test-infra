@@ -163,7 +163,8 @@ func splitCodegenRoles(latest *SmithyModel, in *ControllerInputs, view *codegenV
 }
 
 // markServerDefaults sets ServerDefault on new Spec fields a read the
-// controller calls returns (see workServerDefault). It runs after
+// controller calls, or will call after regeneration, returns (see
+// serverDefaultRead and workServerDefault). It runs after
 // reconcileWithCodegen, because a field codegen does not add (workNotGenerated)
 // is not in the CRD and so cannot show a delta.
 //
