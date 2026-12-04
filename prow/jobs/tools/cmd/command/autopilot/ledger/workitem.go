@@ -170,7 +170,10 @@ type Attempts struct {
 
 // Usage is what the item's runs have spent so far, summed from their
 // agent-result.json files (tokens_used and aws_e2e_runs_used are
-// ledger fields from day 1). Budgets are not enforced yet.
+// ledger fields from day 1). Budgets are not enforced yet, and must not be
+// enforced from these numbers: the run reports them and can edit them, and a
+// run with no readable result adds nothing. Enforcement needs a figure the
+// pod cannot write (Bedrock usage per job, or a signed result).
 type Usage struct {
 	Tokens  int64 `json:"tokens"`
 	E2ERuns int   `json:"e2e_runs"`

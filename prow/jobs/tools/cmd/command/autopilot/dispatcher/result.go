@@ -60,41 +60,92 @@ type resultFile struct {
 	} `json:"e2e"`
 }
 
-// ParseResult decodes a run's agent-result.json. workItem, when not empty,
-// must equal the file's work_item, so a launcher can never apply another
-// item's result. It checks only structure; reconcile still checks the
-// outcome, reason and PR link. Unknown fields are ignored, so a newer writer
-// with extra fields still parses.
+// ErrResultSchema is returned for a file whose schema is not ResultSchema.
+// Additive changes stay inside v1 (the reader ignores unknown fields). A new
+// schema ships reader first: the Dispatcher learns to read it before any
+// image writes it. A mismatch is a rollout error, so a caller should escalate
+// it rather than retry the run.
+var ErrResultSchema = errors.New("unsupported agent-result.json schema")
+
+// ParseResult decodes a run's agent-result.json for the work item workItem,
+// which must not be empty and must equal the file's work_item, so a launcher
+// can never apply another item's result. Use ParseResultAny for a run with no
+// work item (one started by hand).
 func ParseResult(data []byte, workItem string) (RunResult, error) {
-	if len(data) > maxResultBytes {
-		return RunResult{}, fmt.Errorf("agent-result.json is larger than %d bytes", maxResultBytes)
+	if workItem == "" {
+		return RunResult{}, errors.New("no work item to check agent-result.json against")
 	}
-	// encoding/json matches keys case-insensitively ("Work_Item" fills
-	// WorkItem). That is fine: the work-item check guards against launcher
-	// miswiring, not an adversarial run.
+	f, err := parseResult(data)
+	if err != nil {
+		return RunResult{}, err
+	}
+	if f.WorkItem != workItem {
+		return RunResult{}, fmt.Errorf("agent-result.json is for work item %q, want %q", f.WorkItem, workItem)
+	}
+	return f.runResult(), nil
+}
+
+// ParseResultAny is ParseResult without the work-item check, for a run no
+// Dispatcher started (read-result with no --work-item, a hand-started run).
+func ParseResultAny(data []byte) (RunResult, error) {
+	f, err := parseResult(data)
+	if err != nil {
+		return RunResult{}, err
+	}
+	return f.runResult(), nil
+}
+
+// parseResult checks only structure; reconcile still checks the outcome,
+// reason and PR link. Unknown fields are ignored, so a newer writer with
+// extra fields still parses.
+//
+// encoding/json is looser than result.py, which refuses all three of these:
+// keys match case-insensitively ("Work_Item" fills WorkItem), a null group
+// ("tokens": null) reads as zeros, and a duplicate key keeps its last value.
+// That is fine for a reader whose values are checked again; the work-item
+// check guards against launcher miswiring, not an adversarial run.
+func parseResult(data []byte) (resultFile, error) {
 	var f resultFile
+	if len(data) > maxResultBytes {
+		return f, fmt.Errorf("agent-result.json is larger than %d bytes", maxResultBytes)
+	}
 	dec := json.NewDecoder(bytes.NewReader(data))
 	if err := dec.Decode(&f); err != nil {
-		return RunResult{}, fmt.Errorf("decode agent-result.json: %w", err)
+		return f, fmt.Errorf("decode agent-result.json: %w", err)
 	}
 	if _, err := dec.Token(); err != io.EOF {
-		return RunResult{}, errors.New("decode agent-result.json: data after the object")
+		return f, errors.New("decode agent-result.json: data after the object")
 	}
 	if f.Schema != ResultSchema {
-		return RunResult{}, fmt.Errorf("agent-result.json schema %q, want %q", f.Schema, ResultSchema)
+		return f, fmt.Errorf("%w: %q, want %q", ErrResultSchema, f.Schema, ResultSchema)
 	}
-	if workItem != "" && f.WorkItem != workItem {
-		return RunResult{}, fmt.Errorf("agent-result.json is for work item %q, want %q", f.WorkItem, workItem)
+	// result.py always writes an outcome (failed/JOB_INCOMPLETE until told
+	// otherwise), so a file without one was cut off or miswritten: an error,
+	// which is retried, not an unknown verdict, which escalates.
+	if f.Outcome == "" {
+		return f, errors.New("agent-result.json has no outcome")
 	}
 	if f.Tokens.Input < 0 || f.Tokens.Output < 0 || f.Tokens.Total < 0 ||
 		f.E2E.Attempts < 0 || f.Iterations.Impl < 0 || f.Iterations.Replan < 0 {
-		return RunResult{}, errors.New("agent-result.json has a negative count")
+		return f, errors.New("agent-result.json has a negative count")
 	}
 	if f.Tokens.Input > maxResultTokens || f.Tokens.Output > maxResultTokens || f.Tokens.Total > maxResultTokens {
-		return RunResult{}, fmt.Errorf("agent-result.json tokens out of range (max %d)", int64(maxResultTokens))
+		return f, fmt.Errorf("agent-result.json tokens out of range (max %d)", int64(maxResultTokens))
 	}
 	if f.E2E.Attempts > maxResultCount || f.Iterations.Impl > maxResultCount || f.Iterations.Replan > maxResultCount {
-		return RunResult{}, fmt.Errorf("agent-result.json iterations or e2e.attempts out of range (max %d)", maxResultCount)
+		return f, fmt.Errorf("agent-result.json iterations or e2e.attempts out of range (max %d)", maxResultCount)
 	}
-	return RunResult{Outcome: f.Outcome, Reason: f.Reason, PR: f.PR, Tokens: f.Tokens.Total, E2ERuns: f.E2E.Attempts}, nil
+	return f, nil
+}
+
+// runResult is what reconcile is handed. Tokens is the larger of total and
+// input+output, so a file cannot under-report by its total alone (each value
+// is at most maxResultTokens, so the sum cannot overflow). The counts stay
+// advisory: the run writes them (see ledger.Usage).
+func (f resultFile) runResult() RunResult {
+	return RunResult{
+		Outcome: f.Outcome, Reason: f.Reason, PR: f.PR,
+		Tokens:  max(f.Tokens.Total, f.Tokens.Input+f.Tokens.Output),
+		E2ERuns: f.E2E.Attempts,
+	}
 }

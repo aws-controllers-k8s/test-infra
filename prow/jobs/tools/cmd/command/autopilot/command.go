@@ -649,7 +649,12 @@ func readResult(path, workItem string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	r, err := dispatcher.ParseResult(data, workItem)
+	var r dispatcher.RunResult
+	if workItem == "" {
+		r, err = dispatcher.ParseResultAny(data)
+	} else {
+		r, err = dispatcher.ParseResult(data, workItem)
+	}
 	if err != nil {
 		return err
 	}
