@@ -17,6 +17,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"github.com/aws-controllers-k8s/test-infra/prow/jobs/tools/cmd/command/autopilot/ledger"
 )
@@ -163,6 +164,44 @@ func TestRouteEscalatesDeadDependency(t *testing.T) {
 		assert.Equal(t, &ledger.Verdict{Outcome: "needs_human", Reason: "DEPENDENCY_DEAD"}, field.Verdict, st)
 		assert.Equal(t, "DEPENDENCY_DEAD "+dep.KeyHash+" "+string(st), field.History[len(field.History)-1].Reason)
 	}
+}
+
+func TestRouteReroutesWhenDeadDependencyRevives(t *testing.T) {
+	dep := item(bumpKey, "SDK-bump", ledger.Superseded)
+	field := item(fieldKey, "config-only", ledger.Triaged)
+	field.DependsOn = []string{bumpKey}
+	items := ledgerOf(dep, field)
+	route(items, "2026-11-12T09:00:00Z")
+	require.Equal(t, ledger.Escalated, field.State)
+
+	// Still dead: nothing changes.
+	n := len(field.History)
+	route(items, "2026-11-12T09:30:00Z")
+	assert.Equal(t, ledger.Escalated, field.State)
+	assert.Len(t, field.History, n)
+
+	// The issue finder revives the dependency (FINDING_RETURNED).
+	dep.State = ledger.Detected
+	dep.History = append(dep.History, ledger.Transition{TS: "2026-11-12T10:00:00Z", To: ledger.Detected, By: "issue-finder", Reason: "FINDING_RETURNED"})
+	route(items, "2026-11-12T10:00:00Z")
+	assert.Equal(t, ledger.Blocked, field.State)
+	assert.Nil(t, field.Verdict)
+	got := field.History[n:]
+	require.Len(t, got, 2)
+	assert.Equal(t, ledger.Transition{TS: "2026-11-12T10:00:00Z", To: ledger.Triaged, By: actor, Reason: "DEPENDENCY_REVIVED"}, got[0])
+	assert.Equal(t, ledger.Blocked, got[1].To)
+	assertLints(t, items)
+}
+
+func TestRouteLeavesHandledDeadDependencyEscalation(t *testing.T) {
+	// Once anything else happened after the escalation, it is a person's.
+	dep := item(bumpKey, "SDK-bump", ledger.Detected)
+	field := item(fieldKey, "config-only", ledger.Escalated)
+	field.DependsOn = []string{bumpKey}
+	field.Verdict = &ledger.Verdict{Outcome: "needs_human", Reason: "RUN_OVERDUE"}
+	field.History = append(field.History, ledger.Transition{TS: t0, To: ledger.Escalated, By: actor, Reason: "RUN_OVERDUE"})
+	route(ledgerOf(dep, field), "2026-11-12T10:00:00Z")
+	assert.Equal(t, ledger.Escalated, field.State)
 }
 
 func TestRouteKeepsBlockedForOtherReasons(t *testing.T) {
