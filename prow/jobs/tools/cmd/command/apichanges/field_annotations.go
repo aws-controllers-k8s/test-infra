@@ -159,6 +159,12 @@ func markServerDefaults(in *ControllerInputs, findings []Finding) []Finding {
 // package calls. When the package's calls are unknown, or include no read
 // (scanUsedOps can miss reads made through helpers), any read counts, so
 // missing data cannot route a field to regeneration.
+//
+// Only a read codegen fills the Spec field from counts: one returning it at the
+// top level or under the resource wrapper (an entry with no path), or at one of
+// its recorded SDK paths (a rename or folded wrapper). An `Op=Path` entry
+// roleIndex.find matched by name alone (`Entries.Color`) is a different, nested
+// member, which codegen does not copy into Spec.
 func serverDefaultRead(in *ControllerInputs, f Finding) bool {
 	if f.ReadBy == "" {
 		return false
@@ -176,7 +182,10 @@ func serverDefaultRead(in *ControllerInputs, f Finding) bool {
 		}
 	}
 	for _, entry := range strings.Split(f.ReadBy, ",") {
-		op, _, _ := strings.Cut(entry, "=")
+		op, path, nested := strings.Cut(entry, "=")
+		if nested && !slices.Contains(f.sdkPaths(op), path) {
+			continue
+		}
 		if !known || called[op] {
 			return true
 		}
