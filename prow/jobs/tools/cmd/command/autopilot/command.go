@@ -16,6 +16,7 @@ package autopilot
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -100,8 +101,10 @@ var ingestCmd = &cobra.Command{
 	Short: "record the findings in detect-api-changes issues as ledger work items",
 	Long: `Reads every detect-api-changes issue (read-only), turns the findings block in
 each trusted issue's generated region into work items, and writes them to the
-ledger, then lints it. With --dry-run it prints what would change and writes
-nothing. The GitHub token is read from GITHUB_TOKEN.`,
+ledger, then lints it. With --dry-run it prints what would change, checks that
+a second run would change nothing, and writes nothing. It fails when issues
+were read but none came from --bot-login. The GitHub token is read from
+GITHUB_TOKEN.`,
 	RunE: func(cmd *cobra.Command, _ []string) error {
 		if err := ingestOpts.validate(); err != nil {
 			return err
@@ -152,9 +155,31 @@ func init() {
 	Command.AddCommand(ingestCmd, lintCmd)
 }
 
+// ingestFunc is issuefinder.Ingest; tests replace it.
+var ingestFunc = issuefinder.Ingest
+
+// cloneItems deep-copies items through the ledger encoding.
+func cloneItems(items map[string]*ledger.WorkItem) (map[string]*ledger.WorkItem, error) {
+	out := make(map[string]*ledger.WorkItem, len(items))
+	for k, w := range items {
+		b, err := ledger.Marshal(w)
+		if err != nil {
+			return nil, fmt.Errorf("item %q: %w", k, err)
+		}
+		var c ledger.WorkItem
+		if err := json.Unmarshal(b, &c); err != nil {
+			return nil, fmt.Errorf("item %q: %w", k, err)
+		}
+		out[k] = &c
+	}
+	return out, nil
+}
+
 // ingest reads issues and the team from GitHub, reconciles the ledger at
-// o.LedgerDir and reports to out. Without o.DryRun it saves the ledger and
-// fails if the result does not lint clean.
+// o.LedgerDir and reports to out. It fails when issues were read but none
+// was trusted. Without o.DryRun it saves the ledger and fails if the result
+// does not lint clean; with it, it fails if a second ingest would change
+// anything.
 func ingest(ctx context.Context, client *github.Client, o ingestOptions, now string, out io.Writer) error {
 	if err := o.validate(); err != nil {
 		return err
@@ -182,7 +207,8 @@ func ingest(ctx context.Context, client *github.Client, o ingestOptions, now str
 	for k := range items {
 		existed[k] = true
 	}
-	res := issuefinder.Ingest(issuefinder.Config{BotLogin: o.BotLogin, Team: team, Now: now}, issues, items)
+	cfg := issuefinder.Config{BotLogin: o.BotLogin, Team: team, Now: now}
+	res := ingestFunc(cfg, issues, items)
 	for _, s := range res.Skipped {
 		fmt.Fprintf(out, "skipped %s\n", s)
 	}
@@ -197,7 +223,22 @@ func ingest(ctx context.Context, client *github.Client, o ingestOptions, now str
 		fmt.Fprintf(out, "changed %s %s %s (%s)\n", items[k].KeyHash, items[k].State, k, kind)
 	}
 	fmt.Fprintf(out, "%d issue(s) read, %d skipped, %d item(s) changed\n", len(issues), len(res.Skipped), len(res.Changed))
+	// FetchIssues lists only the detector's label, so issues with none
+	// trusted means the bot login is wrong, not that there is nothing to do.
+	if len(issues) > 0 && res.Trusted == 0 {
+		return fmt.Errorf("%d issue(s) read but none trusted: is --bot-login %q the account detect-api-changes files issues as?", len(issues), o.BotLogin)
+	}
 	if o.DryRun {
+		// A dry run starts from the real ledger only once writes are on, so
+		// check here, on the real issue bodies, that a second run would be a
+		// no-op: a non-idempotent ingest would rewrite the ledger every run.
+		again, err := cloneItems(items)
+		if err != nil {
+			return err
+		}
+		if res2 := ingestFunc(cfg, issues, again); len(res2.Changed) > 0 {
+			return fmt.Errorf("ingest is not idempotent: a second run would change %s", strings.Join(res2.Changed, ", "))
+		}
 		fmt.Fprintln(out, "dry run: ledger not written")
 		return nil
 	}

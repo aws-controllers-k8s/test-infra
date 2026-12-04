@@ -65,27 +65,64 @@ func historyLen(items map[string]*ledger.WorkItem) int {
 func TestIngestIsIdempotent(t *testing.T) {
 	later := cfg
 	later.Now = "2026-11-11T20:30:00Z"
-	wontfix := issueWith(t, 27, true, s3Header, regenABAC, modeField)
+	listed := issueWith(t, 27, true, s3Header, regenABAC, modeField)
+	gone := issueWith(t, 27, true, s3Header, regenABAC)
+	closed := issueWith(t, 27, false, s3Header, regenABAC, modeField)
+	completed := closed
+	completed.StateReason = "completed"
+	wontfix := listed
 	wontfix.Comments = []Comment{{Author: "maintainer", Body: "/autopilot wontfix " + ledger.KeyHash(modeKey)}}
+	hidden := listed
+	hidden.Comments = []Comment{{Author: "maintainer", Body: "<!--\n/autopilot wontfix " + ledger.KeyHash(modeKey) + "\n-->"}}
+	dispatch := func(items map[string]*ledger.WorkItem) {
+		w := items[modeKey]
+		w.State = ledger.Running
+		w.History = append(w.History, ledger.Transition{TS: cfg.Now, To: ledger.Running, By: "dispatcher"})
+	}
 	for _, tc := range []struct {
-		name   string
-		issues []Issue
+		name string
+		// steps run after the seed; the last is repeated and must be a no-op.
+		steps [][]Issue
+		edit  func(map[string]*ledger.WorkItem)
 	}{
-		{"refresh", []Issue{issueWith(t, 27, true, s3Header, regenABAC, modeField)}},
-		{"supersede", []Issue{issueWith(t, 27, true, s3Header, regenABAC)}},
-		{"close", []Issue{issueWith(t, 27, false, s3Header, regenABAC, modeField)}},
-		{"wontfix", []Issue{wontfix}},
+		{name: "refresh", steps: [][]Issue{{listed}}},
+		{name: "supersede", steps: [][]Issue{{gone}}},
+		{name: "close", steps: [][]Issue{{closed}}},
+		{name: "close as completed", steps: [][]Issue{{completed}}},
+		{name: "wontfix", steps: [][]Issue{{wontfix}}},
+		{name: "hidden wontfix", steps: [][]Issue{{hidden}}},
+		{name: "revive", steps: [][]Issue{{gone}, {listed}}},
+		{name: "revive on another issue", steps: [][]Issue{{gone}, {gone, issueWith(t, 40, true, s3Header, regenABAC, modeField)}}},
+		{name: "reopen", steps: [][]Issue{{closed}, {listed}}},
+		{name: "wontfix of a dispatched item", steps: [][]Issue{{wontfix}}, edit: dispatch},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			items := map[string]*ledger.WorkItem{}
-			Ingest(cfg, []Issue{issueWith(t, 27, true, s3Header, regenABAC, modeField)}, items)
-			Ingest(cfg, tc.issues, items)
+			Ingest(cfg, []Issue{listed}, items)
+			if tc.edit != nil {
+				tc.edit(items)
+			}
+			for _, issues := range tc.steps {
+				Ingest(cfg, issues, items)
+			}
 			n := historyLen(items)
-			res := Ingest(later, tc.issues, items)
+			res := Ingest(later, tc.steps[len(tc.steps)-1], items)
 			assert.Empty(t, res.Changed)
 			assert.Equal(t, n, historyLen(items), "new history entries")
 		})
 	}
+}
+
+func TestIngestCountsTrustedIssues(t *testing.T) {
+	stranger := issueWith(t, 1, true, s3Header, modeField)
+	stranger.Author = "someone"
+	noBlock := issueWith(t, 2, true, s3Header, modeField)
+	noBlock.Body = "no region"
+	closed := issueWith(t, 3, false, s3Header, modeField)
+	res := Ingest(cfg, []Issue{stranger, noBlock, closed}, map[string]*ledger.WorkItem{})
+	// The unreadable body and the closed issue still count: their author and
+	// labels check out.
+	assert.Equal(t, 2, res.Trusted)
 }
 
 func TestIngestIsOrderIndependent(t *testing.T) {
