@@ -73,6 +73,9 @@ type Result struct {
 	// an item already dispatched, prefixed with "#<issue number>: ".
 	// Ingest changes no state for any of them.
 	Skipped []string
+	// Trusted counts the issues, open or closed, that passed the author and
+	// label checks. Issues read but none trusted means a wrong bot login.
+	Trusted int
 }
 
 // parsed is one trusted issue as read in Ingest's first pass.
@@ -80,6 +83,9 @@ type parsed struct {
 	is Issue
 	// why is set when the issue must not be read; nothing else is then.
 	why string
+	// trusted is set when the author and labels check out, even if the body
+	// then cannot be read.
+	trusted bool
 	// Open issues only.
 	desired  []*ledger.WorkItem
 	skipped  []string
@@ -90,6 +96,7 @@ type parsed struct {
 func parse(cfg Config, is Issue) parsed {
 	p := parsed{is: is}
 	svc, why := trusted(cfg, is)
+	p.trusted = why == ""
 	if why != "" || !is.Open {
 		p.why = why
 		return p
@@ -177,6 +184,9 @@ func Ingest(cfg Config, issues []Issue, items map[string]*ledger.WorkItem) Resul
 	for _, is := range byPrecedence(issues) {
 		p := parse(cfg, is)
 		all = append(all, p)
+		if p.trusted {
+			res.Trusted++
+		}
 		for _, w := range p.desired {
 			listed[w.Key] = true
 		}
