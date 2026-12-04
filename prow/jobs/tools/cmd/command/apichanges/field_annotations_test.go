@@ -679,3 +679,49 @@ func TestFindingsWithCodegenRunsServerDefaultsLast(t *testing.T) {
 	assert.Equal(t, workNotGenerated, spec["Hidden"].Work)
 	assert.NotContains(t, spec["Hidden"].Detail, "late_initialize")
 }
+
+// TestFindingsWithCodegenMarksCodegenOnlyFields: a field only code-generator
+// reports (the on-disk CRD lacks its parent, so no producer does) gets its
+// roles from the operations codegen maps, so a read returning it still marks it.
+func TestFindingsWithCodegenMarksCodegenOnlyFields(t *testing.T) {
+	model := func(cfg string) *SmithyModel {
+		m, err := LoadSmithyModel([]byte(`{"shapes": {
+			"demo#CreateWidget": {"type": "operation", "input": {"target": "demo#WidgetInput"}},
+			"demo#UpdateWidget": {"type": "operation", "input": {"target": "demo#WidgetInput"}},
+			"demo#WidgetInput": {"type": "structure", "members": {
+				"Name": {"target": "smithy.api#String"}, "Cfg": {"target": "demo#Cfg"}}},
+			"demo#GetWidget": {"type": "operation", "input": {"target": "demo#GetWidgetInput"},
+				"output": {"target": "demo#GetWidgetOutput"}},
+			"demo#GetWidgetInput": {"type": "structure", "members": {"Name": {"target": "smithy.api#String"}}},
+			"demo#GetWidgetOutput": {"type": "structure", "members": {
+				"Name": {"target": "smithy.api#String"}, "Cfg": {"target": "demo#Cfg"}}},
+			"demo#Cfg": {"type": "structure", "members": ` + cfg + `}
+		}}`))
+		require.NoError(t, err)
+		return m
+	}
+	baseline := model(`{"A": {"target": "smithy.api#String"}}`)
+	latest := model(`{"A": {"target": "smithy.api#String"}, "B": {"target": "smithy.api#String"}}`)
+	in := codegenFixtureInputs("")
+	in.UsedOps = map[string]map[string]bool{"widget": {"CreateWidget": true, "GetWidget": true, "UpdateWidget": true}}
+	pin := &codegenCRD{Kind: "Widget", Spec: map[string]string{"name": "Name", "cfg": "Cfg", "cfg.a": "Cfg.A"},
+		Status: map[string]string{}, Ops: []string{"CreateWidget", "GetWidget", "UpdateWidget"},
+		Create: "CreateWidget", Read: "GetWidget"}
+	gen := *pin
+	gen.Spec = map[string]string{"name": "Name", "cfg": "Cfg", "cfg.a": "Cfg.A", "cfg.b": "Cfg.B"}
+	view := &codegenView{pin: codegenCRDs{"widget": pin}, latest: codegenCRDs{"widget": &gen}}
+
+	got := findingsWithCodegen(latest, baseline, in, view)
+	var b *Finding
+	for i := range got {
+		if got[i].Class == ClassSpecField && got[i].Subject == "Cfg.B" {
+			b = &got[i]
+		}
+	}
+	require.NotNil(t, b, "%+v", got)
+	assert.Equal(t, codegenEvidence, b.Evidence)
+	assert.Equal(t, "GetWidget", b.ReadBy)
+	assert.Equal(t, "CreateWidget,UpdateWidget", b.SetBy)
+	assert.Equal(t, workServerDefault, b.Work)
+	assert.True(t, b.ServerDefault)
+}
