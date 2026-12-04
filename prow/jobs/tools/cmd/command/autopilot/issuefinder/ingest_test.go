@@ -632,6 +632,110 @@ func TestIngestClosedIssueDismissesItsItems(t *testing.T) {
 	}
 }
 
+func TestIngestCloseVerdictFollowsStateReason(t *testing.T) {
+	for _, tc := range []struct {
+		stateReason string
+		want        ledger.Verdict
+	}{
+		{"completed", ledger.Verdict{Outcome: "wont_fix:issue_closed_completed", Reason: "ISSUE_CLOSED:completed"}},
+		{"not_planned", ledger.Verdict{Outcome: "wont_fix:product_decision", Reason: "ISSUE_CLOSED:not_planned"}},
+		{"duplicate", ledger.Verdict{Outcome: "wont_fix:product_decision", Reason: "ISSUE_CLOSED:duplicate"}},
+		{"", ledger.Verdict{Outcome: "wont_fix:product_decision", Reason: "ISSUE_CLOSED"}},
+	} {
+		t.Run(tc.stateReason, func(t *testing.T) {
+			items := map[string]*ledger.WorkItem{}
+			Ingest(cfg, []Issue{issueWith(t, 27, true, s3Header, regenABAC, modeField)}, items)
+
+			closed := issueWith(t, 27, false, s3Header, regenABAC, modeField)
+			closed.StateReason = tc.stateReason
+			res := Ingest(cfg, []Issue{closed}, items)
+			assert.ElementsMatch(t, []string{bumpKey, modeKey}, res.Changed)
+			for k, w := range items {
+				assert.Equal(t, ledger.WontFix, w.State, k)
+				assert.Equal(t, &tc.want, w.Verdict, k)
+				assert.Equal(t, tc.want.Reason, w.History[len(w.History)-1].Reason, k)
+			}
+		})
+	}
+}
+
+func TestIngestReopenRevivesItemsTheCloseDismissed(t *testing.T) {
+	for _, stateReason := range []string{"completed", "not_planned", ""} {
+		t.Run(stateReason, func(t *testing.T) {
+			later := cfg
+			later.Now = "2026-11-12T08:30:00Z"
+			items := map[string]*ledger.WorkItem{}
+			Ingest(cfg, []Issue{issueWith(t, 27, true, s3Header, regenABAC, modeField, newTable)}, items)
+			closed := issueWith(t, 27, false, s3Header, regenABAC, modeField, newTable)
+			closed.StateReason = stateReason
+			Ingest(cfg, []Issue{closed}, items)
+			require.Equal(t, ledger.WontFix, items[modeKey].State)
+
+			// Reopened; the block no longer lists the table.
+			reopened := issueWith(t, 27, true, s3Header, regenABAC, modeField)
+			reopened.StateReason = "reopened"
+			res := Ingest(later, []Issue{reopened}, items)
+			assert.ElementsMatch(t, []string{bumpKey, modeKey}, res.Changed)
+			assert.Empty(t, res.Skipped)
+			for _, k := range []string{bumpKey, modeKey} {
+				w := items[k]
+				assert.Equal(t, ledger.Detected, w.State, k)
+				assert.Nil(t, w.Verdict, k)
+				assert.Equal(t, ledger.Transition{TS: later.Now, To: ledger.Detected, By: "issue-finder", Reason: "ISSUE_REOPENED"}, w.History[len(w.History)-1], k)
+			}
+			// An item the reopened issue no longer lists stays dismissed.
+			assert.Equal(t, ledger.WontFix, items["api-change|s3|Table|new-resource"].State)
+
+			res = Ingest(later, []Issue{reopened}, items)
+			assert.Empty(t, res.Changed)
+		})
+	}
+}
+
+func TestIngestReopenKeepsOtherDismissals(t *testing.T) {
+	hash := ledger.KeyHash(modeKey)
+	open27 := issueWith(t, 27, true, s3Header, regenABAC, modeField)
+	closed27 := issueWith(t, 27, false, s3Header, regenABAC, modeField)
+	for _, tc := range []struct {
+		name string
+		end  func(*testing.T, map[string]*ledger.WorkItem)
+		// next is the run after the item was dismissed.
+		next []Issue
+	}{
+		{"maintainer wontfix before the close", func(t *testing.T, items map[string]*ledger.WorkItem) {
+			is := open27
+			is.Comments = []Comment{{Author: "maintainer", Body: "/autopilot wontfix " + hash}}
+			Ingest(cfg, []Issue{is}, items)
+			Ingest(cfg, []Issue{closed27}, items)
+		}, []Issue{open27}},
+		{"dispatcher wontfix", func(t *testing.T, items map[string]*ledger.WorkItem) {
+			w := items[modeKey]
+			w.State = ledger.WontFix
+			w.Verdict = &ledger.Verdict{Outcome: "wont_fix:product_decision", Reason: "ISSUE_CLOSED"}
+			w.History = append(w.History, ledger.Transition{TS: cfg.Now, To: ledger.WontFix, By: "dispatcher", Reason: "ISSUE_CLOSED"})
+		}, []Issue{open27}},
+		// #27 stays closed; a newer issue lists the same key.
+		{"closed issue, newer open issue", func(t *testing.T, items map[string]*ledger.WorkItem) {
+			Ingest(cfg, []Issue{closed27}, items)
+		}, []Issue{closed27, issueWith(t, 40, true, s3Header, regenABAC, modeField)}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			items := map[string]*ledger.WorkItem{}
+			Ingest(cfg, []Issue{open27}, items)
+			tc.end(t, items)
+			require.Equal(t, ledger.WontFix, items[modeKey].State)
+			want, err := ledger.Marshal(items[modeKey])
+			require.NoError(t, err)
+
+			res := Ingest(cfg, tc.next, items)
+			assert.NotContains(t, res.Changed, modeKey)
+			got, err := ledger.Marshal(items[modeKey])
+			require.NoError(t, err)
+			assert.Equal(t, string(want), string(got))
+		})
+	}
+}
+
 func TestIngestWontfixCommandOnlyFromTeam(t *testing.T) {
 	items := map[string]*ledger.WorkItem{}
 	is := issueWith(t, 27, true, s3Header, modeField)

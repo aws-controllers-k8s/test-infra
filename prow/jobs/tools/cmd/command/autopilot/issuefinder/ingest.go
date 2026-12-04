@@ -39,13 +39,16 @@ type Comment struct {
 // Issue is the part of a GitHub issue the finder reads. Comments are fetched
 // for open issues only.
 type Issue struct {
-	Number   int
-	URL      string
-	Open     bool
-	Author   string
-	Labels   []string
-	Body     string
-	Comments []Comment
+	Number int
+	URL    string
+	Open   bool
+	// StateReason is GitHub's state_reason: "completed", "not_planned",
+	// "reopened", "duplicate", or "" for an issue that never had one.
+	StateReason string
+	Author      string
+	Labels      []string
+	Body        string
+	Comments    []Comment
 }
 
 type Config struct {
@@ -134,10 +137,20 @@ func parse(cfg Config, is Issue) parsed {
 // superseded, so the result cannot depend on which issue happens to come
 // first; an issue that still lists the key refreshes the item instead.
 //
-// Terminal items are left alone, with one exception (see revivable): an item
-// the finder superseded as FINDING_GONE and that was never dispatched returns
-// to DETECTED with a FINDING_RETURNED history entry when any open issue lists
-// its key again, and is then refreshed like any other item.
+// Closing an issue moves its finder-owned items to WONT_FIX. The verdict
+// follows GitHub's state_reason: closed as completed is
+// wont_fix:issue_closed_completed (reason ISSUE_CLOSED:completed), anything
+// else wont_fix:product_decision (reason ISSUE_CLOSED[:<state_reason>]).
+//
+// Terminal items are left alone, with two exceptions (see revivable), both for
+// items the finder closed itself and that were never dispatched. They return
+// to DETECTED and are then refreshed like any other item:
+//   - FINDING_GONE, listed again by any open issue: FINDING_RETURNED;
+//   - closed with its issue, which is open again and lists it: ISSUE_REOPENED.
+//
+// Dismissal is per key and permanent otherwise: a key a maintainer wontfixed,
+// or whose issue was closed, stays WONT_FIX even when a newer issue lists it
+// again. There is no per-finding fingerprint to tell a changed finding apart.
 //
 // Refreshing an existing item rewrites Evidence, Links, DependsOn,
 // DetectorWork, Resource and FieldPath. Its classification (ChangeClass,
@@ -181,8 +194,9 @@ func Ingest(cfg Config, issues []Issue, items map[string]*ledger.WorkItem) Resul
 			continue
 		}
 		if !is.Open {
+			outcome, why := closeVerdict(is.StateReason)
 			for _, w := range fromIssue(items, is.URL) {
-				move(w, ledger.WontFix, cfg.Now, "wont_fix:product_decision", "ISSUE_CLOSED")
+				move(w, ledger.WontFix, cfg.Now, outcome, why)
 			}
 			continue
 		}
@@ -199,7 +213,7 @@ func Ingest(cfg Config, issues []Issue, items map[string]*ledger.WorkItem) Resul
 				continue
 			}
 			if cur.State.Terminal() {
-				if why, ok := revivable(cur); ok {
+				if why, ok := revivable(cur, is.URL); ok {
 					// Falls through to the refresh below.
 					revive(cur, cfg.Now, why)
 				} else {
@@ -385,12 +399,33 @@ func fromIssue(items map[string]*ledger.WorkItem, url string) []*ledger.WorkItem
 	return out
 }
 
-// revivable reports whether a terminal item listed again by an open issue goes
+// closedPrefix starts the history reason of every item an issue close dismissed.
+const closedPrefix = "ISSUE_CLOSED"
+
+// closeVerdict is the verdict for the items of an issue closed with GitHub
+// state_reason r. Closed as completed is kept apart from a dismissal, so it is
+// not counted as a product decision. Any other reason (not_planned,
+// duplicate, or none) dismisses the items.
+func closeVerdict(r string) (outcome, reason string) {
+	if r == "completed" {
+		return "wont_fix:issue_closed_completed", closedPrefix + ":completed"
+	}
+	if r == "" {
+		return "wont_fix:product_decision", closedPrefix
+	}
+	return "wont_fix:product_decision", closedPrefix + ":" + r
+}
+
+// revivable reports whether a terminal item that open issue url lists goes
 // back to DETECTED, and the history reason to record. Only the finder's own
-// FINDING_GONE supersede of a never-dispatched item is undone: the detector
-// dropped the finding (a classification flip, say) and brought it back. Every
-// other terminal item (DONE, WONT_FIX, a Dispatcher supersede) stays as it is.
-func revivable(w *ledger.WorkItem) (string, bool) {
+// closes of a never-dispatched item are undone:
+//   - a FINDING_GONE supersede, listed by any open issue: the detector dropped
+//     the finding (a classification flip, say) and brought it back;
+//   - an issue-close WONT_FIX, listed by that same issue: it was reopened.
+//
+// Every other terminal item (DONE, a /autopilot wontfix, a Dispatcher
+// supersede or wontfix, a close another issue still lists) stays as it is.
+func revivable(w *ledger.WorkItem, url string) (string, bool) {
 	n := len(w.History)
 	if n == 0 || w.EverDispatched() {
 		return "", false
@@ -399,8 +434,12 @@ func revivable(w *ledger.WorkItem) (string, bool) {
 	if last.By != actor {
 		return "", false
 	}
-	if w.State == ledger.Superseded && last.Reason == "FINDING_GONE" {
+	switch {
+	case w.State == ledger.Superseded && last.Reason == "FINDING_GONE":
 		return "FINDING_RETURNED", true
+	case w.State == ledger.WontFix && w.Links.ViewIssue == url &&
+		(last.Reason == closedPrefix || strings.HasPrefix(last.Reason, closedPrefix+":")):
+		return "ISSUE_REOPENED", true
 	}
 	return "", false
 }
