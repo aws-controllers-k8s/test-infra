@@ -463,8 +463,8 @@ func TestIngestReportsWontfixOfDispatchedItem(t *testing.T) {
 	is.Comments = []Comment{{Author: "maintainer", Body: "/autopilot wontfix " + ledger.KeyHash(modeKey)}}
 	res := Ingest(cfg, []Issue{is}, items)
 	assert.Equal(t, ledger.Running, items[modeKey].State)
-	require.Len(t, res.Skipped, 1)
-	assert.Contains(t, res.Skipped[0], "matches no finder-owned item")
+	assert.Empty(t, res.Changed)
+	assert.Equal(t, []string{"#27: /autopilot wontfix " + ledger.KeyHash(modeKey) + " by maintainer: item is RUNNING (already dispatched); not changed"}, res.Skipped)
 }
 
 func TestIngestIgnoresWontfixInFencedCode(t *testing.T) {
