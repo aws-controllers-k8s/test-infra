@@ -68,9 +68,9 @@ type Result struct {
 	// Skipped explains each issue that was not read, each finding Classify
 	// could not turn into an item, each finding that names a SUPERSEDED item
 	// Ingest does not revive, linked to a different issue (once per key per
-	// run), and each team
-	// /autopilot wontfix that matches neither a finder-owned item nor an item
-	// in a terminal state on this issue, prefixed with "#<issue number>: ".
+	// run), each team /autopilot wontfix that matches neither a finder-owned
+	// item nor an item in a terminal state on this issue, and each that names
+	// an item already dispatched, prefixed with "#<issue number>: ".
 	// Ingest changes no state for any of them.
 	Skipped []string
 }
@@ -279,6 +279,10 @@ func Ingest(cfg Config, issues []Issue, items map[string]*ledger.WorkItem) Resul
 						// Already finished (DONE, SUPERSEDED or WONT_FIX):
 						// the comment stays on the issue.
 						handled = true
+					default:
+						// A workflow has it; the Dispatcher owns it now.
+						handled = true
+						skip("/autopilot wontfix %s by %s: item is %s (already dispatched); not changed", m[1], c.Author, w.State)
 					}
 				}
 				if !handled {
