@@ -276,11 +276,18 @@ func TestIngestDoesNotSupersedeKeyListedByAnotherOpenIssue(t *testing.T) {
 	assert.Len(t, b, len(a))
 }
 
+// dispatcherSupersede marks an item as superseded by the Dispatcher, which the
+// finder must never undo.
+func dispatcherSupersede(w *ledger.WorkItem) {
+	w.State = ledger.Superseded
+	w.Verdict = &ledger.Verdict{Outcome: "superseded", Reason: "DUPLICATE_OF other"}
+	w.History = append(w.History, ledger.Transition{TS: cfg.Now, To: ledger.Superseded, By: "dispatcher", Reason: "DUPLICATE_OF other"})
+}
+
 func TestIngestReportsTerminalReappearanceOncePerRun(t *testing.T) {
 	items := map[string]*ledger.WorkItem{}
 	Ingest(cfg, []Issue{issueWith(t, 27, true, s3Header, regenABAC, modeField)}, items)
-	Ingest(cfg, []Issue{issueWith(t, 27, true, s3Header, regenABAC)}, items)
-	require.Equal(t, ledger.Superseded, items[modeKey].State)
+	dispatcherSupersede(items[modeKey])
 	want, err := ledger.Marshal(items[modeKey])
 	require.NoError(t, err)
 
@@ -377,16 +384,72 @@ func TestIngestWontfixOfTerminalItemIsSilent(t *testing.T) {
 	}
 }
 
-func TestIngestSameIssueTerminalItemIsSilent(t *testing.T) {
-	items := map[string]*ledger.WorkItem{}
-	Ingest(cfg, []Issue{issueWith(t, 27, true, s3Header, regenABAC, modeField)}, items)
-	Ingest(cfg, []Issue{issueWith(t, 27, true, s3Header, regenABAC)}, items)
-	require.Equal(t, ledger.Superseded, items[modeKey].State)
+func TestIngestRevivesFindingThatCameBack(t *testing.T) {
+	later := cfg
+	later.Now = "2026-11-12T08:30:00Z"
+	for _, n := range []int{27, 40} {
+		t.Run(fmt.Sprintf("listed again by #%d", n), func(t *testing.T) {
+			items := map[string]*ledger.WorkItem{}
+			Ingest(cfg, []Issue{issueWith(t, 27, true, s3Header, regenABAC, modeField)}, items)
+			Ingest(cfg, []Issue{issueWith(t, 27, true, s3Header, regenABAC)}, items)
+			require.Equal(t, ledger.Superseded, items[modeKey].State)
 
-	// #27 lists the finding again: same issue, so nothing to report.
-	res := Ingest(cfg, []Issue{issueWith(t, 27, true, s3Header, regenABAC, modeField)}, items)
-	assert.Empty(t, res.Changed)
-	assert.Empty(t, res.Skipped)
+			again := issueWith(t, n, true, s3Header, regenABAC, modeField)
+			res := Ingest(later, []Issue{again}, items)
+			w := items[modeKey]
+			assert.Contains(t, res.Changed, modeKey)
+			assert.Empty(t, res.Skipped)
+			assert.Equal(t, ledger.Detected, w.State)
+			assert.Nil(t, w.Verdict)
+			assert.Equal(t, ledger.Transition{TS: later.Now, To: ledger.Detected, By: "issue-finder", Reason: "FINDING_RETURNED"}, w.History[len(w.History)-1])
+			assert.Equal(t, 1, w.Generation)
+			assert.Equal(t, again.URL, w.Links.ViewIssue)
+			assert.Equal(t, []string{bumpKey}, w.DependsOn)
+
+			// Steady state from here on.
+			res = Ingest(later, []Issue{again}, items)
+			assert.Empty(t, res.Changed)
+		})
+	}
+}
+
+func TestIngestDoesNotReviveOtherTerminalItems(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		end  func(*ledger.WorkItem)
+	}{
+		{"dispatcher supersede", dispatcherSupersede},
+		{"done", func(w *ledger.WorkItem) {
+			w.State = ledger.Done
+			w.History = append(w.History, ledger.Transition{TS: cfg.Now, To: ledger.Done, By: "dispatcher"})
+		}},
+		{"finding gone after a run", func(w *ledger.WorkItem) {
+			// Hand-edited, but the finder must still not undo it.
+			w.History = append(w.History,
+				ledger.Transition{TS: cfg.Now, To: ledger.Running, By: "dispatcher"},
+				ledger.Transition{TS: cfg.Now, To: ledger.Queued, By: "dispatcher"})
+			move(w, ledger.Superseded, cfg.Now, "superseded", "FINDING_GONE")
+		}},
+		{"maintainer wontfix", func(w *ledger.WorkItem) {
+			move(w, ledger.WontFix, cfg.Now, "wont_fix:product_decision", "MAINTAINER_WONTFIX by maintainer")
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			items := map[string]*ledger.WorkItem{}
+			Ingest(cfg, []Issue{issueWith(t, 27, true, s3Header, regenABAC, modeField)}, items)
+			tc.end(items[modeKey])
+			want, err := ledger.Marshal(items[modeKey])
+			require.NoError(t, err)
+
+			// #27 lists the finding again: same issue, so nothing to report.
+			res := Ingest(cfg, []Issue{issueWith(t, 27, true, s3Header, regenABAC, modeField)}, items)
+			assert.Empty(t, res.Changed)
+			assert.Empty(t, res.Skipped)
+			got, err := ledger.Marshal(items[modeKey])
+			require.NoError(t, err)
+			assert.Equal(t, string(want), string(got))
+		})
+	}
 }
 
 func TestIngestReportsWontfixOfDispatchedItem(t *testing.T) {

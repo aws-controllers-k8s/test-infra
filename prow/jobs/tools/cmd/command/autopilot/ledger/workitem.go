@@ -75,7 +75,8 @@ func (s State) PreDispatch() bool {
 	return false
 }
 
-// Terminal reports whether the item is finished; finders never reopen it.
+// Terminal reports whether the item is finished. The issue finder reopens
+// only an item it closed itself and that was never dispatched.
 func (s State) Terminal() bool {
 	return s == Done || s == Superseded || s == WontFix
 }
