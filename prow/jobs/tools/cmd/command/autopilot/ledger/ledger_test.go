@@ -469,10 +469,10 @@ func TestLintGenerationAndHistory(t *testing.T) {
 		{"ts goes backwards", func(w *WorkItem) {
 			w.History = []Transition{at("2026-11-11T08:30:00Z", Detected), at("2026-11-11T08:00:00Z", Detected)}
 		}, "history[1] ts 2026-11-11T08:00:00Z is before the entry above it"},
-		// Compared as times, not strings.
-		{"offset goes backwards", func(w *WorkItem) {
+		// Only UTC is accepted, so an offset cannot hide a step backwards.
+		{"offset is not UTC", func(w *WorkItem) {
 			w.History = []Transition{at("2026-11-11T08:30:00Z", Detected), at("2026-11-11T09:00:00+01:00", Detected)}
-		}, "history[1] ts 2026-11-11T09:00:00+01:00 is before the entry above it"},
+		}, `history[1] ts "2026-11-11T09:00:00+01:00" is not RFC 3339 UTC`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root := t.TempDir()
@@ -684,8 +684,8 @@ func TestLintRunRules(t *testing.T) {
 	errs := Lint(root)
 	require.Len(t, errs, 12)
 	joined := errors.Join(errs...).Error()
-	for _, want := range []string{"needs a claim", "must not hold a claim", "attempts runs=4 max_runs=3", `history ts "yesterday"`,
-		"attempts runs=0 max_runs=0", `history ts "2026-11-12T09:00:00+02:00"`, "is not after ts", "is not in links.prowjobs"} {
+	for _, want := range []string{"needs a claim", "must not hold a claim", "attempts runs=4 max_runs=3", `history[0] ts "yesterday" is not RFC 3339 UTC`,
+		"attempts runs=0 max_runs=0", `history[0] ts "2026-11-12T09:00:00+02:00" is not RFC 3339 UTC`, "is not after ts", "is not in links.prowjobs"} {
 		assert.Contains(t, joined, want)
 	}
 }

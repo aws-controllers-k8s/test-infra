@@ -131,7 +131,10 @@ func TestReconcileSanitizesReason(t *testing.T) {
 // at time at, with the launcher reporting phase.
 func reapAt(t *testing.T, launch string, at time.Time, phase Phase) *ledger.WorkItem {
 	t.Helper()
-	w := running(item(bumpKey, "SDK-bump", ledger.Queued), launch, 1, 3)
+	w := item(bumpKey, "SDK-bump", ledger.Queued)
+	// Queued before the launch, so the history stays in time order.
+	w.History[0].TS = mustTime(launch).Add(-time.Hour).Format(time.RFC3339)
+	w = running(w, launch, 1, 3)
 	f := &fakeLauncher{statuses: map[string]Status{w.Claim.LaunchID: {Phase: phase}}}
 	items := ledgerOf(w)
 	reconcile(context.Background(), items, f, testPolicy(t).Budgets, at)
