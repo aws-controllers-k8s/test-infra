@@ -18,6 +18,8 @@ import (
 	"context"
 	"crypto/ed25519"
 	"errors"
+	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -430,6 +432,42 @@ func TestGateStallClockStopsWhileHeld(t *testing.T) {
 			assertLints(t, items)
 		})
 	}
+}
+
+// TestGateBurnsATakenDodID: a dod id held by a job made for
+// another head (its ledger push was lost) is burned, and the next tick
+// launches the next id instead of failing on the same one until the gate
+// stalls.
+func TestGateBurnsATakenDodID(t *testing.T) {
+	w := gating(running(item(fieldKey, "config-only", ledger.Queued), "2026-11-12T07:00:00Z", 1, 3))
+	gh := newFakeGH()
+	gh.prs[7] = openPR("ack-agent")
+	l := &fakeLauncher{launchErr: fmt.Errorf("ProwJob x exists: %w", ErrLaunchIDTaken)}
+	e := testEnv(gh, l, true)
+	taken, _ := nextDodID(w)
+
+	items := ledgerOf(w)
+	problems := gate(context.Background(), items, e)
+	require.Len(t, problems, 1)
+	assert.Contains(t, problems[0], "launch id taken")
+	assert.Equal(t, ledger.Gating, w.State)
+	assert.Equal(t, taken, w.Links.ProwJobs[len(w.Links.ProwJobs)-1], "burned")
+	assertLints(t, items)
+
+	l.launchErr = nil
+	assert.Empty(t, gate(context.Background(), items, e))
+	require.Len(t, l.launched, 1)
+	assert.NotEqual(t, taken, l.launched[0].LaunchID)
+	assert.True(t, strings.HasSuffix(l.launched[0].LaunchID, "-d2"), l.launched[0].LaunchID)
+	assert.Equal(t, l.launched[0].LaunchID, w.Claim.LaunchID)
+	assertLints(t, items)
+
+	// Any other launch error burns nothing.
+	l.launchErr = errors.New("forbidden")
+	w.State = ledger.RetryEnv
+	before := len(w.Links.ProwJobs)
+	assert.NotEmpty(t, gate(context.Background(), items, e))
+	assert.Len(t, w.Links.ProwJobs, before)
 }
 
 // TestGateMarkReadyRacesAPush: if the head moved by the
