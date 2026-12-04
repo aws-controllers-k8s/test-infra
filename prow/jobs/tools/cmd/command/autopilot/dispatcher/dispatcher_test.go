@@ -196,3 +196,41 @@ func TestTickInfraFailureNotRelaunchedUntilBackoff(t *testing.T) {
 	require.NoError(t, ledger.Save(root, items))
 	assert.Empty(t, ledger.Lint(root))
 }
+
+func TestTickDailyCapHoldsAcrossTicks(t *testing.T) {
+	// Seven bumps in seven repos; max_sdk_bump_launches_per_day is 5. Each
+	// run finishes by the next tick, so only the rolling 24h cap limits them.
+	items := map[string]*ledger.WorkItem{}
+	for _, svc := range []string{"s3", "iam", "rds", "ec2", "eks", "sns", "sqs"} {
+		w := item("sdk-bump|"+svc+"|*|service/"+svc+"/v1.2.0", "SDK-bump", ledger.Queued)
+		items[w.Key] = w
+	}
+	p := testPolicy(t)
+	p.Switches.Services = append(p.Switches.Services, "sns", "sqs")
+	p.Budgets.ExpensiveServices = nil
+	f := &fakeLauncher{statuses: map[string]Status{}}
+	tick := func(at time.Time) Result {
+		res := Tick(context.Background(), Config{Now: at, Policy: &p, Launcher: f}, items)
+		for _, l := range res.Launched {
+			f.statuses[l.LaunchID] = *finished("completed_no_change", "ALREADY_AT_TARGET", "")
+		}
+		root := t.TempDir()
+		require.NoError(t, ledger.Save(root, items))
+		require.Empty(t, ledger.Lint(root))
+		return res
+	}
+	launched := 0
+	for i, at := range []time.Time{now, now.Add(30 * time.Minute), now.Add(12 * time.Hour), now.Add(23*time.Hour + 59*time.Minute)} {
+		res := tick(at)
+		launched += len(res.Launched)
+		assert.Equal(t, 5, launched, "tick %d", i)
+		if i > 0 {
+			require.Len(t, res.Waiting, 2, "tick %d", i)
+			assert.Equal(t, CapSDKBumpDaily, res.Waiting[0].Cap)
+		}
+	}
+	// A day after the first launches the last two start.
+	res := tick(now.Add(24*time.Hour + time.Minute))
+	assert.Len(t, res.Launched, 2)
+	assert.Len(t, f.launched, 7)
+}

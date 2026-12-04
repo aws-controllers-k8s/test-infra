@@ -14,7 +14,8 @@
 // Package policy reads the ACK Autopilot Dispatcher's policy files from the
 // ledger: policy/autopilot.yaml (switches) and policy/budgets.yaml (caps).
 // People change them by pull request; jobs only read them. Anything missing
-// or malformed is an error, and the Dispatcher then launches nothing.
+// or malformed is an error, and the Dispatcher then launches nothing. The files
+// in testdata/policy/ are the seed copies for bootstrapping a ledger.
 package policy
 
 import (
@@ -53,6 +54,10 @@ type Switches struct {
 	Services []string `yaml:"services"`
 }
 
+// Budgets are the caps. The "per_day" caps count launches in the last 24
+// hours (rolling), not since midnight. MaxRunsPerItem bounds the runs per item
+// and generation; infrastructure failures also back off and start new
+// generations (dispatcher.infraRetry).
 type Budgets struct {
 	MaxConcurrentLLMRuns       int      `yaml:"max_concurrent_llm_runs"`
 	MaxConcurrentRunsPerRepo   int      `yaml:"max_concurrent_runs_per_repo"`
@@ -61,8 +66,6 @@ type Budgets struct {
 	MaxSDKBumpLaunchesPerDay   int      `yaml:"max_sdk_bump_launches_per_day"`
 	ExpensiveServices          []string `yaml:"expensive_services"`
 	MaxExpensiveLaunchesPerDay int      `yaml:"max_expensive_launches_per_service_per_day"`
-	// MaxRunsPerItem bounds the runs per item and generation. Infrastructure
-	// failures also back off and start new generations (dispatcher.infraRetry).
 	MaxRunsPerItem             int      `yaml:"max_runs_per_item"`
 	JobTimeoutMinutes          int      `yaml:"job_timeout_minutes"`
 	ReaperGraceMinutes         int      `yaml:"reaper_grace_minutes"`
