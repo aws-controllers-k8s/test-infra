@@ -36,12 +36,21 @@ const (
 // route moves pre-dispatch items along DETECTED -> TRIAGED -> QUEUED or
 // BLOCKED. Items of a class no workflow handles are held as
 // "awaiting-workflow" in TRIAGED; route escalates only items whose dependency
-// is dead. It returns how many items it held, by reason. It writes a history entry only
+// is dead, and routes them again once no dependency is dead. It returns how many items it held, by reason. It writes a history entry only
 // when an item's state changes.
 func route(items map[string]*ledger.WorkItem, ts string) map[string]int {
 	held := map[string]int{}
 	for _, k := range sortedKeys(items) {
 		w := items[k]
+		if w.State == ledger.Escalated && escalatedForDeadDependency(w) {
+			// The dependency came back (the issue finder revives an item
+			// whose finding returned or whose issue reopened): route the
+			// item again from TRIAGED.
+			if _, dead, _ := unmetDependency(w, items); !dead {
+				w.Verdict = nil
+				transition(w, ledger.Triaged, ts, "DEPENDENCY_REVIVED")
+			}
+		}
 		if !w.State.PreDispatch() {
 			continue
 		}
@@ -98,6 +107,14 @@ func route(items map[string]*ledger.WorkItem, ts string) map[string]int {
 		}
 	}
 	return held
+}
+
+// escalatedForDeadDependency reports whether route's DEPENDENCY_DEAD is the
+// last thing that happened to w, so nobody has acted on the escalation.
+func escalatedForDeadDependency(w *ledger.WorkItem) bool {
+	n := len(w.History)
+	return n > 0 && strings.HasPrefix(w.History[n-1].Reason, "DEPENDENCY_DEAD ") && w.History[n-1].By == actor &&
+		w.Verdict != nil && w.Verdict.Reason == "DEPENDENCY_DEAD"
 }
 
 // blockedByDependency reports whether the transition that last moved w to
