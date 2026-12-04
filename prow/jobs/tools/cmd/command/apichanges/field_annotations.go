@@ -92,42 +92,73 @@ func annotateFields(latest *SmithyModel, in *ControllerInputs, findings []Findin
 	roles := newRoleIndex(latest, in.Config)
 	for i := range findings {
 		f := &findings[i]
-		if !isFieldCandidate(f.Class) {
-			continue
+		if isFieldCandidate(f.Class) {
+			splitRoles(roles, in, declared, append(f.evidenceOps(), newOps[f.Kind]...), f)
 		}
-		ops := append(append(f.evidenceOps(), newOps[f.Kind]...), in.calledOps(f.Kind)...)
-		slices.Sort(ops)
-		var setBy, readBy, returnedBy []string
-		for _, opID := range slices.Compact(ops) {
-			sdkPaths := f.sdkPaths(opID)
-			opTypes, _ := in.ClassifyOpWithOverrides(opID, declared)
-			_, set := roles.find(opID, false, f.Kind, f.Subject)
-			if !set {
-				_, set = roles.findSDKPath(opID, false, sdkPaths)
-			}
-			if set && canSet(opTypes, opID) {
-				setBy = append(setBy, opID)
-			}
-			path, ok := roles.find(opID, true, f.Kind, f.Subject)
-			if !ok {
-				path, ok = roles.findSDKPath(opID, true, sdkPaths)
-			}
-			if !ok {
-				continue
-			}
-			entry := opID
-			if path != "" {
-				entry += "=" + path
-			}
-			if isReadOp(opTypes, opID) {
-				readBy = append(readBy, entry)
-			} else {
-				returnedBy = append(returnedBy, entry)
-			}
-		}
-		f.SetBy, f.ReadBy, f.ReturnedBy = newEvidence(setBy), newEvidence(readBy), newEvidence(returnedBy)
 	}
 
+	return findings
+}
+
+// splitRoles sets a field's SetBy, ReadBy and ReturnedBy from ops and the
+// operations its resource's package calls.
+func splitRoles(roles *roleIndex, in *ControllerInputs, declared, ops []string, f *Finding) {
+	ops = append(slices.Clone(ops), in.calledOps(f.Kind)...)
+	slices.Sort(ops)
+	var setBy, readBy, returnedBy []string
+	for _, opID := range slices.Compact(ops) {
+		sdkPaths := f.sdkPaths(opID)
+		opTypes, _ := in.ClassifyOpWithOverrides(opID, declared)
+		_, set := roles.find(opID, false, f.Kind, f.Subject)
+		if !set {
+			_, set = roles.findSDKPath(opID, false, sdkPaths)
+		}
+		if set && canSet(opTypes, opID) {
+			setBy = append(setBy, opID)
+		}
+		path, ok := roles.find(opID, true, f.Kind, f.Subject)
+		if !ok {
+			path, ok = roles.findSDKPath(opID, true, sdkPaths)
+		}
+		if !ok {
+			continue
+		}
+		entry := opID
+		if path != "" {
+			entry += "=" + path
+		}
+		if isReadOp(opTypes, opID) {
+			readBy = append(readBy, entry)
+		} else {
+			returnedBy = append(returnedBy, entry)
+		}
+	}
+	f.SetBy, f.ReadBy, f.ReturnedBy = newEvidence(setBy), newEvidence(readBy), newEvidence(returnedBy)
+}
+
+// splitCodegenRoles runs the role split for fields only code-generator reports
+// (codegenEvidence). annotateFields never saw them, so without it they have no
+// ReadBy and markServerDefaults could not flag them. Their operations are the
+// ones codegen maps onto the resource.
+func splitCodegenRoles(latest *SmithyModel, in *ControllerInputs, view *codegenView, findings []Finding) []Finding {
+	declared := []string{}
+	if in.Config != nil {
+		declared = in.Config.ResourceNames()
+	}
+	roles := newRoleIndex(latest, in.Config)
+	for i := range findings {
+		f := &findings[i]
+		if f.Evidence != codegenEvidence || !isFieldCandidate(f.Class) || f.SetBy != "" || f.ReadBy != "" {
+			continue
+		}
+		var ops []string
+		if view != nil {
+			if crd := view.latest[strings.ToLower(f.Kind)]; crd != nil {
+				ops = crd.Ops
+			}
+		}
+		splitRoles(roles, in, declared, ops, f)
+	}
 	return findings
 }
 
