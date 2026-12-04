@@ -76,6 +76,11 @@ func reconcile(ctx context.Context, items map[string]*ledger.WorkItem, l Launche
 			finish(w, ledger.Escalated, ts, "RUN_ABORTED", &ledger.Verdict{Outcome: OutcomeNeedsHuman, Reason: "RUN_ABORTED"})
 		case st.Phase == PhaseFinished && st.Job == JobErrored:
 			retry(w, "INFRA_JOB_ERROR", ts)
+		case st.Phase == PhaseFinished && st.Result != nil && !consistent(st.Job, st.Result.Outcome) && llmDecision(w, st.Result.Outcome):
+			// An LLM run asking for a human, or to close its finding, goes to
+			// one even when the exit code disagrees: that is the safe side.
+			// Nothing else in the file is used.
+			escalateDecision(w, RunResult{Outcome: st.Result.Outcome, Reason: st.Result.Reason}, ts)
 		case st.Phase == PhaseFinished && st.Result != nil && !consistent(st.Job, st.Result.Outcome):
 			// The file and the exit code disagree: an agent may have written
 			// the file. Nothing it reports reaches the ledger.
@@ -107,10 +112,10 @@ func reconcile(ctx context.Context, items map[string]*ledger.WorkItem, l Launche
 func apply(w *ledger.WorkItem, r RunResult, b policy.Budgets, now time.Time) {
 	ts := now.UTC().Format(time.RFC3339)
 	addUsage(w, r)
-	// A terminal outcome with no reason records the outcome itself as the
-	// token, e.g. COMPLETED_NO_CHANGE or WONT_FIX_NOT_REAL.
-	outcomeToken := strings.ToUpper(strings.ReplaceAll(r.Outcome, ":", "_"))
+	token := outcomeToken(r.Outcome)
 	switch {
+	case llmDecision(w, r.Outcome):
+		escalateDecision(w, r, ts)
 	case r.Outcome == OutcomePROpened:
 		if !ledger.PRInRepo(w.Repo, r.PR) {
 			finish(w, ledger.Escalated, ts, "INVALID_PR_LINK", &ledger.Verdict{Outcome: OutcomeNeedsHuman, Reason: "INVALID_PR_LINK"})
@@ -120,13 +125,14 @@ func apply(w *ledger.WorkItem, r RunResult, b policy.Budgets, now time.Time) {
 		w.Verdict = nil
 		finish(w, ledger.HumanReview, ts, "PR_OPENED", nil)
 	case r.Outcome == OutcomeNoChange:
-		reason := cleanReason(r.Reason, outcomeToken)
+		// sdk-bump's no-change reasons are deterministic: the item is done.
+		reason := cleanReason(r.Reason, token)
 		finish(w, ledger.Done, ts, reason, &ledger.Verdict{Outcome: r.Outcome, Reason: reason})
 	case r.Outcome == OutcomeNeedsHuman:
-		reason := cleanReason(r.Reason, outcomeToken)
+		reason := cleanReason(r.Reason, token)
 		finish(w, ledger.Escalated, ts, reason, &ledger.Verdict{Outcome: r.Outcome, Reason: reason})
 	case strings.HasPrefix(r.Outcome, wontFixPrefix) && wontFixReasons[strings.TrimPrefix(r.Outcome, wontFixPrefix)]:
-		reason := cleanReason(r.Reason, outcomeToken)
+		reason := cleanReason(r.Reason, token)
 		finish(w, ledger.WontFix, ts, reason, &ledger.Verdict{Outcome: r.Outcome, Reason: reason})
 	case r.Outcome == OutcomeFailed && InfraReason(r.Reason):
 		infraRetry(w, r.Reason, b, now)
@@ -140,6 +146,38 @@ func apply(w *ledger.WorkItem, r RunResult, b policy.Budgets, now time.Time) {
 		}
 		finish(w, ledger.Escalated, ts, "UNKNOWN_VERDICT", &ledger.Verdict{Outcome: OutcomeNeedsHuman, Reason: reason})
 	}
+}
+
+// humanDecides holds the workflows whose runs may not end a finding on their
+// own word (owner decision 2026-12-04): an LLM agent's "nothing to do", "won't
+// fix" or "needs a human" goes to a person as ESCALATED, never to DONE or
+// WONT_FIX, and is not retried. sdk-bump's no-change reasons are
+// deterministic and stay DONE; the human path to WONT_FIX is
+// /autopilot wontfix.
+var humanDecides = map[string]bool{"add-field": true, "add-resource": true}
+
+// llmDecision reports whether outcome, from w's claimed run, is one a person
+// must decide: completed_no_change (older images; newer ones report
+// needs_human NO_CODE_CHANGE), needs_human, or a known wont_fix:*.
+func llmDecision(w *ledger.WorkItem, outcome string) bool {
+	if w.Claim == nil || !humanDecides[w.Claim.Workflow] {
+		return false
+	}
+	return outcome == OutcomeNoChange || outcome == OutcomeNeedsHuman ||
+		strings.HasPrefix(outcome, wontFixPrefix) && wontFixReasons[strings.TrimPrefix(outcome, wontFixPrefix)]
+}
+
+// escalateDecision sends an llmDecision outcome to a person. The verdict
+// keeps what the run said, so the status line and metrics show it.
+func escalateDecision(w *ledger.WorkItem, r RunResult, ts string) {
+	reason := cleanReason(r.Reason, outcomeToken(r.Outcome))
+	finish(w, ledger.Escalated, ts, reason, &ledger.Verdict{Outcome: r.Outcome, Reason: reason})
+}
+
+// outcomeToken is the token a terminal outcome with no reason records, e.g.
+// COMPLETED_NO_CHANGE or WONT_FIX_NOT_REAL.
+func outcomeToken(outcome string) string {
+	return strings.ToUpper(strings.ReplaceAll(outcome, ":", "_"))
 }
 
 // consistent reports whether a run's reported outcome fits how its job ended
