@@ -8,9 +8,10 @@
 # AUTOPILOT_LEDGER_WRITE=true commits and pushes; anything else is a dry run that
 # only prints what would change. Write mode needs AUTOPILOT_LEDGER_TOKEN (the
 # least-privilege ledger token, not the shared PAT in GITHUB_TOKEN) and uses it
-# for every git and GitHub call; it refuses to run without it. A rejected push
-# (someone else pushed first) is a lost compare-and-swap: start again from the
-# new main, up to 3 times. Never force-pushes, and commits only changes under
+# for every git and GitHub call; it refuses to run without it. A push rejected
+# as non-fast-forward (someone else pushed first) is a lost compare-and-swap:
+# start again from the new main, up to 3 times. Any other push failure fails
+# the tick at once. Never force-pushes, and commits only changes under
 # autopilot/.
 # AUTOPILOT_COMMENT=true posts the status comments (only with ledger writes on,
 # so they are posted with the ledger token); anything else prints the planned
@@ -173,11 +174,21 @@ for attempt in 1 2 3; do
 $staged
 STAGED
   git commit -q -m "autopilot: dispatcher tick" -m "Producer: autopilot/dispatcher"
-  if git push -q origin "HEAD:refs/heads/$BRANCH"; then
+  # --porcelain names the reason for a rejected ref on stdout. Only a lost
+  # race (main moved: non-fast-forward or fetch first) is worth a retry; a
+  # protected-branch or permission rejection would fail again.
+  if pushed="$(git push --porcelain origin "HEAD:refs/heads/$BRANCH" 2>&1)"; then
     echo "ledger pushed"
     post_status
     exit 0
   fi
-  echo "push rejected (attempt $attempt); retrying on the new $BRANCH" >&2
+  case "$pushed" in
+    *"[rejected] (non-fast-forward)"* | *"[rejected] (fetch first)"*) ;;
+    *)
+      printf '%s\n' "$pushed" >&2
+      fail "push failed and was not a lost race; not retrying"
+      ;;
+  esac
+  echo "push rejected (attempt $attempt): $BRANCH moved; retrying on the new $BRANCH" >&2
 done
 fail "could not push the ledger after 3 attempts"
