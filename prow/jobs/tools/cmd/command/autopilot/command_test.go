@@ -19,6 +19,7 @@ import (
 
 	"github.com/aws-controllers-k8s/test-infra/prow/jobs/tools/cmd/command/apichanges/findingsblock"
 	"github.com/aws-controllers-k8s/test-infra/prow/jobs/tools/cmd/command/apichanges/issueregion"
+	"github.com/aws-controllers-k8s/test-infra/prow/jobs/tools/cmd/command/autopilot/issuefinder"
 	"github.com/aws-controllers-k8s/test-infra/prow/jobs/tools/cmd/command/autopilot/ledger"
 )
 
@@ -109,6 +110,81 @@ func TestIngestWritesLintCleanLedger(t *testing.T) {
 	out.Reset()
 	require.NoError(t, ingest(context.Background(), fakeGitHub(t), opts(dir), "2026-11-11T20:30:00Z", &out))
 	assert.Contains(t, out.String(), "2 issue(s) read, 1 skipped, 0 item(s) changed")
+}
+
+func TestIngestFailsWhenNoIssueIsTrusted(t *testing.T) {
+	for _, dryRun := range []bool{true, false} {
+		t.Run(fmt.Sprintf("dry run %v", dryRun), func(t *testing.T) {
+			dir := t.TempDir()
+			o := opts(dir)
+			o.BotLogin, o.DryRun = "ack-bot-typo", dryRun
+			var out bytes.Buffer
+			err := ingest(context.Background(), fakeGitHub(t), o, now, &out)
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), `2 issue(s) read but none trusted`)
+			assert.Contains(t, err.Error(), `--bot-login "ack-bot-typo"`)
+			// The skips are still printed, to show why.
+			assert.Contains(t, out.String(), `skipped #27: author "ack-bot" is not "ack-bot-typo"`)
+			entries, err := os.ReadDir(dir)
+			require.NoError(t, err)
+			assert.Empty(t, entries, "nothing written")
+		})
+	}
+}
+
+func TestIngestNoIssuesIsNotAnError(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/repos/o/ack-private/issues", func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, `[]`) })
+	mux.HandleFunc("/orgs/o/teams/ack-admin/members", func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, `[]`) })
+	o := opts(t.TempDir())
+	o.DryRun = true
+	var out bytes.Buffer
+	require.NoError(t, ingest(context.Background(), newClient(t, mux), o, now, &out))
+	assert.Contains(t, out.String(), "0 issue(s) read, 0 skipped, 0 item(s) changed")
+}
+
+func TestIngestDryRunChecksIdempotency(t *testing.T) {
+	// An Ingest that changes an item on every call.
+	calls := 0
+	ingestFunc = func(cfg issuefinder.Config, issues []issuefinder.Issue, items map[string]*ledger.WorkItem) issuefinder.Result {
+		res := issuefinder.Ingest(cfg, issues, items)
+		calls++
+		if calls > 1 {
+			items[modeKey].PriorityBand++
+			res.Changed = []string{modeKey}
+		}
+		return res
+	}
+	t.Cleanup(func() { ingestFunc = issuefinder.Ingest })
+
+	o := opts(t.TempDir())
+	o.DryRun = true
+	var out bytes.Buffer
+	err := ingest(context.Background(), fakeGitHub(t), o, now, &out)
+	require.Error(t, err)
+	assert.Equal(t, "ingest is not idempotent: a second run would change "+modeKey, err.Error())
+	assert.Equal(t, 2, calls)
+	assert.NotContains(t, out.String(), "dry run: ledger not written")
+}
+
+func TestIngestDryRunIdempotencyCheckUsesACopy(t *testing.T) {
+	// The second run must not touch the items the first one reported on, and
+	// a real Ingest passes the check.
+	var seen []map[string]*ledger.WorkItem
+	ingestFunc = func(cfg issuefinder.Config, issues []issuefinder.Issue, items map[string]*ledger.WorkItem) issuefinder.Result {
+		seen = append(seen, items)
+		return issuefinder.Ingest(cfg, issues, items)
+	}
+	t.Cleanup(func() { ingestFunc = issuefinder.Ingest })
+
+	o := opts(t.TempDir())
+	o.DryRun = true
+	var out bytes.Buffer
+	require.NoError(t, ingest(context.Background(), fakeGitHub(t), o, now, &out))
+	require.Len(t, seen, 2)
+	require.Contains(t, seen[0], modeKey)
+	assert.NotSame(t, seen[0][modeKey], seen[1][modeKey])
+	assert.Equal(t, seen[0][modeKey], seen[1][modeKey])
 }
 
 func TestIngestFailsWhenLintFails(t *testing.T) {
