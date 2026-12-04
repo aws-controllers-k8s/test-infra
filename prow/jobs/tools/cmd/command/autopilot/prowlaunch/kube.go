@@ -101,7 +101,8 @@ func newKubeWith(server, namespace, tokenFile string, client *http.Client) (*Kub
 	return &Kube{base: server + "/apis/prow.k8s.io/v1/namespaces/" + namespace + "/prowjobs", tokenFile: tokenFile, client: client}, nil
 }
 
-// Create creates pj. ErrExists if a job with its name exists.
+// Create creates pj. ErrExists if a job with its name exists. ErrNotFound if
+// the namespace or the ProwJob CRD is missing: no job was made.
 func (k *Kube) Create(ctx context.Context, pj *ProwJob) error {
 	b, err := json.Marshal(pj)
 	if err != nil {
@@ -113,6 +114,8 @@ func (k *Kube) Create(ctx context.Context, pj *ProwJob) error {
 		return err
 	case code == http.StatusConflict:
 		return fmt.Errorf("create %s: %w", pj.Metadata.Name, ErrExists)
+	case code == http.StatusNotFound:
+		return fmt.Errorf("create %s: %w (is the ProwJob CRD installed in this namespace?)", pj.Metadata.Name, ErrNotFound)
 	}
 	return nil
 }
@@ -136,7 +139,8 @@ func (k *Kube) Get(ctx context.Context, name string) (*ProwJob, error) {
 	return &pj, nil
 }
 
-// List reads every job matching a label selector, a page at a time.
+// List reads every job matching a label selector, a page at a time. Any
+// answer but 2xx is an error, so a missing CRD never reads as no jobs.
 func (k *Kube) List(ctx context.Context, selector string) ([]ProwJob, error) {
 	var out []ProwJob
 	cont := ""
@@ -145,9 +149,14 @@ func (k *Kube) List(ctx context.Context, selector string) ([]ProwJob, error) {
 		if cont != "" {
 			q.Set("continue", cont)
 		}
-		_, body, err := k.do(ctx, http.MethodGet, k.base+"?"+q.Encode(), nil, "")
-		if err != nil {
+		code, body, err := k.do(ctx, http.MethodGet, k.base+"?"+q.Encode(), nil, "")
+		switch {
+		case err != nil:
 			return nil, err
+		case code == http.StatusNotFound:
+			return nil, fmt.Errorf("list: %w (is the ProwJob CRD installed in this namespace?)", ErrNotFound)
+		case code < 200 || code >= 300:
+			return nil, fmt.Errorf("list: HTTP %d", code)
 		}
 		var l struct {
 			Metadata struct {
