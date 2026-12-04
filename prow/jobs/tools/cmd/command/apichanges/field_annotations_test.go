@@ -19,6 +19,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/aws-controllers-k8s/test-infra/prow/jobs/tools/cmd/command/apichanges/findingsblock"
 )
 
 // TestAnnotateFieldsPairsChangeLists: dynamodb's GlobalTableWitnesses is returned
@@ -677,7 +679,20 @@ func TestFindingsWithCodegenRunsServerDefaultsLast(t *testing.T) {
 	assert.Equal(t, workServerDefault, spec["Color"].Work)
 	assert.Equal(t, "GetWidget", spec["Hidden"].ReadBy)
 	assert.Equal(t, workNotGenerated, spec["Hidden"].Work)
+	assert.False(t, spec["Hidden"].ServerDefault)
 	assert.NotContains(t, spec["Hidden"].Detail, "late_initialize")
+
+	// And so the findings block says.
+	lines := map[string]findingsblock.Line{}
+	for _, l := range blockLines(got) {
+		if l.Class == "spec-field" {
+			lines[l.Subject] = l
+		}
+	}
+	assert.Equal(t, findingsblock.Line{Class: "spec-field", Kind: "Widget", Subject: "Color",
+		Bucket: findingsblock.BucketNeedsConfig, Work: "server-default", ServerDefault: true}, lines["Color"])
+	assert.Equal(t, findingsblock.Line{Class: "spec-field", Kind: "Widget", Subject: "Hidden",
+		Bucket: findingsblock.BucketNeedsConfig, Work: "not-generated"}, lines["Hidden"])
 }
 
 // TestFindingsWithCodegenMarksCodegenOnlyFields: a field only code-generator
@@ -736,4 +751,57 @@ func TestServerDefaultShare(t *testing.T) {
 	})
 	assert.Equal(t, 2, marked)
 	assert.Equal(t, 3, spec, "only actionable Spec fields count")
+}
+
+// TestMarkServerDefaultsReadShapes: the read-backs codegen copies into Spec are
+// marked: one under the resource wrapper, one at a recorded SDK path (a
+// rename), and one from a GetAttributes-style read.
+func TestMarkServerDefaultsReadShapes(t *testing.T) {
+	const input = `"demo#CreateWidget": {"type": "operation", "input": {"target": "demo#WidgetInput"}},
+		"demo#UpdateWidget": {"type": "operation", "input": {"target": "demo#WidgetInput"}},
+		"demo#GetWidgetInput": {"type": "structure", "members": {"Name": {"target": "smithy.api#String"}}},`
+	for _, tc := range []struct {
+		name, shapes, read string
+		finding            Finding
+		used               string
+	}{{
+		name: "resource wrapper",
+		shapes: input + `
+		"demo#WidgetInput": {"type": "structure", "members": {
+			"Name": {"target": "smithy.api#String"}, "Color": {"target": "smithy.api#String"}}},
+		"demo#GetWidget": {"type": "operation", "input": {"target": "demo#GetWidgetInput"},
+			"output": {"target": "demo#GetWidgetOutput"}},
+		"demo#GetWidgetOutput": {"type": "structure", "members": {"Widget": {"target": "demo#WidgetInput"}}}`,
+		finding: colorFinding()[0], used: "GetWidget", read: "GetWidget",
+	}, {
+		name: "recorded SDK path",
+		shapes: input + `
+		"demo#WidgetInput": {"type": "structure", "members": {
+			"Name": {"target": "smithy.api#String"}, "Colour": {"target": "smithy.api#String"}}},
+		"demo#GetWidget": {"type": "operation", "input": {"target": "demo#GetWidgetInput"},
+			"output": {"target": "demo#WidgetInput"}}`,
+		finding: Finding{Kind: "Widget", Class: ClassSpecField, Subject: "Color", NewSincePin: true,
+			Evidence: "CreateWidget,UpdateWidget", SDKPaths: "CreateWidget=Colour,GetWidget=Colour,UpdateWidget=Colour"},
+		used: "GetWidget", read: "GetWidget=Colour",
+	}, {
+		name: "GetAttributes",
+		shapes: input + `
+		"demo#WidgetInput": {"type": "structure", "members": {
+			"Name": {"target": "smithy.api#String"}, "Color": {"target": "smithy.api#String"}}},
+		"demo#GetWidgetAttributes": {"type": "operation", "input": {"target": "demo#GetWidgetInput"},
+			"output": {"target": "demo#WidgetInput"}}`,
+		finding: colorFinding()[0], used: "GetWidgetAttributes", read: "GetWidgetAttributes",
+	}} {
+		t.Run(tc.name, func(t *testing.T) {
+			m, err := LoadSmithyModel([]byte(`{"shapes": {` + tc.shapes + `}}`))
+			require.NoError(t, err)
+			in := &ControllerInputs{Config: &generatorConfig{}, UsedOps: map[string]map[string]bool{
+				"widget": {"CreateWidget": true, "UpdateWidget": true, tc.used: true}}}
+			got := markServerDefaults(in, nil, annotateFields(m, in, []Finding{tc.finding}))
+			require.Len(t, got, 1)
+			assert.Equal(t, tc.read, got[0].ReadBy)
+			assert.Equal(t, workServerDefault, got[0].Work)
+			assert.True(t, got[0].ServerDefault)
+		})
+	}
 }
