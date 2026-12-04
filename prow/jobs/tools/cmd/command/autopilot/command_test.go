@@ -534,6 +534,54 @@ func TestDispatchReportsWaiting(t *testing.T) {
 	assert.NotContains(t, out.String(), "\nlaunch ")
 }
 
+func TestDispatchFailsWhenNoIssueIsTrusted(t *testing.T) {
+	for _, dryRun := range []bool{true, false} {
+		t.Run(fmt.Sprintf("dry run %v", dryRun), func(t *testing.T) {
+			dir := t.TempDir()
+			copyPolicy(t, dir)
+			before := readTree(t, dir)
+			o := opts(dir)
+			o.BotLogin, o.DryRun = "ack-bot-typo", dryRun
+			var out strings.Builder
+			err := dispatch(context.Background(), fakeGitHub(t), o, tickTime, &out)
+			assert.ErrorContains(t, err, `2 issue(s) read but none trusted`)
+			assert.Contains(t, out.String(), `skipped #27: author "ack-bot" is not "ack-bot-typo"`)
+			assert.NotContains(t, out.String(), "\nlaunch ")
+			assert.Equal(t, before, readTree(t, dir), "nothing written")
+		})
+	}
+}
+
+func TestDispatchDryRunChecksIdempotency(t *testing.T) {
+	calls := 0
+	ingestFunc = func(cfg issuefinder.Config, issues []issuefinder.Issue, items map[string]*ledger.WorkItem) issuefinder.Result {
+		res := issuefinder.Ingest(cfg, issues, items)
+		calls++
+		if calls > 1 {
+			items[modeKey].PriorityBand++
+			res.Changed = []string{modeKey}
+		}
+		return res
+	}
+	t.Cleanup(func() { ingestFunc = issuefinder.Ingest })
+
+	dir := t.TempDir()
+	copyPolicy(t, dir)
+	o := opts(dir)
+	o.DryRun = true
+	var out strings.Builder
+	err := dispatch(context.Background(), fakeGitHub(t), o, tickTime, &out)
+	require.Error(t, err)
+	assert.Equal(t, "ingest is not idempotent: a second run would change "+modeKey, err.Error())
+	assert.Equal(t, 2, calls)
+	assert.NotContains(t, out.String(), "\nlaunch ")
+
+	// Writes are checked by lint instead; the second ingest is a dry-run check.
+	calls = 0
+	require.NoError(t, dispatch(context.Background(), fakeGitHub(t), opts(dir), tickTime, io.Discard))
+	assert.Equal(t, 1, calls)
+}
+
 func TestDispatchAndPostStatusFlagsAreRequired(t *testing.T) {
 	for _, c := range []struct {
 		cmd   *cobra.Command
