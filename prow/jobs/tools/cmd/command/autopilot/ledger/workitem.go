@@ -21,10 +21,28 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"regexp"
 	"strings"
 )
 
 const Schema = "ack.autopilot.workitem/v1"
+
+// ControllerOrg owns every ACK controller repo. It is not where the issues and
+// the ledger live (that can be a sandbox while testing): controllers are always
+// here.
+const ControllerOrg = "aws-controllers-k8s"
+
+// serviceRE is the form of an ACK service name (jobs_config.yaml aws_services).
+// The name becomes part of a repo name and a branch, so nothing else is let in.
+var serviceRE = regexp.MustCompile(`^[a-z0-9]+$`)
+
+// ValidService reports whether s is a well-formed ACK service name.
+func ValidService(s string) bool { return serviceRE.MatchString(s) }
+
+// ControllerRepo is the "<org>/<repo>" of a service's controller.
+func ControllerRepo(service string) string {
+	return ControllerOrg + "/" + service + "-controller"
+}
 
 type State string
 

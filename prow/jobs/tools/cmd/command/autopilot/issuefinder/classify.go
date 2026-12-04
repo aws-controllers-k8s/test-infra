@@ -132,7 +132,7 @@ func Classify(b findingsblock.Block, issueURL string) (items []*ledger.WorkItem,
 	newItem := func(key, bucket string) *ledger.WorkItem {
 		return &ledger.WorkItem{
 			Schema: ledger.Schema, Key: key, KeyHash: ledger.KeyHash(key), Generation: 1,
-			Source: source, Service: svc, Repo: "aws-controllers-k8s/" + svc + "-controller",
+			Source: source, Service: svc, Repo: ledger.ControllerRepo(svc),
 			GapClass: bucket,
 			Evidence: ledger.Evidence{SDKFrom: b.From, SDKTo: b.To},
 			Links:    ledger.Links{ViewIssue: issueURL},

@@ -56,8 +56,15 @@ func Lint(root string) []error {
 		case !utf8.ValidString(w.Key) || strings.ContainsRune(w.Key, utf8.RuneError):
 			fail("key is not valid UTF-8")
 		}
-		if w.Service == "" || w.Source == "" {
-			fail("service and source are required")
+		if w.Service == "" || w.Source == "" || w.Repo == "" {
+			fail("service, source and repo are required")
+		}
+		if w.Service != "" && !ValidService(w.Service) {
+			fail("service %q is not a service name (%s)", w.Service, serviceRE)
+		}
+		// The issue finder builds Repo from Service; anything else is an edit.
+		if w.Source == "api-change" && w.Repo != "" && ValidService(w.Service) && w.Repo != ControllerRepo(w.Service) {
+			fail("repo %q is not %q", w.Repo, ControllerRepo(w.Service))
 		}
 		if w.KeyHash != KeyHash(w.Key) {
 			fail("key_hash %s does not match key (want %s)", w.KeyHash, KeyHash(w.Key))
