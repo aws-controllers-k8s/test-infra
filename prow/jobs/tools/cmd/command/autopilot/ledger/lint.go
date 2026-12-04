@@ -17,6 +17,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"strings"
+	"time"
 	"unicode/utf8"
 )
 
@@ -71,8 +72,14 @@ func Lint(root string) []error {
 		} else if filepath.Base(p) != w.FileName() {
 			fail("file name should be %s", w.FileName())
 		}
+		if w.Generation < 1 {
+			fail("generation %d, want 1 or more", w.Generation)
+		}
 		if n := len(w.History); n == 0 || w.History[n-1].To != w.State {
 			fail("last history entry must move the item to its state %s", w.State)
+		}
+		for _, m := range lintHistory(w.History) {
+			fail("%s", m)
 		}
 		if other, dup := seen[w.Key]; dup {
 			fail("duplicate key %q (also in %s)", w.Key, other)
@@ -80,4 +87,26 @@ func Lint(root string) []error {
 		seen[w.Key] = p
 	}
 	return errs
+}
+
+// lintHistory checks that every entry names a known state and that timestamps
+// (RFC 3339) never go backwards.
+func lintHistory(h []Transition) []string {
+	var out []string
+	var prev time.Time
+	for i, t := range h {
+		if _, ok := t.To.Dir(); !ok {
+			out = append(out, fmt.Sprintf("history[%d] moves to unknown state %q", i, t.To))
+		}
+		ts, err := time.Parse(time.RFC3339, t.TS)
+		if err != nil {
+			out = append(out, fmt.Sprintf("history[%d] ts %q is not RFC 3339", i, t.TS))
+			continue
+		}
+		if ts.Before(prev) {
+			out = append(out, fmt.Sprintf("history[%d] ts %s is before the entry above it", i, t.TS))
+		}
+		prev = ts
+	}
+	return out
 }
