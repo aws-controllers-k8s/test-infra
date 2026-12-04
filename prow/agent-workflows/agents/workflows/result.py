@@ -12,7 +12,7 @@
 
 Schema ack.autopilot.result/v1 (the Go reader is
 prow/jobs/tools/cmd/command/autopilot/dispatcher/result.go; both sides test
-against dispatcher/testdata/agent-result-v1.json).
+against the agent-result-v1*.json golden files in dispatcher/testdata).
 
 prow-job.sh creates the file before anything can fail, so a job that dies
 early reports failed/JOB_INCOMPLETE. The harness adds tokens, iterations, the

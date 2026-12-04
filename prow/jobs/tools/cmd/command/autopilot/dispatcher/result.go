@@ -23,7 +23,7 @@ import (
 
 // ResultSchema is the schema of agent-result.json, written by
 // prow/agent-workflows/agents/workflows/result.py. Both sides test against
-// testdata/agent-result-v1.json.
+// the testdata/agent-result-v1*.json golden files.
 const ResultSchema = "ack.autopilot.result/v1"
 
 // maxResultBytes bounds what is read from a run's artifacts.
