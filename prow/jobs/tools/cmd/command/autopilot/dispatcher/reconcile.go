@@ -70,7 +70,7 @@ func reconcile(ctx context.Context, items map[string]*ledger.WorkItem, l Launche
 		}
 		switch {
 		case st.Phase == PhaseFinished && st.Result != nil:
-			apply(w, *st.Result, ts)
+			apply(w, *st.Result, b, now)
 		case st.Phase == PhaseFinished:
 			// The job ended without a verdict: it errored.
 			infraRetry(w, "INFRA_NO_VERDICT", b, now)
@@ -86,7 +86,8 @@ func reconcile(ctx context.Context, items map[string]*ledger.WorkItem, l Launche
 	return problems
 }
 
-func apply(w *ledger.WorkItem, r RunResult, ts string) {
+func apply(w *ledger.WorkItem, r RunResult, b policy.Budgets, now time.Time) {
+	ts := now.UTC().Format(time.RFC3339)
 	addUsage(w, r)
 	// A terminal outcome with no reason records the outcome itself as the
 	// token, e.g. COMPLETED_NO_CHANGE or WONT_FIX_NOT_REAL.
@@ -109,6 +110,8 @@ func apply(w *ledger.WorkItem, r RunResult, ts string) {
 	case strings.HasPrefix(r.Outcome, wontFixPrefix) && wontFixReasons[strings.TrimPrefix(r.Outcome, wontFixPrefix)]:
 		reason := cleanReason(r.Reason, outcomeToken)
 		finish(w, ledger.WontFix, ts, reason, &ledger.Verdict{Outcome: r.Outcome, Reason: reason})
+	case r.Outcome == OutcomeFailed && InfraReason(r.Reason):
+		infraRetry(w, r.Reason, b, now)
 	case r.Outcome == OutcomeFailed:
 		retry(w, cleanReason(r.Reason, "FAILED"), ts)
 	default:
@@ -121,9 +124,10 @@ func apply(w *ledger.WorkItem, r RunResult, ts string) {
 	}
 }
 
-// retry requeues a run whose work failed (the run reported "failed") while it
-// has attempts left, else escalates. There is no back-off: the next run may
-// start on the next tick, and max_runs_per_item bounds the cost.
+// retry requeues a run whose work failed (the run reported "failed" with a
+// reason that is not InfraReason) while it has attempts left, else escalates.
+// There is no back-off: the next run may start on the next tick, and
+// max_runs_per_item bounds the cost.
 func retry(w *ledger.WorkItem, reason, ts string) {
 	if w.Attempts == nil || w.Attempts.Runs >= w.Attempts.MaxRuns {
 		finish(w, ledger.Escalated, ts, "ATTEMPTS_EXHAUSTED", &ledger.Verdict{Outcome: OutcomeFailed, Reason: reason})
@@ -146,10 +150,11 @@ var (
 // newGenerationReason starts the history reason of a back-off generation bump.
 const newGenerationReason = "NEW_GENERATION"
 
-// infraRetry handles a run that failed for an infrastructure reason (the job
-// errored or timed out): requeue with a not-before time, start a new
-// generation once the attempts are used up, or escalate after the last one.
-// The wait is visible as RETRY_BACKOFF in schedule's waiting lines.
+// infraRetry handles a run that failed for an infrastructure reason: the job
+// errored or timed out, or the run reported "failed" with an InfraReason.
+// It requeues with a not-before time, starts a new generation once the
+// attempts are used up, or escalates after the last one. The wait is visible
+// as RETRY_BACKOFF in schedule's waiting lines.
 func infraRetry(w *ledger.WorkItem, reason string, b policy.Budgets, now time.Time) {
 	ts := now.UTC().Format(time.RFC3339)
 	switch gen := newGenerations(w); {
