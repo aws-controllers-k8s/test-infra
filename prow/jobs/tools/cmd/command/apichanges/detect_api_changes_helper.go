@@ -1947,9 +1947,16 @@ func renderIssueRegion(
 	// The machine-readable list for the autopilot issue finder. It is rendered
 	// before the visible blocks so its bytes come out of their budget, and capped
 	// at a quarter of the limit so maintainer text around the region still fits.
-	block, _ := findingsblock.Format(
+	lines := blockLines(findings)
+	blockLimit := min(maxFindingsBlock, limit/4)
+	block, omitted := findingsblock.Format(
 		findingsblock.Header{Service: service, From: baselineVersion, To: latestVersion},
-		blockLines(findings), min(maxFindingsBlock, limit/4))
+		lines, blockLimit)
+	if block == "" && len(lines) > 0 {
+		// A partial block says omitted= itself; no block at all says nothing,
+		// and the issue finder skips the issue.
+		log.Printf("%s: findings block does not fit in %d bytes; %d finding(s) left out of it", service, blockLimit, omitted)
+	}
 
 	byKind := map[string][]Finding{}
 	for _, f := range findings {
