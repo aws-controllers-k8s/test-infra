@@ -420,6 +420,38 @@ func TestLintMessages(t *testing.T) {
 	assert.Contains(t, joined, `duplicate key "k3"`)
 }
 
+func TestLintServiceAndRepo(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		edit func(*WorkItem)
+		want string
+	}{
+		{"no repo", func(w *WorkItem) { w.Repo = "" }, "service, source and repo are required"},
+		{"no service", func(w *WorkItem) { w.Service = "" }, "service, source and repo are required"},
+		{"bad service", func(w *WorkItem) { w.Service, w.Repo = "x/../y", "aws-controllers-k8s/x/../y-controller" }, `service "x/../y" is not a service name`},
+		{"upper-case service", func(w *WorkItem) { w.Service, w.Repo = "S3", "aws-controllers-k8s/S3-controller" }, `service "S3" is not a service name`},
+		{"repo of another service", func(w *WorkItem) { w.Repo = "aws-controllers-k8s/iam-controller" }, `repo "aws-controllers-k8s/iam-controller" is not "aws-controllers-k8s/s3-controller"`},
+		{"repo in another org", func(w *WorkItem) { w.Repo = "someone/s3-controller" }, `repo "someone/s3-controller" is not`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			w := sampleItem("k")
+			tc.edit(w)
+			writeItem(t, root, "open", w.FileName(), w)
+			errs := Lint(root)
+			require.Len(t, errs, 1)
+			assert.ErrorContains(t, errs[0], tc.want)
+		})
+	}
+
+	// Repo is built from Service only for the issue finder's items.
+	root := t.TempDir()
+	w := sampleItem("k")
+	w.Source, w.Repo = "other", "aws-controllers-k8s/runtime"
+	writeItem(t, root, "open", w.FileName(), w)
+	assert.Empty(t, Lint(root))
+}
+
 func TestLintReportsStrayEntries(t *testing.T) {
 	good := sampleItem("good")
 	cases := map[string]func(t *testing.T, root string){
