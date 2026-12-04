@@ -74,6 +74,10 @@ type codegenCRD struct {
 	// Create is the Create operation; Deletable is whether a Delete is mapped.
 	Create    string
 	Deletable bool
+	// Read is the read the generated sdkFind calls (ReadOne, else
+	// GetAttributes, else ReadMany, as sdk.go.tpl picks), or "" when a custom
+	// find method replaces it or none is mapped.
+	Read string
 }
 
 // codegenCRDs are one model's CRDs, keyed by lowercased Kind.
@@ -190,6 +194,14 @@ func generateCRDs(sdkDir string, in *ControllerInputs, model *SmithyModel) (crds
 			c.Create = crd.Ops.Create.Name
 		}
 		c.Deletable = crd.Ops.Delete != nil
+		if crd.CustomFindMethodName() == "" {
+			for _, op := range []*awssdkmodel.Operation{crd.Ops.ReadOne, crd.Ops.GetAttributes, crd.Ops.ReadMany} {
+				if op != nil {
+					c.Read = op.Name
+					break
+				}
+			}
+		}
 		crds[strings.ToLower(c.Kind)] = c
 	}
 	return crds, nil

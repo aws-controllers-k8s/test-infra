@@ -606,7 +606,7 @@ func analyzeService(
 // must not pre-empt reconcileWithCodegen's workNotGenerated.
 func findingsWithCodegen(latest, baseline *SmithyModel, in *ControllerInputs, view *codegenView) []Finding {
 	findings := reconcileWithCodegen(latest, collectFindings(latest, baseline, in), in, view)
-	return markServerDefaults(in, findings)
+	return markServerDefaults(in, view, findings)
 }
 
 // collectFindings runs every producer over one pair of models.
