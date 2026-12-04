@@ -199,6 +199,30 @@ func cloneItems(items map[string]*ledger.WorkItem) (map[string]*ledger.WorkItem,
 	return out, nil
 }
 
+// checkIngest runs after Ingest returned res for items. It fails when issues
+// were read but none was trusted: FetchIssues lists only the detector's label,
+// so that means the bot login is wrong, not that there is nothing to do. In a
+// dry run it also fails if a second Ingest, over a copy of items, would change
+// anything. A dry run starts from the real ledger only once writes are on, so
+// this checks on the real issue bodies that a second run is a no-op: a
+// non-idempotent ingest would rewrite the ledger every run.
+func checkIngest(cfg issuefinder.Config, issues []issuefinder.Issue, items map[string]*ledger.WorkItem, res issuefinder.Result, o ingestOptions) error {
+	if len(issues) > 0 && res.Trusted == 0 {
+		return fmt.Errorf("%d issue(s) read but none trusted: is --bot-login %q the account detect-api-changes files issues as?", len(issues), o.BotLogin)
+	}
+	if !o.DryRun {
+		return nil
+	}
+	again, err := cloneItems(items)
+	if err != nil {
+		return err
+	}
+	if res2 := ingestFunc(cfg, issues, again); len(res2.Changed) > 0 {
+		return fmt.Errorf("ingest is not idempotent: a second run would change %s", strings.Join(res2.Changed, ", "))
+	}
+	return nil
+}
+
 // ingest reads issues and the team from GitHub, reconciles the ledger at
 // o.LedgerDir and reports to out. It fails when issues were read but none
 // was trusted. Without o.DryRun it saves the ledger and fails if the result
@@ -247,22 +271,10 @@ func ingest(ctx context.Context, client *github.Client, o ingestOptions, now str
 		fmt.Fprintf(out, "changed %s %s %s (%s)\n", items[k].KeyHash, items[k].State, k, kind)
 	}
 	fmt.Fprintf(out, "%d issue(s) read, %d skipped, %d item(s) changed\n", len(issues), len(res.Skipped), len(res.Changed))
-	// FetchIssues lists only the detector's label, so issues with none
-	// trusted means the bot login is wrong, not that there is nothing to do.
-	if len(issues) > 0 && res.Trusted == 0 {
-		return fmt.Errorf("%d issue(s) read but none trusted: is --bot-login %q the account detect-api-changes files issues as?", len(issues), o.BotLogin)
+	if err := checkIngest(cfg, issues, items, res, o); err != nil {
+		return err
 	}
 	if o.DryRun {
-		// A dry run starts from the real ledger only once writes are on, so
-		// check here, on the real issue bodies, that a second run would be a
-		// no-op: a non-idempotent ingest would rewrite the ledger every run.
-		again, err := cloneItems(items)
-		if err != nil {
-			return err
-		}
-		if res2 := ingestFunc(cfg, issues, again); len(res2.Changed) > 0 {
-			return fmt.Errorf("ingest is not idempotent: a second run would change %s", strings.Join(res2.Changed, ", "))
-		}
 		fmt.Fprintln(out, "dry run: ledger not written")
 		return nil
 	}
@@ -313,7 +325,10 @@ var dispatchCmd = &cobra.Command{
 reconciles finished runs, routes items through the state machine, applies the
 caps in policy/budgets.yaml and launches with the launcher policy/autopilot.yaml
 names (only "shadow", which starts nothing). Saves and lints the ledger unless
---dry-run. The GitHub token is read from GITHUB_TOKEN.`,
+--dry-run. Like ingest-issues, it fails when issues were read but none came
+from --bot-login, and a dry run fails if a second ingest would change anything.
+Tick problems (unreadable run status, launch errors) are printed and counted
+but do not fail the command. The GitHub token is read from GITHUB_TOKEN.`,
 	RunE: func(cmd *cobra.Command, _ []string) error {
 		client, err := githubClient()
 		if err != nil {
@@ -343,8 +358,11 @@ planned edits. The GitHub token is read from GITHUB_TOKEN.`,
 	},
 }
 
-// dispatch is one Dispatcher tick: read GitHub, ingest, Tick, then (unless
-// o.DryRun) save and lint the ledger and its policy.
+// dispatch is one Dispatcher tick: read GitHub, ingest (failing as ingest
+// does when no issue is trusted or, in a dry run, when a second ingest would
+// change anything), Tick, then (unless o.DryRun) save and lint the ledger and
+// its policy. Tick problems are printed and counted, never an error: they are
+// retried next tick, and a dry run before the bootstrap always has one.
 func dispatch(ctx context.Context, client *github.Client, o ingestOptions, now time.Time, out io.Writer) error {
 	if err := o.validate(); err != nil {
 		return err
@@ -379,13 +397,16 @@ func dispatch(ctx context.Context, client *github.Client, o ingestOptions, now t
 	if err != nil {
 		return err
 	}
-	ts := now.UTC().Format(time.RFC3339)
-	ing := issuefinder.Ingest(issuefinder.Config{BotLogin: o.BotLogin, Team: team, Now: ts}, issues, items)
-	tick := dispatcher.Tick(ctx, cfg, items)
-
+	icfg := issuefinder.Config{BotLogin: o.BotLogin, Team: team, Now: now.UTC().Format(time.RFC3339)}
+	ing := ingestFunc(icfg, issues, items)
 	for _, s := range ing.Skipped {
 		fmt.Fprintf(out, "skipped %s\n", s)
 	}
+	// Before Tick, which changes items further: the checks are about Ingest.
+	if err := checkIngest(icfg, issues, items, ing, o); err != nil {
+		return err
+	}
+	tick := dispatcher.Tick(ctx, cfg, items)
 	changed, err := changedKeys(before, items)
 	if err != nil {
 		return err
