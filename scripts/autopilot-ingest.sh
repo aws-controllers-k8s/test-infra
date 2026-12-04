@@ -4,7 +4,9 @@
 #
 # Usage: autopilot-ingest.sh <org>
 # AUTOPILOT_LEDGER_WRITE=true commits and pushes; anything else is a dry run that
-# only prints what would change. A rejected push (someone else pushed first) is a
+# only prints what would change. Write mode needs AUTOPILOT_LEDGER_TOKEN (the
+# least-privilege ledger token, not the shared PAT in GITHUB_TOKEN) and uses it
+# for every git and GitHub call; it refuses to run without it. A rejected push (someone else pushed first) is a
 # lost compare-and-swap: start again from the new main, up to 3 times. Never
 # force-pushes, and commits only changes under autopilot/.
 #
@@ -16,8 +18,9 @@
 #   AUTOPILOT_GIT_NAME     commit author name (default ack-bot)
 #   AUTOPILOT_GIT_EMAIL    commit author email (default ack-bot@users.noreply.github.com)
 #
-# Requires GITHUB_TOKEN (from the preset-github-secrets preset) and an
-# ack-build-tools binary at AUTOPILOT_BIN (default /tmp/ack-build-tools).
+# Requires GITHUB_TOKEN (from the preset-github-secrets preset; a dry run reads
+# with it) and an ack-build-tools binary at AUTOPILOT_BIN (default
+# /tmp/ack-build-tools).
 #
 # POSIX sh only: the job image (golang alpine) has no bash.
 #
@@ -47,6 +50,19 @@ GIT_EMAIL="${AUTOPILOT_GIT_EMAIL:-ack-bot@users.noreply.github.com}"
 : "${GITHUB_TOKEN:?GITHUB_TOKEN is required}"
 
 fail() { echo "autopilot-ingest: $*" >&2; exit 1; }
+
+WRITE=false
+if [ "${AUTOPILOT_LEDGER_WRITE:-false}" = "true" ]; then
+  WRITE=true
+  # Fail closed: flipping the flag alone must not push with the shared PAT.
+  [ -n "${AUTOPILOT_LEDGER_TOKEN:-}" ] \
+    || fail "AUTOPILOT_LEDGER_WRITE=true needs AUTOPILOT_LEDGER_TOKEN (secret autopilot-ledger-github-token)"
+  [ "$AUTOPILOT_LEDGER_TOKEN" != "$GITHUB_TOKEN" ] \
+    || fail "AUTOPILOT_LEDGER_TOKEN must not be the shared GITHUB_TOKEN"
+  # From here on, git (through askpass) and ack-build-tools use the ledger token.
+  GITHUB_TOKEN="$AUTOPILOT_LEDGER_TOKEN"
+  export GITHUB_TOKEN
+fi
 
 [ -x "$BIN" ] || fail "ack-build-tools not found or not executable at $BIN"
 if [ -e "$LEDGER_REPO" ]; then
@@ -83,7 +99,7 @@ ingest() {
     --ledger-dir "$LEDGER_DIR" "$@"
 }
 
-if [ "${AUTOPILOT_LEDGER_WRITE:-false}" != "true" ]; then
+if [ "$WRITE" != "true" ]; then
   echo "dry run (AUTOPILOT_LEDGER_WRITE is not \"true\")"
   # The CLI accepts a missing ledger dir in a dry run (before the bootstrap).
   ingest --dry-run

@@ -158,11 +158,20 @@ periodics:
             memory: "1Gi"
         env:
           # "true" commits and pushes the ledger; anything else is a dry run.
-          # Do not set to true until this job uses the dedicated least-privilege
-          # autopilot-ledger-github-token instead of preset-github-secrets, and
-          # ack-private/autopilot/ has been bootstrapped.
+          # Write mode refuses to run unless AUTOPILOT_LEDGER_TOKEN is set and
+          # is not the shared GITHUB_TOKEN. Do not set to true until the secret
+          # exists and ack-private/autopilot/ has been bootstrapped.
           - name: AUTOPILOT_LEDGER_WRITE
             value: "false"
+          # The least-privilege ledger token (ack-private contents write, issue
+          # and team read), used for every git and GitHub call in write mode.
+          # Optional, so the dry run starts before the secret exists.
+          - name: AUTOPILOT_LEDGER_TOKEN
+            valueFrom:
+              secretKeyRef:
+                name: autopilot-ledger-github-token
+                key: token
+                optional: true
         command: ["/bin/sh", "-ec"]
         args:
           - |
@@ -172,11 +181,18 @@ periodics:
           - name: github-token-censor
             mountPath: /etc/github-censor
             readOnly: true
-    # Mounted only so the sidecar censors the PAT in logs (same as detect-api-changes).
+          - name: ledger-token-censor
+            mountPath: /etc/autopilot-ledger-censor
+            readOnly: true
+    # Mounted only so the sidecar censors the tokens in logs (same as detect-api-changes).
     volumes:
       - name: github-token-censor
         secret:
           secretName: prowjob-github-pat-token
+      - name: ledger-token-censor
+        secret:
+          secretName: autopilot-ledger-github-token
+          optional: true
 
 - name: bump-prow-patch-revision
   decorate: true
