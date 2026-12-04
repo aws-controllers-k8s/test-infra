@@ -452,6 +452,48 @@ func TestLintServiceAndRepo(t *testing.T) {
 	assert.Empty(t, Lint(root))
 }
 
+func TestLintGenerationAndHistory(t *testing.T) {
+	at := func(ts string, to State) Transition { return Transition{TS: ts, To: to, By: "t"} }
+	for _, tc := range []struct {
+		name string
+		edit func(*WorkItem)
+		want string
+	}{
+		{"generation 0", func(w *WorkItem) { w.Generation = 0 }, "generation 0, want 1 or more"},
+		{"unknown state in history", func(w *WorkItem) {
+			w.History = []Transition{at("2026-11-11T08:30:00Z", "BOGUS"), at("2026-11-11T08:30:00Z", Detected)}
+		}, `history[0] moves to unknown state "BOGUS"`},
+		{"ts not RFC 3339", func(w *WorkItem) {
+			w.History = []Transition{at("yesterday", Detected)}
+		}, `history[0] ts "yesterday" is not RFC 3339`},
+		{"ts goes backwards", func(w *WorkItem) {
+			w.History = []Transition{at("2026-11-11T08:30:00Z", Detected), at("2026-11-11T08:00:00Z", Detected)}
+		}, "history[1] ts 2026-11-11T08:00:00Z is before the entry above it"},
+		// Compared as times, not strings.
+		{"offset goes backwards", func(w *WorkItem) {
+			w.History = []Transition{at("2026-11-11T08:30:00Z", Detected), at("2026-11-11T09:00:00+01:00", Detected)}
+		}, "history[1] ts 2026-11-11T09:00:00+01:00 is before the entry above it"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			w := sampleItem("k")
+			tc.edit(w)
+			writeItem(t, root, "open", w.FileName(), w)
+			errs := Lint(root)
+			require.Len(t, errs, 1)
+			assert.ErrorContains(t, errs[0], tc.want)
+		})
+	}
+
+	// Equal timestamps are fine: one run stamps every entry it adds alike.
+	root := t.TempDir()
+	w := sampleItem("k")
+	w.Generation = 2
+	w.History = []Transition{at("2026-11-11T08:30:00Z", Detected), at("2026-11-11T08:30:00Z", Queued), at("2026-11-12T08:30:00Z", Detected)}
+	writeItem(t, root, "open", w.FileName(), w)
+	assert.Empty(t, Lint(root))
+}
+
 func TestLintReportsStrayEntries(t *testing.T) {
 	good := sampleItem("good")
 	cases := map[string]func(t *testing.T, root string){
