@@ -14,6 +14,7 @@
 package apichanges
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -482,6 +483,8 @@ func TestMarkServerDefaultsFlagsServerDefault(t *testing.T) {
 	assert.True(t, got[0].ServerDefault)
 	assert.Equal(t, serverDefaultDetail, got[0].Detail)
 	assert.NotContains(t, got[0].Detail, "GetWidget", "the rendered bullet already names the read")
+	assert.Less(t, strings.Index(got[0].Detail, "compare.is_ignored"), strings.Index(got[0].Detail, "late_initialize"),
+		"Update runs before late initialization, so is_ignored comes first")
 	reason, ok := needsWork(got[0])
 	assert.True(t, ok)
 	assert.Equal(t, got[0].Detail, reason)
