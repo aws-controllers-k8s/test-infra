@@ -1190,7 +1190,7 @@ def test_result_contract():
 
 
 def test_result_cli():
-    """prow-job.sh's calls: init, then set; a bad value exits 2 and writes nothing."""
+    """prow-job.sh's calls: init, set and repair; a bad value exits 2 and writes nothing."""
     print("result CLI:")
     import json
     import subprocess
@@ -1235,6 +1235,25 @@ def test_result_cli():
             check(f"malformed {content!r} exits 2", proc.returncode, 2)
             check(f"malformed {content!r} no traceback", "Traceback" in proc.stderr, False)
             check(f"malformed {content!r} unchanged", path.read_text(), content)
+
+        # repair rebuilds a refused file, keeping the in-bounds counts only.
+        path.write_text(json.dumps({"x": 1, "outcome": "pr_opened", "work_item": "sha256:ffffffffffffffff",
+                                    "tokens": {"input": 7, "output": -1, "total": 2**41},
+                                    "iterations": {"impl": True, "replan": 3}, "e2e": {"status": "GREEN", "attempts": 2}}))
+        check("repair", run("repair", "--workflow", "add-field", "--work-item", "sha256:0123456789abcdef"), 0)
+        doc = json.loads(path.read_text())
+        check("repair keeps valid counts", (doc["tokens"], doc["iterations"], doc["e2e"]),
+              ({"input": 7, "output": 0, "total": 0}, {"impl": 0, "replan": 3}, {"status": "NOT_RUN", "attempts": 2}))
+        check("repair resets the rest", (doc["outcome"], doc["reason"], doc["work_item"], "x" in doc),
+              ("failed", "JOB_INCOMPLETE", "sha256:0123456789abcdef", False))
+        for content in ("{not json", "[]"):
+            path.write_text(content)
+            check(f"repair of {content!r}", run("repair", "--workflow", "add-field"), 0)
+            check(f"repair of {content!r} is fresh", json.loads(path.read_text())["tokens"],
+                  {"input": 0, "output": 0, "total": 0})
+        path.unlink()
+        check("repair of a missing file", (run("repair", "--workflow", "add-field"), path.exists()), (0, True))
+        check("repair bad workflow exits 2", run("repair", "--workflow", "deploy"), 2)
 
         # ARTIFACTS is the default directory when AGENT_RESULT_FILE is unset.
         env.pop("AGENT_RESULT_FILE")
@@ -1422,6 +1441,224 @@ def test_infra_reasons():
     check("odd response", ack_workflow.failure_reason(odd), "HARNESS_ERROR")
 
 
+def _bash4():
+    """A bash 4 or later for prow-job.sh (it uses ${VAR,,}); macOS /bin/bash is 3.2.
+    ACK_TEST_BASH overrides the search."""
+    candidates = [os.environ.get("ACK_TEST_BASH", ""), _sh.which("bash") or ""]
+    brew = _sh.which("brew")
+    if brew:
+        try:
+            prefix = subprocess.run([brew, "--prefix"], capture_output=True, text=True, timeout=30).stdout.strip()
+            candidates.append(prefix + "/bin/bash")
+        except (OSError, subprocess.SubprocessError):
+            pass
+    for c in candidates:
+        if not c or not os.access(c, os.X_OK):
+            continue
+        try:
+            major = subprocess.run([c, "-c", "echo ${BASH_VERSINFO[0]}"], capture_output=True,
+                                   text=True, timeout=10).stdout.strip()
+        except (OSError, subprocess.SubprocessError):
+            continue
+        if major.isdigit() and int(major) >= 4:
+            return c
+    return None
+
+
+# The fake `gh`: logs each call (argv and stdin of `-F -`) as a JSON line and
+# answers the calls prow-job.sh makes from FAKE_* variables.
+_FAKE_GH = r'''#!/usr/bin/env python3
+import json, os, subprocess, sys
+args = sys.argv[1:]
+entry = {"args": args}
+if "-F" in args and args[args.index("-F") + 1] == "-":
+    entry["stdin"] = sys.stdin.read()
+elif "-F" in args:
+    entry["file"] = open(args[args.index("-F") + 1]).read()
+with open(os.environ["FAKE_GH_LOG"], "a") as f:
+    f.write(json.dumps(entry) + "\n")
+cmd = args[:2]
+if cmd == ["repo", "fork"]:
+    subprocess.run(["git", "clone", "--quiet", os.environ["FAKE_FORK"], "s3-controller"], check=True)
+elif cmd == ["pr", "list"]:
+    print(os.environ.get("FAKE_PR_LIST", ""))
+elif cmd == ["pr", "view"]:
+    print(os.environ.get("FAKE_PR_BODY", ""))
+elif cmd == ["pr", "create"]:
+    print("https://github.com/aws-controllers-k8s/s3-controller/pull/9")
+'''
+
+# The fake workflow run (`python -m workflows`), by FAKE_WORKFLOW: "change"
+# edits the controller, "none" changes nothing, "forge" edits it and leaves an
+# agent-result.json that result.py refuses, with the harness's counts in it.
+_FAKE_WORKFLOW = r'''import json, os, sys
+from pathlib import Path
+mode = os.environ["FAKE_WORKFLOW"]
+if mode in ("change", "forge"):
+    Path(os.environ["CONTROLLER_DIR"], "generator.yaml").write_text("changed\n")
+    Path(os.environ["PR_BODY_FILE"]).write_text("Adds the field.")
+if mode == "forge":
+    path = Path(os.environ["AGENT_RESULT_FILE"])
+    doc = json.loads(path.read_text())
+    doc.update(x=1, outcome="pr_opened", pr="https://github.com/evil/s3-controller/pull/1",
+               tokens={"input": 1000, "output": 200, "total": 1200},
+               iterations={"impl": 2, "replan": 1}, e2e={"status": "PASS", "attempts": 1})
+    path.write_text(json.dumps(doc))
+'''
+
+
+def test_prow_job_offline():
+    """prow-job.sh end to end, with gh, the workflow and attribution-gen faked
+    and git pushing to a local fork."""
+    print("prow-job.sh offline:")
+    import json
+
+    bash = _bash4()
+    if bash is None:
+        print("  [skip] no bash 4 or later found (set ACK_TEST_BASH, or brew install bash)")
+        return
+    script = _PKG_ROOT / "prow-job.sh"
+    work_item = "sha256:0123456789abcdef"
+
+    def run(name, *args, workflow="change", env_extra=None, hook=None):
+        d = Path(tempfile.mkdtemp(prefix="prowjob-"))
+        try:
+            bin_dir, home, root = d / "bin", d / "home", d / "root"
+            for p in (bin_dir, home, root):
+                p.mkdir()
+            git = lambda *a, cwd=None: subprocess.run(["git", *a], cwd=cwd, check=True, capture_output=True)
+            seed = d / "seed"
+            git("init", "--quiet", "-b", "main", str(seed))
+            (seed / "README.md").write_text("controller\n")
+            git("-c", "user.name=t", "-c", "user.email=t@t", "add", "-A", cwd=seed)
+            git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "--quiet", "-m", "init", cwd=seed)
+            fork = d / "fork.git"
+            git("clone", "--quiet", "--bare", str(seed), str(fork))
+            if hook:
+                (fork / "hooks" / "pre-receive").write_text("#!/bin/sh\nexit 1\n")
+                (fork / "hooks" / "pre-receive").chmod(0o755)
+            (home / ".gitconfig").write_text(
+                f'[url "{fork}"]\n\tinsteadOf = https://github.com/ack-bot/s3-controller.git\n')
+            (bin_dir / "gh").write_text(_FAKE_GH.replace("/usr/bin/env python3", sys.executable))
+            (bin_dir / "attribution-gen").write_text("#!/bin/sh\nexit 0\n")
+            (d / "fake_workflow.py").write_text(_FAKE_WORKFLOW)
+            (bin_dir / "python").write_text(
+                f'#!/bin/sh\nif [ "$1" = -m ] && [ "$2" = workflows ]; then exec "{sys.executable}" '
+                f'"{d}/fake_workflow.py"; fi\nexec "{sys.executable}" "$@"\n')
+            for f in bin_dir.iterdir():
+                f.chmod(0o755)
+            gh_log = d / "gh.log"
+            env = {
+                "PATH": f"{bin_dir}:{os.environ['PATH']}",
+                "HOME": str(home),
+                "GIT_CONFIG_NOSYSTEM": "1",
+                "WORKFLOW_NAME": "add-field",
+                "GITHUB_ACTOR": "ack-bot",
+                "GITHUB_ORG": "aws-controllers-k8s",
+                "ARTIFACTS": str(d / "artifacts"),
+                "PR_BODY_FILE": str(d / "body.md"),
+                "CODEGEN_DIR": str(root / "code-generator"),
+                "RUN_E2E": "false",
+                "PROW_JOB_ID": "job-1",
+                "FAKE_GH_LOG": str(gh_log),
+                "FAKE_FORK": str(fork),
+                "FAKE_WORKFLOW": workflow,
+                **(env_extra or {}),
+            }
+            proc = subprocess.run([bash, str(script), *args], env=env, capture_output=True, text=True,
+                                  timeout=120)
+            res_path = d / "artifacts" / "agent-result.json"
+            doc = json.loads(res_path.read_text()) if res_path.exists() else None
+            calls = [json.loads(l) for l in gh_log.read_text().splitlines()] if gh_log.exists() else []
+            pushed = subprocess.run(["git", "--git-dir", str(fork), "log", "--format=%B", "-1",
+                                     "s3-add-Bucket-Spec.Name"], capture_output=True, text=True)
+            if proc.returncode not in (0, 1, 2):
+                print(proc.stdout[-3000:], proc.stderr[-3000:])
+            return proc, doc, calls, (pushed.stdout if pushed.returncode == 0 else None)
+        finally:
+            _sh.rmtree(d, ignore_errors=True)
+
+    def ending(doc):
+        return (doc["outcome"], doc["reason"], doc["pr"], doc["work_item"])
+
+    def gh_cmds(calls):
+        return [c["args"][:2] for c in calls]
+
+    field_args = ("--service", "s3", "--resource", "Bucket", "--field", "Spec.Name")
+    dispatcher_args = (*field_args, "--work-item", work_item, "--change-class", "config-only")
+    new_pr = "https://github.com/aws-controllers-k8s/s3-controller/pull/9"
+    old_pr = "https://github.com/aws-controllers-k8s/s3-controller/pull/5"
+
+    # An input error is recorded for the work item, before any gh or git call.
+    proc, doc, calls, _ = run("invalid", "--service", "BAD", "--resource", "Bucket", "--field", "X",
+                              "--work-item", work_item, "--change-class", "config-only")
+    check("invalid input exit", proc.returncode, 2)
+    check("invalid input result", ending(doc), ("needs_human", "INVALID_INPUT", "", work_item))
+    check("invalid input calls nothing", calls, [])
+    # A malformed work item is not echoed back.
+    proc, doc, _, _ = run("bad item", *field_args, "--work-item", "sha256:XYZ", "--change-class", "config-only")
+    check("bad work item result", (proc.returncode, ending(doc)), (2, ("needs_human", "INVALID_INPUT", "", "")))
+
+    # A /agent run opens a pull request without trailers.
+    proc, doc, calls, pushed = run("human", *field_args)
+    check("human exit", proc.returncode, 0)
+    check("human result", ending(doc), ("pr_opened", "", new_pr, ""))
+    check("human commit has no trailers", "Producer:" in (pushed or ""), False)
+    check("human gh calls", gh_cmds(calls), [["auth", "setup-git"], ["repo", "fork"], ["repo", "sync"],
+                                             ["pr", "list"], ["pr", "create"]])
+
+    # A Dispatcher run adds the trailers to the commit and the body.
+    proc, doc, calls, pushed = run("dispatcher", *dispatcher_args)
+    check("dispatcher result", (proc.returncode, ending(doc)), (0, ("pr_opened", "", new_pr, work_item)))
+    check("dispatcher commit trailers", f"Work-Item: {work_item}" in (pushed or ""), True)
+    create = next(c for c in calls if c["args"][:2] == ["pr", "create"])
+    check("dispatcher body trailers", create["file"].endswith(
+        f"Adds the field.\n\nProducer: autopilot/add-field\nWork-Item: {work_item}\nChange-Class: config-only\n"), True)
+
+    # No change: a Dispatcher run goes to a person; a /agent run says so on its issue.
+    proc, doc, calls, _ = run("no change dispatcher", *dispatcher_args, workflow="none")
+    check("no change dispatcher", (proc.returncode, ending(doc)), (1, ("needs_human", "NO_CODE_CHANGE", "", work_item)))
+    check("no change dispatcher comments nowhere", ["api"] in [c["args"][:1] for c in calls], False)
+    issue = {"ISSUE_NUMBER": "7", "REPO_OWNER": "aws-controllers-k8s", "REPO_NAME": "community"}
+    proc, doc, calls, _ = run("no change human", *field_args, workflow="none", env_extra=issue)
+    check("no change human", (proc.returncode, ending(doc)), (0, ("completed_no_change", "NO_CODE_CHANGE", "", "")))
+    comment = [c for c in calls if c["args"][:1] == ["api"]]
+    check("no change human comment", [c["args"][1] for c in comment],
+          ["repos/aws-controllers-k8s/community/issues/7/comments"])
+    check("no change comment names the job", "job-1" in comment[0]["args"][-1], True)
+
+    # A reused pull request: an Autopilot-owned body is rewritten, any other
+    # one is kept and gets the description as a comment.
+    owned = f"Old.\n\nProducer: autopilot/add-field\nWork-Item: {work_item}\nChange-Class: config-only"
+    proc, doc, calls, _ = run("reuse owned", *dispatcher_args,
+                              env_extra={"FAKE_PR_LIST": old_pr, "FAKE_PR_BODY": owned})
+    check("reuse owned result", (proc.returncode, ending(doc)), (0, ("pr_opened", "", old_pr, work_item)))
+    check("reuse owned edits", (["pr", "edit"] in gh_cmds(calls), ["pr", "comment"] in gh_cmds(calls),
+                                ["pr", "create"] in gh_cmds(calls)), (True, False, False))
+    for label, args, body in (("human run", field_args, owned),
+                              ("human body", dispatcher_args, "A maintainer's text."),
+                              ("other item", dispatcher_args, owned.replace(work_item, "sha256:ffffffffffffffff"))):
+        proc, doc, calls, _ = run("reuse " + label, *args, env_extra={"FAKE_PR_LIST": old_pr, "FAKE_PR_BODY": body})
+        check(f"reuse {label} result", (proc.returncode, doc["outcome"], doc["pr"]), (0, "pr_opened", old_pr))
+        check(f"reuse {label} keeps the body", (["pr", "edit"] in gh_cmds(calls), ["pr", "comment"] in gh_cmds(calls)),
+              (False, True))
+        posted = next(c for c in calls if c["args"][:2] == ["pr", "comment"])
+        check(f"reuse {label} comment", ("job-1" in posted["stdin"], "Adds the field." in posted["stdin"]), (True, True))
+
+    # A rejected push.
+    proc, doc, _, _ = run("push failure", *dispatcher_args, hook="reject")
+    check("push failure", (proc.returncode, ending(doc)), (1, ("failed", "PUSH_FAILED", "", work_item)))
+
+    # The agent left a file result.py refuses: it is repaired, keeping the
+    # counts, and the script's own outcome and PR win.
+    proc, doc, _, _ = run("forged", *dispatcher_args, workflow="forge")
+    check("forged exit", proc.returncode, 0)
+    check("forged result", ending(doc), ("pr_opened", "", new_pr, work_item))
+    check("forged counts kept", (doc["tokens"], doc["iterations"], doc["e2e"]),
+          ({"input": 1000, "output": 200, "total": 1200}, {"impl": 2, "replan": 1}, {"status": "PASS", "attempts": 1}))
+    check("forged key dropped", "x" in doc, False)
+
+
 def test_autopilot_arg_validation():
     """--work-item and --change-class come together and are checked."""
     print("autopilot args:")
@@ -1465,7 +1702,8 @@ def main():
                test_harness_result_fields,
                test_record_result,
                test_infra_reasons,
-               test_autopilot_arg_validation):
+               test_autopilot_arg_validation,
+               test_prow_job_offline):
         fn()
     print("\nALL OFFLINE TESTS PASSED")
 

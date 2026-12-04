@@ -229,12 +229,45 @@ def update(path: Path | None = None, **fields) -> dict:
     return doc
 
 
+def repair(workflow: str, work_item: str = "", path: Path | None = None) -> dict:
+    """Rebuild a file that update() refuses, keeping what is still valid.
+
+    The file becomes new(workflow, work_item) with every count, and the e2e
+    status, carried over from the old file where it is in bounds, so a stray
+    key the agent left does not zero the harness's counts. The outcome,
+    reason and PR are not carried over: the caller sets them next.
+    """
+    path = path or result_path()
+    doc = new(workflow, work_item)
+    try:
+        old = json.loads(path.read_text())
+    except (OSError, ValueError):
+        old = None
+    if isinstance(old, dict):
+        for group, keys, limit in _COUNTS:
+            values = old.get(group)
+            if not isinstance(values, dict):
+                continue
+            for key in keys:
+                value = values.get(key)
+                if _is_count(value) and value <= limit:
+                    doc[group][key] = value
+        e2e = old.get("e2e")
+        if isinstance(e2e, dict) and _one_of(e2e.get("status"), E2E_STATUSES):
+            doc["e2e"]["status"] = e2e["status"]
+    write(doc, path)
+    return doc
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Write agent-result.json for ACK Autopilot")
     sub = parser.add_subparsers(dest="command", required=True)
     init = sub.add_parser("init", help="create the file: failed/JOB_INCOMPLETE")
     init.add_argument("--workflow", required=True)
     init.add_argument("--work-item", default="")
+    rep = sub.add_parser("repair", help="rebuild the file, keeping its valid counts")
+    rep.add_argument("--workflow", required=True)
+    rep.add_argument("--work-item", default="")
     setp = sub.add_parser("set", help="change the given fields of the existing file")
     setp.add_argument("--outcome")
     setp.add_argument("--reason")
@@ -244,6 +277,8 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args.command == "init":
             write(new(args.workflow, args.work_item))
+        elif args.command == "repair":
+            repair(args.workflow, args.work_item)
         else:
             fields = {
                 name: value
