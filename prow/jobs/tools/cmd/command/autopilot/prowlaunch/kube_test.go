@@ -181,6 +181,28 @@ func TestKubeCreateGetListPatch(t *testing.T) {
 	assert.Contains(t, api.requests, "GET /apis/prow.k8s.io/v1/namespaces/prow/prowjobs?labelSelector=ack-autopilot%2Fmanaged-by%3Dautopilot-dispatcher&limit=100")
 }
 
+// A 404 on POST or LIST means the namespace or the CRD is missing. Neither
+// may read as success: Launch would claim an item with no job, and List would
+// report an empty inventory.
+func TestKubeCreateAndList404AreErrors(t *testing.T) {
+	api := newFakeAPI("tok")
+	api.status, api.body = 404, `{"kind":"Status","reason":"NotFound","message":"the server could not find the requested resource"}`
+	k, _ := testKube(t, api, "tok")
+	ctx := context.Background()
+	pj, err := testCatalog(t).Build(testConfig, goldenAddField)
+	require.NoError(t, err)
+
+	assert.ErrorIs(t, k.Create(ctx, pj), ErrNotFound)
+	jobs, err := k.List(ctx, LabelManagedBy+"="+ManagedBy)
+	assert.ErrorIs(t, err, ErrNotFound)
+	assert.Nil(t, jobs)
+
+	// Launch passes the error up, so the Dispatcher claims nothing.
+	l, err := New(testCatalog(t), testConfig, k, nil)
+	require.NoError(t, err)
+	assert.ErrorIs(t, l.Launch(ctx, goldenAddField), ErrNotFound)
+}
+
 func TestKubeErrorsNeverHoldTheToken(t *testing.T) {
 	api := newFakeAPI("secret-token")
 	api.status, api.body = 403, `{"reason":"Forbidden","message":"prowjobs is forbidden: User \"system:serviceaccount:test-pods:autopilot-dispatcher\" cannot delete"}`
