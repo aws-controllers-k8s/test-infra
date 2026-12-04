@@ -345,8 +345,11 @@ var postStatusCmd = &cobra.Command{
 	Short: "create or update the Dispatcher's status comment on each open api-change issue",
 	Long: `Reads the ledger and the open api-change issues and keeps one comment per issue
 (by --comment-login, starting with the status marker) listing that issue's work
-items. Never edits the issue body or anyone else's comment. --dry-run prints the
-planned edits. The GitHub token is read from GITHUB_TOKEN.`,
+items. On a closed issue it only updates an existing comment. Never edits the
+issue body or anyone else's comment. It fails before writing unless the token
+is --comment-login (checked with GET /user; a "[bot]" login is taken as given),
+and creates at most 10 comments per run. --dry-run prints the planned edits.
+The GitHub token is read from GITHUB_TOKEN.`,
 	RunE: func(cmd *cobra.Command, _ []string) error {
 		client, err := githubClient()
 		if err != nil {
@@ -459,8 +462,16 @@ func dispatch(ctx context.Context, client *github.Client, o ingestOptions, now t
 	return nil
 }
 
+// maxStatusCreates caps the new status comments one post-status run makes. A
+// comment login that does not match the token would otherwise add a comment
+// to every issue on every tick.
+const maxStatusCreates = 10
+
 // postStatus keeps the status comment on every open issue that some item
-// names as its view issue.
+// names as its view issue. On a closed issue whose items changed in the last
+// finalUpdateWindow it only updates an existing comment, so the last one shows
+// the items' final states. Before writing, it
+// checks that the token comments as --comment-login.
 func postStatus(ctx context.Context, client *github.Client, o statusOptions, out io.Writer) error {
 	if err := o.validate(); err != nil {
 		return err
@@ -480,16 +491,48 @@ func postStatus(ctx context.Context, client *github.Client, o statusOptions, out
 			byIssue[w.Links.ViewIssue] = append(byIssue[w.Links.ViewIssue], w)
 		}
 	}
+	if !o.DryRun {
+		// A dry run reads with a different token, so only a real run checks.
+		if err := checkCommentLogin(ctx, client, o.CommentLogin); err != nil {
+			return err
+		}
+	}
 	issues, err := issuefinder.FetchIssues(ctx, client, o.Owner, o.Repo)
 	if err != nil {
 		return err
 	}
 	sort.Slice(issues, func(i, j int) bool { return issues[i].Number < issues[j].Number })
+	creates, overCap := 0, 0
 	for _, is := range issues {
-		if !is.Open || is.Author != o.BotLogin || len(byIssue[is.URL]) == 0 {
+		// GitHub logins are case-insensitive.
+		if !strings.EqualFold(is.Author, o.BotLogin) || len(byIssue[is.URL]) == 0 {
 			continue
 		}
+		if !is.Open {
+			// FetchIssues reads no comments on closed issues. Read them only
+			// while the issue's items changed recently, which covers the
+			// tick after the close moved them.
+			if !changedSince(byIssue[is.URL], clock().Add(-finalUpdateWindow)) {
+				continue
+			}
+			if is.Comments, err = issuefinder.FetchComments(ctx, client, o.Owner, o.Repo, is.Number); err != nil {
+				return err
+			}
+		}
 		a := viewstatus.Plan(is, o.CommentLogin, viewstatus.Render(byIssue[is.URL]))
+		if !is.Open && a.Kind != viewstatus.Update {
+			// Never create a comment on a closed issue, and stay quiet once
+			// its comment is final.
+			continue
+		}
+		if a.Kind == viewstatus.Create {
+			if creates >= maxStatusCreates {
+				overCap++
+				fmt.Fprintf(out, "status #%d create skipped: cap of %d new comments per run reached\n", is.Number, maxStatusCreates)
+				continue
+			}
+			creates++
+		}
 		fmt.Fprintf(out, "status #%d %s\n", is.Number, a.Kind)
 		for _, id := range a.Duplicates {
 			fmt.Fprintf(out, "status #%d duplicate %d\n", is.Number, id)
@@ -503,6 +546,47 @@ func postStatus(ctx context.Context, client *github.Client, o statusOptions, out
 	}
 	if o.DryRun {
 		fmt.Fprintln(out, "dry run: no comments written")
+		return nil
+	}
+	if overCap > 0 {
+		// Updates still ran; the rest are created by later runs.
+		return fmt.Errorf("%d status comment(s) not created: more than %d new comments in one run; check that --comment-login %q is the account the token comments as", overCap, maxStatusCreates, o.CommentLogin)
+	}
+	return nil
+}
+
+// finalUpdateWindow is how long after its items last changed a closed issue's
+// status comment is still kept current.
+const finalUpdateWindow = 24 * time.Hour
+
+// clock is time.Now; tests replace it.
+var clock = time.Now
+
+// changedSince reports whether any item has a history entry after t.
+func changedSince(items []*ledger.WorkItem, t time.Time) bool {
+	for _, w := range items {
+		if n := len(w.History); n > 0 {
+			if ts, err := time.Parse(time.RFC3339, w.History[n-1].TS); err == nil && ts.After(t) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// checkCommentLogin fails unless the token comments as login. GET /user
+// answers only for a user token, so a GitHub App login ("name[bot]") is
+// trusted as given, and the create cap bounds the cost of a wrong one.
+func checkCommentLogin(ctx context.Context, client *github.Client, login string) error {
+	if strings.HasSuffix(strings.ToLower(login), "[bot]") {
+		return nil
+	}
+	u, _, err := client.Users.Get(ctx, "")
+	if err != nil {
+		return fmt.Errorf("check --comment-login: %w", err)
+	}
+	if !strings.EqualFold(u.GetLogin(), login) {
+		return fmt.Errorf("the token comments as %q, not --comment-login %q", u.GetLogin(), login)
 	}
 	return nil
 }
