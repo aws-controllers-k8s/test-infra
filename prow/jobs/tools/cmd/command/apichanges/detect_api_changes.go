@@ -411,7 +411,9 @@ func reconcileServices(
 		}
 		// A stale issue gets its own log line from the switch below.
 		if eligible {
-			log.Printf("%s: %d findings (%s -> %s)", service, reported, baselineVersion, latestVersion)
+			marked, spec := serverDefaultShare(findings)
+			log.Printf("%s: %d findings, %d of %d new Spec fields server-default (%s -> %s)",
+				service, reported, marked, spec, baselineVersion, latestVersion)
 		}
 
 		// Re-read the issue just before merging into it: the listed copy can be

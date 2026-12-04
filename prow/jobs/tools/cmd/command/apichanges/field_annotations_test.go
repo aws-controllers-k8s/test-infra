@@ -725,3 +725,15 @@ func TestFindingsWithCodegenMarksCodegenOnlyFields(t *testing.T) {
 	assert.Equal(t, workServerDefault, b.Work)
 	assert.True(t, b.ServerDefault)
 }
+
+func TestServerDefaultShare(t *testing.T) {
+	marked, spec := serverDefaultShare([]Finding{
+		{Kind: "Widget", Class: ClassSpecField, Subject: "Color", NewSincePin: true, Work: workServerDefault, ServerDefault: true},
+		{Kind: "Widget", Class: ClassSpecField, Subject: "Mode", NewSincePin: true, Work: workCreateOnly, ServerDefault: true},
+		{Kind: "Widget", Class: ClassSpecField, Subject: "Size", NewSincePin: true},
+		{Kind: "Widget", Class: ClassSpecField, Subject: "Old", ServerDefault: true},
+		{Kind: "Widget", Class: ClassStatusField, Subject: "State", NewSincePin: true},
+	})
+	assert.Equal(t, 2, marked)
+	assert.Equal(t, 3, spec, "only actionable Spec fields count")
+}
