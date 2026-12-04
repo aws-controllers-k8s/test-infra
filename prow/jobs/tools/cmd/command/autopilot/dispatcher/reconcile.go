@@ -41,9 +41,16 @@ var (
 	outcomeRE      = regexp.MustCompile(`^[a-z][a-z0-9_:]{0,47}$`)
 )
 
+// statusUnreadableGrace is how much longer than the reaper grace a run whose
+// status cannot be read keeps its claim before it is escalated.
+const statusUnreadableGrace = 2 * time.Hour
+
 // reconcile applies the result of every active run that finished and reaps
 // runs past their deadline plus grace. It returns one problem per run whose
-// status could not be read; those items are left as they are.
+// status could not be read. Such an item is left as it is until its deadline
+// plus grace plus statusUnreadableGrace, then escalated as STATUS_UNREADABLE,
+// so it stops holding its repo's slot. It is never requeued: the run may still
+// be live.
 func reconcile(ctx context.Context, items map[string]*ledger.WorkItem, l Launcher, b policy.Budgets, now time.Time) []string {
 	ts := now.UTC().Format(time.RFC3339)
 	var problems []string
@@ -55,6 +62,9 @@ func reconcile(ctx context.Context, items map[string]*ledger.WorkItem, l Launche
 		st, err := l.Status(ctx, w.Claim.LaunchID)
 		if err != nil {
 			problems = append(problems, fmt.Sprintf("status of %s for %s: %v", w.Claim.LaunchID, w.Key, err))
+			if overdue(w.Claim, b.ReaperGrace()+statusUnreadableGrace, now) {
+				finish(w, ledger.Escalated, ts, "STATUS_UNREADABLE", &ledger.Verdict{Outcome: OutcomeNeedsHuman, Reason: "STATUS_UNREADABLE"})
+			}
 			continue
 		}
 		switch {

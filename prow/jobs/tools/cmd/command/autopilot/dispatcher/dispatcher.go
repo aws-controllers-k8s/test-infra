@@ -53,7 +53,9 @@ type Result struct {
 	// Held counts the items route left in place, by reason.
 	Held map[string]int
 	// Problems are failures the next tick retries: unreadable policy, run
-	// status or launch errors. The ledger stays consistent.
+	// status or launch errors. The ledger stays consistent. They never fail
+	// the tick (a dry run before the bootstrap always has one); the dispatch
+	// command prints and counts them.
 	Problems []string
 }
 
