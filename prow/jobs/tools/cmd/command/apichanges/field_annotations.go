@@ -137,10 +137,10 @@ func annotateFields(latest *SmithyModel, in *ControllerInputs, findings []Findin
 // a delta. A field that already needs other work keeps it, with the hazard
 // added to its Detail: a server-defaulted is_immutable field fails every
 // existing resource.
-func markServerDefaults(in *ControllerInputs, findings []Finding) []Finding {
+func markServerDefaults(in *ControllerInputs, view *codegenView, findings []Finding) []Finding {
 	for i := range findings {
 		f := &findings[i]
-		if f.Class != ClassSpecField || !f.NewSincePin || f.Work == workNotGenerated || !serverDefaultRead(in, *f) {
+		if f.Class != ClassSpecField || !f.NewSincePin || f.Work == workNotGenerated || !serverDefaultRead(in, view, *f) {
 			continue
 		}
 		if f.Work == workNone {
@@ -156,20 +156,28 @@ func markServerDefaults(in *ControllerInputs, findings []Finding) []Finding {
 }
 
 // serverDefaultRead reports whether a ReadBy operation is one the resource's
-// package calls. When the package's calls are unknown, or include no read
-// (scanUsedOps can miss reads made through helpers), any read counts, so
-// missing data cannot route a field to regeneration.
+// package calls, or the one its generated sdkFind calls after regeneration
+// (codegenCRD.Read: a new ReadOne replaces the ReadMany called today). When the
+// package's calls are unknown, or include no read (scanUsedOps can miss reads
+// made through helpers), any read counts, so missing data cannot route a field
+// to regeneration. view may be nil.
 //
 // Only a read codegen fills the Spec field from counts: one returning it at the
 // top level or under the resource wrapper (an entry with no path), or at one of
 // its recorded SDK paths (a rename or folded wrapper). An `Op=Path` entry
 // roleIndex.find matched by name alone (`Entries.Color`) is a different, nested
 // member, which codegen does not copy into Spec.
-func serverDefaultRead(in *ControllerInputs, f Finding) bool {
+func serverDefaultRead(in *ControllerInputs, view *codegenView, f Finding) bool {
 	if f.ReadBy == "" {
 		return false
 	}
 	called := in.UsedOps[kindToResourceDir(f.Kind)]
+	generated := ""
+	if view != nil {
+		if crd := view.latest[strings.ToLower(f.Kind)]; crd != nil {
+			generated = crd.Read
+		}
+	}
 	declared := []string{}
 	if in.Config != nil {
 		declared = in.Config.ResourceNames()
@@ -186,7 +194,7 @@ func serverDefaultRead(in *ControllerInputs, f Finding) bool {
 		if nested && !slices.Contains(f.sdkPaths(op), path) {
 			continue
 		}
-		if !known || called[op] {
+		if !known || called[op] || op == generated {
 			return true
 		}
 	}
