@@ -251,8 +251,84 @@ func TestTrackMarksReadyOnceTheBlockLifts(t *testing.T) {
 	p = gh.prs[7]
 	p.Draft = true
 	gh.prs[7] = p
+	gh.drafter[7] = "alice"
 	trackPRs(context.Background(), ledgerOf(w), trackEnv(gh, &fakeLauncher{}))
 	assert.Equal(t, []int{7}, gh.ready)
+}
+
+// TestTrackReReadiesABotDraft: a PR the Dispatcher marked
+// ready that a bot turns back into a draft (an sdk-bump refresh, with or
+// without its merge block) is marked ready again once nothing blocks it. A
+// person's draft is left alone.
+func TestTrackReReadiesABotDraft(t *testing.T) {
+	for name, tc := range map[string]struct {
+		drafter string
+		label   bool
+		ready   bool
+	}{
+		"bot, block then lifted": {"ack-bot", true, true},
+		"bot, no block":          {"ack-bot", false, true},
+		"bot, other case":        {"ACK-Bot", false, true},
+		"person":                 {"alice", true, false},
+		"nobody":                 {"", false, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := inReview(item(bumpKey, "SDK-bump", ledger.Queued), "ack-bot") // ReadyAt set
+			gh := newFakeGH()
+			gh.prs[7] = readyPR("ack-bot")
+			items := ledgerOf(w)
+			assert.Empty(t, trackPRs(context.Background(), items, trackEnv(gh, &fakeLauncher{})))
+			assert.Zero(t, gh.drafterReads, "a ready PR needs no events")
+
+			p := gh.prs[7]
+			p.Draft = true
+			gh.drafter[7] = tc.drafter
+			if tc.label {
+				p.Labels = []string{LabelBlockedServerDefault}
+				gh.prs[7] = p
+				assert.Empty(t, trackPRs(context.Background(), items, trackEnv(gh, &fakeLauncher{})))
+				assert.Empty(t, gh.ready, "the block holds it draft")
+				assert.Zero(t, gh.drafterReads, "no events read while blocked")
+				p.Labels = nil
+			}
+			gh.prs[7] = p
+			for i := 0; i < 2; i++ {
+				assert.Empty(t, trackPRs(context.Background(), items, trackEnv(gh, &fakeLauncher{})))
+			}
+			assert.Equal(t, ledger.HumanReview, w.State)
+			if tc.ready {
+				assert.Equal(t, []int{7}, gh.ready)
+				assert.False(t, gh.prs[7].Draft)
+				assert.NotEmpty(t, w.Review.ReadyAt)
+			} else {
+				assert.Empty(t, gh.ready)
+				assert.Equal(t, "2026-11-12T08:00:00Z", w.Review.ReadyAt)
+			}
+			assertLints(t, items)
+		})
+	}
+}
+
+// TestTrackDraftActorErrorIsAProblem: the PR stays draft.
+func TestTrackDraftActorErrorIsAProblem(t *testing.T) {
+	w := inReview(item(bumpKey, "SDK-bump", ledger.Queued), "ack-bot")
+	gh := newFakeGH()
+	gh.prs[7] = openPR("ack-bot")
+	events := failingDrafter{gh}
+	e := trackEnv(gh, &fakeLauncher{})
+	e.gh = events
+	problems := trackPRs(context.Background(), ledgerOf(w), e)
+	require.Len(t, problems, 1)
+	assert.Contains(t, problems[0], "last draft actor")
+	assert.Empty(t, gh.ready)
+	assert.NotEmpty(t, w.Review.ReadyAt)
+}
+
+// failingDrafter fails LastDraftActor only.
+type failingDrafter struct{ *fakeGH }
+
+func (failingDrafter) LastDraftActor(context.Context, string, int) (string, error) {
+	return "", errors.New("events: 502")
 }
 
 func TestTrackReadsOnlyLinkedPRs(t *testing.T) {
