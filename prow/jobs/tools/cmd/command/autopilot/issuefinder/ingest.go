@@ -64,7 +64,8 @@ type Result struct {
 	Changed []string
 	// Skipped explains each issue that was not read, each finding Classify
 	// could not turn into an item, each finding that names a SUPERSEDED item
-	// linked to a different issue (once per key per run), and each team
+	// Ingest does not revive, linked to a different issue (once per key per
+	// run), and each team
 	// /autopilot wontfix that matches neither a finder-owned item nor an item
 	// in a terminal state on this issue, prefixed with "#<issue number>: ".
 	// Ingest changes no state for any of them.
@@ -133,6 +134,11 @@ func parse(cfg Config, is Issue) parsed {
 // superseded, so the result cannot depend on which issue happens to come
 // first; an issue that still lists the key refreshes the item instead.
 //
+// Terminal items are left alone, with one exception (see revivable): an item
+// the finder superseded as FINDING_GONE and that was never dispatched returns
+// to DETECTED with a FINDING_RETURNED history entry when any open issue lists
+// its key again, and is then refreshed like any other item.
+//
 // Refreshing an existing item rewrites Evidence, Links, DependsOn,
 // DetectorWork, Resource and FieldPath. Its classification (ChangeClass,
 // GapClass, AutonomyLevel, PriorityBand) is rewritten only while the item is
@@ -193,16 +199,22 @@ func Ingest(cfg Config, issues []Issue, items map[string]*ledger.WorkItem) Resul
 				continue
 			}
 			if cur.State.Terminal() {
-				// The same issue still listing a dismissed finding is the
-				// steady state; only a different issue is a reappearance.
-				// Only a SUPERSEDED one is reported: the detector dropped
-				// the finding and brought it back. WONT_FIX is a person's
-				// deliberate dismissal, and repeating it every run is noise.
-				if cur.State == ledger.Superseded && cur.Links.ViewIssue != is.URL && !reported[w.Key] {
-					reported[w.Key] = true
-					skip("%s: finding reappeared but item is %s; not reopened", w.Key, cur.State)
+				if why, ok := revivable(cur); ok {
+					// Falls through to the refresh below.
+					revive(cur, cfg.Now, why)
+				} else {
+					// The same issue still listing a dismissed finding is
+					// the steady state; only a different issue is a
+					// reappearance. Only a SUPERSEDED one is reported: one
+					// the Dispatcher superseded. WONT_FIX is a person's
+					// deliberate dismissal, and repeating it every run is
+					// noise.
+					if cur.State == ledger.Superseded && cur.Links.ViewIssue != is.URL && !reported[w.Key] {
+						reported[w.Key] = true
+						skip("%s: finding reappeared but item is %s; not reopened", w.Key, cur.State)
+					}
+					continue
 				}
-				continue
 			}
 			if !cur.FinderOwned() {
 				continue
@@ -371,6 +383,34 @@ func fromIssue(items map[string]*ledger.WorkItem, url string) []*ledger.WorkItem
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Key < out[j].Key })
 	return out
+}
+
+// revivable reports whether a terminal item listed again by an open issue goes
+// back to DETECTED, and the history reason to record. Only the finder's own
+// FINDING_GONE supersede of a never-dispatched item is undone: the detector
+// dropped the finding (a classification flip, say) and brought it back. Every
+// other terminal item (DONE, WONT_FIX, a Dispatcher supersede) stays as it is.
+func revivable(w *ledger.WorkItem) (string, bool) {
+	n := len(w.History)
+	if n == 0 || w.EverDispatched() {
+		return "", false
+	}
+	last := w.History[n-1]
+	if last.By != actor {
+		return "", false
+	}
+	if w.State == ledger.Superseded && last.Reason == "FINDING_GONE" {
+		return "FINDING_RETURNED", true
+	}
+	return "", false
+}
+
+// revive returns a terminal item to DETECTED for the Dispatcher to triage
+// again. Generation is kept: the item never ran, so no launch id can repeat.
+func revive(w *ledger.WorkItem, now, reason string) {
+	w.State = ledger.Detected
+	w.Verdict = nil
+	w.History = append(w.History, ledger.Transition{TS: now, To: ledger.Detected, By: actor, Reason: reason})
 }
 
 func move(w *ledger.WorkItem, to ledger.State, now, outcome, reason string) {
