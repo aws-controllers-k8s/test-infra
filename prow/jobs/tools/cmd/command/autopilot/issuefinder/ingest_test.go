@@ -491,6 +491,43 @@ func TestIngestIgnoresWontfixInFencedCode(t *testing.T) {
 	assert.Equal(t, ledger.WontFix, items[modeKey].State)
 }
 
+func TestIngestIgnoresWontfixInHTMLComment(t *testing.T) {
+	items := map[string]*ledger.WorkItem{}
+	Ingest(cfg, []Issue{issueWith(t, 27, true, s3Header, regenABAC, modeField)}, items)
+
+	cmd := "/autopilot wontfix " + ledger.KeyHash(modeKey)
+	is := issueWith(t, 27, true, s3Header, regenABAC, modeField)
+	is.Comments = []Comment{
+		{Author: "maintainer", Body: "looks fine\n<!-- " + cmd + " -->\n"},
+		{Author: "maintainer", Body: "<!--\n" + cmd + "\n-->\n"},
+		{Author: "maintainer", Body: "x <!-- a -->\n<!-- b\n" + cmd + "\n-->"},
+		// An unclosed comment runs to the end.
+		{Author: "maintainer", Body: "<!--\n" + cmd + "\n"},
+	}
+	res := Ingest(cfg, []Issue{is}, items)
+	assert.Empty(t, res.Changed)
+	assert.Empty(t, res.Skipped)
+	assert.Equal(t, ledger.Detected, items[modeKey].State)
+
+	// After a closed comment, a command counts again.
+	is.Comments = []Comment{{Author: "maintainer", Body: "<!-- note\nmore -->\n" + cmd + "\n"}}
+	Ingest(cfg, []Issue{is}, items)
+	assert.Equal(t, ledger.WontFix, items[modeKey].State)
+}
+
+func TestWithoutHTMLComments(t *testing.T) {
+	for in, want := range map[string]string{
+		"a<!-- x -->b":         "ab",
+		"a\n<!--\nx\n-->\nb":   "a\n\n\n\nb",
+		"a<!-- x":              "a",
+		"a<!-- x -->b<!--y-->": "ab",
+		"no comment":           "no comment",
+		"a-->b":                "a-->b",
+	} {
+		assert.Equal(t, want, withoutHTMLComments(in), in)
+	}
+}
+
 func TestIngestSkipsUntrustedIssues(t *testing.T) {
 	stranger := issueWith(t, 1, true, s3Header, modeField)
 	stranger.Author = "someone"
