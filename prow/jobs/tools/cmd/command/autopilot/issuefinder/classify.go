@@ -37,7 +37,7 @@ const source = "api-change"
 var configOnlyWork = map[string]bool{
 	"create-only":    true, // is_immutable
 	"not-generated":  true, // a from: field codegen does not add itself
-	"server-default": true, // late_initialize, compare.is_ignored, or no default
+	"server-default": true, // compare.is_ignored, late_initialize, or no default
 }
 
 // classToken shortens a detector FindingClass name for use in a key.

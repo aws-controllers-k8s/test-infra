@@ -449,8 +449,9 @@ const (
 	workNotGenerated
 	// workServerDefault: a Spec field a read the controller calls returns. If
 	// the service fills it in when it is unset, every existing resource (nil
-	// in Spec) shows a delta after the upgrade, so it needs a late_initialize,
-	// compare.is_ignored or "no server default" decision.
+	// in Spec) shows a delta after the upgrade, so it needs a
+	// compare.is_ignored, late_initialize or "no server default" decision.
+	// Finding.ServerDefault carries the same hazard for a field with other work.
 	workServerDefault
 )
 
