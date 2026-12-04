@@ -160,6 +160,11 @@ func writeAtomic(dir, name string, b []byte) error {
 // copy left in another directory. Unchanged items are rewritten byte for byte,
 // so git sees no change. Every item is validated before anything is written;
 // each new file lands before the old copies are removed.
+//
+// Write-before-remove is deliberate: a crash between the two can leave an item
+// in two directories, but never in none. Load and Lint reject the duplicate,
+// and the jobs always start from a fresh clone and commit only after Save and
+// Lint succeed, so a half-done Save is never pushed.
 func Save(root string, items map[string]*WorkItem) error {
 	keys := make([]string, 0, len(items))
 	for k := range items {
