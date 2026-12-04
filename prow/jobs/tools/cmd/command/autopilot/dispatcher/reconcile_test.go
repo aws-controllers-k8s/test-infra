@@ -660,3 +660,35 @@ func TestReconcileKeepsOverdueRunWhenAbortFails(t *testing.T) {
 	assert.Equal(t, ledger.Running, w.State, "retried next tick")
 	assert.NotNil(t, w.Claim)
 }
+
+// TestReconcileNoChangeWithAnOpenPR: a rerun of an item whose
+// PR is still open that finds nothing to change escalates, so a person
+// closes the redundant PR. sdk-bump's NEWER_BUMP_OPEN is done: the shared
+// branch's PR holds the newer bump.
+func TestReconcileNoChangeWithAnOpenPR(t *testing.T) {
+	for name, tc := range map[string]struct {
+		key, class, reason, pr string
+		state                  ledger.State
+		want                   string
+	}{
+		"bump, no diff":          {bumpKey, "SDK-bump", "NO_DIFF", s3PR, ledger.Escalated, "NO_CHANGE_PR_OPEN"},
+		"bump, newer bump open":  {bumpKey, "SDK-bump", "NEWER_BUMP_OPEN", s3PR, ledger.Done, "NEWER_BUMP_OPEN"},
+		"field, no diff":         {fieldKey, "config-only", "NO_DIFF", s3PR, ledger.Escalated, "NO_CHANGE_PR_OPEN"},
+		"field, newer bump open": {fieldKey, "config-only", "NEWER_BUMP_OPEN", s3PR, ledger.Escalated, "NO_CHANGE_PR_OPEN"},
+		"no PR yet":              {bumpKey, "SDK-bump", "NO_DIFF", "", ledger.Done, "NO_DIFF"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := running(item(tc.key, tc.class, ledger.Queued), "2026-11-12T08:30:00Z", 2, 3)
+			w.Links.PR = tc.pr
+			f := &fakeLauncher{statuses: map[string]Status{
+				w.Claim.LaunchID: *finishedAs(JobSucceeded, "completed_no_change", tc.reason, s3PR)}}
+			items := ledgerOf(w)
+			assert.Empty(t, reconcile(context.Background(), items, f, testPolicy(t).Budgets, now))
+			assert.Equal(t, tc.state, w.State)
+			assert.Equal(t, tc.want, last(w).Reason)
+			assert.Equal(t, tc.want, w.Verdict.Reason)
+			assert.Nil(t, w.Claim)
+			assertLints(t, items)
+		})
+	}
+}

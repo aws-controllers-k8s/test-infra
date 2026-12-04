@@ -144,6 +144,12 @@ func apply(w *ledger.WorkItem, r RunResult, b policy.Budgets, now time.Time) {
 		w.Links.PR = r.PR
 		w.Verdict = nil
 		transition(w, ledger.Gating, ts, strings.ToUpper(r.Outcome))
+	case r.Outcome == OutcomeNoChange && w.Links.PR != "" && !(laneWorkflow(w) == "sdk-bump" && r.Reason == "NEWER_BUMP_OPEN"):
+		// A rerun (after GATE_FAILED or STALE) found nothing to change, so
+		// the item's PR is redundant, and the Dispatcher cannot close it.
+		// sdk-bump's NEWER_BUMP_OPEN is the exception: its PR now holds
+		// the newer bump.
+		finish(w, ledger.Escalated, ts, "NO_CHANGE_PR_OPEN", &ledger.Verdict{Outcome: OutcomeNeedsHuman, Reason: "NO_CHANGE_PR_OPEN"})
 	case r.Outcome == OutcomeNoChange:
 		// sdk-bump's no-change reasons are deterministic: the item is done.
 		reason := cleanReason(r.Reason, token)
