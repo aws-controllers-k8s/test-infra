@@ -38,7 +38,8 @@ const dodTimeout = 2 * time.Hour
 
 // GateTimeout bounds GATING and RETRY_ENV (timeout ladder: gates
 // 24h), measured from the last move into either; then the item escalates
-// GATE_STALLED.
+// GATE_STALLED. The clock stops while a switch holds the
+// gate and starts again on the first tick after.
 const GateTimeout = 24 * time.Hour
 
 // LabelBlockedServerDefault is sdk-bump's merge block (sdkbump
@@ -90,7 +91,21 @@ func gate(ctx context.Context, items map[string]*ledger.WorkItem, e prEnv) []str
 		if w.State != ledger.Gating && w.State != ledger.RetryEnv {
 			continue
 		}
-		if gateStalled(w, e.now) {
+		last := ""
+		if n := len(w.History); n > 0 {
+			last = w.History[n-1].Reason
+		}
+		switch {
+		case gateHeld(w, e.sw):
+			// A switch holds the launch, so the stall clock stops (recorded
+			// once per hold).
+			if last != "GATE_HELD" {
+				transition(w, w.State, e.ts, "GATE_HELD")
+			}
+		case last == "GATE_HELD":
+			// The first tick after the hold: the clock starts again here.
+			transition(w, w.State, e.ts, "GATE_RESUMED")
+		case gateStalled(w, e.now):
 			// Even if the PR or the verdict cannot be read.
 			abortClaim(ctx, w, e)
 			finish(w, ledger.Escalated, e.ts, "GATE_STALLED", &ledger.Verdict{Outcome: OutcomeFailed, Reason: "GATE_STALLED"})
@@ -101,6 +116,12 @@ func gate(ctx context.Context, items map[string]*ledger.WorkItem, e prEnv) []str
 		}
 	}
 	return problems
+}
+
+// gateHeld reports whether a switch holds the item's gate launch: paused,
+// abort_inflight, a paused repo or a service not enabled.
+func gateHeld(w *ledger.WorkItem, sw policy.Switches) bool {
+	return sw.Paused || sw.AbortInflight || sw.RepoPaused(w.Repo) || !sw.ServiceEnabled(w.Service)
 }
 
 func gateOne(ctx context.Context, w *ledger.WorkItem, e prEnv) error {
@@ -229,7 +250,7 @@ func gateOne(ctx context.Context, w *ledger.WorkItem, e prEnv) error {
 
 // gateStalled reports whether the item has been in GATING or RETRY_ENV for
 // longer than GateTimeout, from the last history entry that moved it into
-// either. An item with no such entry (a hand-edited ledger) or an unparseable
+// either (GATE_RESUMED, after a switch held it, counts as one). An item with no such entry (a hand-edited ledger) or an unparseable
 // time is stalled: it fails closed to a person.
 func gateStalled(w *ledger.WorkItem, now time.Time) bool {
 	for i := len(w.History) - 1; i >= 0; i-- {
@@ -247,8 +268,8 @@ func gateStalled(w *ledger.WorkItem, now time.Time) bool {
 // GATING holding it. reason, when set, is why the item re-gates. With a
 // shadow launcher nothing changes: the item waits where it is.
 func launchGate(ctx context.Context, w *ledger.WorkItem, pr PR, e prEnv, reason string) error {
-	if e.sw.Paused || e.sw.AbortInflight || e.sw.RepoPaused(w.Repo) || !e.sw.ServiceEnabled(w.Service) {
-		return nil // waits, like any launch
+	if gateHeld(w, e.sw) {
+		return nil // waits, like any launch; gate stops the stall clock
 	}
 	id, ok := nextDodID(w)
 	if !ok {
