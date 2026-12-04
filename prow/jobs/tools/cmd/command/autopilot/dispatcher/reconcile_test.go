@@ -186,6 +186,30 @@ func TestReconcileStatusErrorIsAProblem(t *testing.T) {
 	assert.Equal(t, ledger.Running, w.State)
 }
 
+func TestReconcileStatusUnreadablePastDeadlineEscalates(t *testing.T) {
+	// Launched 03:00: deadline 08:00, grace 30m, plus 2h: boundary 10:30.
+	edge := time.Date(2026, 11, 12, 10, 30, 0, 0, time.UTC)
+	for _, c := range []struct {
+		at   time.Time
+		want ledger.State
+	}{{edge, ledger.Running}, {edge.Add(time.Second), ledger.Escalated}} {
+		w := item(bumpKey, "SDK-bump", ledger.Queued)
+		w.History[0].TS = "2026-11-12T02:00:00Z"
+		w = running(w, "2026-11-12T03:00:00Z", 1, 3)
+		f := &fakeLauncher{statusErr: map[string]error{w.Claim.LaunchID: errors.New("forbidden")}}
+		items := ledgerOf(w)
+		problems := reconcile(context.Background(), items, f, testPolicy(t).Budgets, c.at)
+		assert.Len(t, problems, 1, "still reported as a problem")
+		assert.Equal(t, c.want, w.State, c.at)
+		if c.want == ledger.Escalated {
+			assert.Equal(t, &ledger.Verdict{Outcome: "needs_human", Reason: "STATUS_UNREADABLE"}, w.Verdict)
+			assert.Nil(t, w.Claim)
+			assert.Equal(t, 1, w.Attempts.Runs, "never requeued")
+		}
+		assertLints(t, items)
+	}
+}
+
 func TestReconcileUnknownOutcomeIsBounded(t *testing.T) {
 	long := "a" + strings.Repeat("b", 60)
 	for outcome, want := range map[string]string{
