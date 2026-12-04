@@ -139,7 +139,7 @@ type Launcher interface {
 	// tick that launched but lost its ledger push is safe to repeat. That holds
 	// only if the rerun picks the same items; the real launcher must adopt or
 	// reap orphaned runs by id prefix. The same
-	// LaunchID with a different Workflow or Args is an error. A launcher
+	// LaunchID with a different Workflow or Args is ErrLaunchIDTaken. A launcher
 	// need not remember ids whose job Prow has deleted: Status then reports
 	// PhaseUnknown, and Launch with that id would start a new job. The
 	// Dispatcher never asks for that: an id is consumed once the ledger
@@ -157,6 +157,11 @@ type Launcher interface {
 	// changes no item for a launch.
 	Shadow() bool
 }
+
+// ErrLaunchIDTaken: Launch found a run with the request's LaunchID that was
+// not made from this request (a different Workflow or Args), so it neither
+// adopts nor starts one.
+var ErrLaunchIDTaken = errors.New("launch id taken by another request")
 
 // ActiveJob is a run a launcher sees as not finished.
 type ActiveJob struct {

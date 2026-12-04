@@ -161,7 +161,8 @@ type Links struct {
 	ViewIssue string `json:"view_issue,omitempty"`
 	// PR is the pull request a workflow run opened for the item.
 	PR string `json:"pr,omitempty"`
-	// ProwJobs lists every launch id started for the item, oldest first.
+	// ProwJobs lists every launch id started for the item, oldest first,
+	// and any gate id burned because another request held it.
 	ProwJobs []string `json:"prowjobs,omitempty"`
 }
 

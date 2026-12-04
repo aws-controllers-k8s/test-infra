@@ -280,7 +280,12 @@ func launchGate(ctx context.Context, w *ledger.WorkItem, pr PR, e prEnv, reason 
 		"service": w.Service, "pr": strconv.Itoa(pr.Number), "head-sha": pr.HeadSHA, "base-sha": pr.BaseSHA,
 		"pr-author": pr.Author, "work-item": w.KeyHash, "change-class": w.ChangeClass,
 	}}
-	if err := e.l.Launch(ctx, req); err != nil {
+	if err := e.l.Launch(ctx, req); errors.Is(err, ErrLaunchIDTaken) {
+		// A job from a tick whose ledger push was lost holds the id, made
+		// for another head: burn the id, so the next tick asks for the next.
+		w.Links.ProwJobs = append(w.Links.ProwJobs, id)
+		return err
+	} else if err != nil {
 		return err
 	}
 	if e.launched != nil {
@@ -462,7 +467,8 @@ func allEnvReasons(reasons []string) bool {
 	return true
 }
 
-// nextDodID names the item's next dod job: autopilot-<hash>-g<gen>-d<n>.
+// nextDodID names the item's next dod job: autopilot-<hash>-g<gen>-d<n>,
+// one past the ids links.prowjobs holds (burned ones included).
 func nextDodID(w *ledger.WorkItem) (string, bool) {
 	prefix := fmt.Sprintf("autopilot-%s-g%d-d", strings.TrimPrefix(ledger.KeyHash(w.Key), "sha256:"), w.Generation)
 	n := 1

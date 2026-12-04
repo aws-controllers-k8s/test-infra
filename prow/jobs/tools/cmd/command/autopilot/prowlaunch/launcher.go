@@ -79,7 +79,7 @@ func (l *Launcher) Launch(ctx context.Context, r dispatcher.LaunchRequest) error
 		return fmt.Errorf("adopt %s: %w", pj.Metadata.Name, err)
 	}
 	if !managed(got) || got.Metadata.Annotations[AnnotationRequest] != pj.Metadata.Annotations[AnnotationRequest] {
-		return fmt.Errorf("ProwJob %s exists but was not made from this request; not adopting it", pj.Metadata.Name)
+		return fmt.Errorf("ProwJob %s exists but was not made from this request; not adopting it: %w", pj.Metadata.Name, dispatcher.ErrLaunchIDTaken)
 	}
 	return nil
 }

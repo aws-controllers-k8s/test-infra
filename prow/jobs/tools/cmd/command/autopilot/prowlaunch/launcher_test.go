@@ -94,10 +94,14 @@ func TestLaunchIsIdempotentAndAdoptsOnlyItsOwnJob(t *testing.T) {
 	assert.Len(t, api.jobs, 1)
 
 	other := withArgs(goldenAddField, func(a map[string]string) { a["field"] = "other" })
-	assert.ErrorContains(t, l.Launch(ctx, other), "not made from this request")
+	err := l.Launch(ctx, other)
+	assert.ErrorContains(t, err, "not made from this request")
+	assert.ErrorIs(t, err, dispatcher.ErrLaunchIDTaken, "the gate burns the id")
 
 	api.jobs[goldenAddField.LaunchID]["metadata"].(map[string]any)["labels"].(map[string]any)[LabelManagedBy] = "someone"
-	assert.ErrorContains(t, l.Launch(ctx, goldenAddField), "not made from this request")
+	err = l.Launch(ctx, goldenAddField)
+	assert.ErrorContains(t, err, "not made from this request")
+	assert.ErrorIs(t, err, dispatcher.ErrLaunchIDTaken)
 
 	bad := goldenAddField
 	bad.Workflow = "fix-bug"
