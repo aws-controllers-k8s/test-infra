@@ -26,6 +26,7 @@ import (
 
 	"github.com/aws-controllers-k8s/test-infra/prow/jobs/tools/cmd/command/autopilot/dod"
 	"github.com/aws-controllers-k8s/test-infra/prow/jobs/tools/cmd/command/autopilot/ledger"
+	"github.com/aws-controllers-k8s/test-infra/prow/jobs/tools/cmd/command/autopilot/policy"
 )
 
 // bumpGating is an SDK-bump item gating its own PR, with its verdict and
@@ -364,6 +365,70 @@ func TestGateStalledEscalates(t *testing.T) {
 		assert.Equal(t, &ledger.Verdict{Outcome: OutcomeFailed, Reason: "GATE_STALLED"}, w.Verdict)
 		assert.Nil(t, w.Claim)
 		assertLints(t, items)
+	}
+}
+
+// TestGateStallClockStopsWhileHeld: a switch that holds the
+// gate launch stops the stall clock, and the clock starts again on the first
+// tick after it lifts.
+func TestGateStallClockStopsWhileHeld(t *testing.T) {
+	for name, hold := range map[string]func(*policy.Switches){
+		"paused":           func(s *policy.Switches) { s.Paused = true },
+		"repo paused":      func(s *policy.Switches) { s.PausedRepos = []string{"aws-controllers-k8s/s3-controller"} },
+		"service disabled": func(s *policy.Switches) { s.Services = []string{"iam"} },
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := gating(running(item(fieldKey, "config-only", ledger.Queued), "2026-11-12T07:00:00Z", 1, 3))
+			gh := newFakeGH()
+			gh.prs[7] = openPR("ack-agent")
+			l := &fakeLauncher{}
+			e := testEnv(gh, l, true)
+			on := e.sw
+			hold(&e.sw)
+			at := func(ts string) {
+				e.now = mustTime(ts)
+				e.ts = e.now.Format(time.RFC3339)
+			}
+
+			at("2026-11-12T09:00:00Z")
+			assert.Empty(t, gate(context.Background(), ledgerOf(w), e))
+			at("2026-11-14T09:00:00Z") // held for two days
+			assert.Empty(t, gate(context.Background(), ledgerOf(w), e))
+			assert.Equal(t, ledger.Gating, w.State)
+			assert.Empty(t, l.launched)
+			assert.Equal(t, "GATE_HELD", last(w).Reason)
+			held := 0
+			for _, h := range w.History {
+				if h.Reason == "GATE_HELD" {
+					held++
+				}
+			}
+			assert.Equal(t, 1, held, "recorded once per hold")
+
+			// Resumed, but GitHub is down: the clock starts now, so the
+			// item waits instead of escalating.
+			e.sw = on
+			gh.err = errors.New("github: 502")
+			at("2026-11-14T09:15:00Z")
+			assert.NotEmpty(t, gate(context.Background(), ledgerOf(w), e))
+			assert.Equal(t, ledger.Gating, w.State)
+			assert.Equal(t, "GATE_RESUMED", last(w).Reason)
+
+			gh.err = nil
+			at("2026-11-14T09:30:00Z")
+			items := ledgerOf(w)
+			assert.Empty(t, gate(context.Background(), items, e))
+			require.Len(t, l.launched, 1)
+			assert.Equal(t, ledger.Gating, w.State)
+
+			// Still stalls 24h after the resume.
+			gh.err = errors.New("github: 502")
+			at("2026-11-15T09:31:00Z")
+			gate(context.Background(), items, e)
+			assert.Equal(t, ledger.Escalated, w.State)
+			assert.Equal(t, "GATE_STALLED", last(w).Reason)
+			assertLints(t, items)
+		})
 	}
 }
 
