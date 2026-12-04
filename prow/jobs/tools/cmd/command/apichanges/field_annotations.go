@@ -208,10 +208,13 @@ func serverDefaultRead(in *ControllerInputs, view *codegenView, f Finding) bool 
 }
 
 // serverDefaultDetail explains workServerDefault for the issue. The rendered
-// bullet already names the read.
+// bullet already names the read. compare.is_ignored comes first: the runtime
+// calls Update before it late-initializes, so late_initialize heals the CR only
+// after an Update with the field unset has succeeded.
 const serverDefaultDetail = "read back by the controller: if the service fills it in when it is unset, " +
-	"every existing resource shows a Spec delta after the upgrade; decide `late_initialize`, " +
-	"`compare.is_ignored`, or that it has no server default"
+	"every existing resource shows a Spec delta after the upgrade and the controller calls Update; " +
+	"decide `compare.is_ignored`, `late_initialize` (only when the Update is generated and harmless " +
+	"with no change, since Update runs before late initialization), or that it has no server default"
 
 // roleIndex answers where an operation's request or response carries a field,
 // caching each shape walk since every field is checked against every used operation.
