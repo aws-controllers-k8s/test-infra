@@ -90,7 +90,7 @@ func Tick(ctx context.Context, cfg Config, items map[string]*ledger.WorkItem) Re
 		res.Problems = append(res.Problems, abortInflight(ctx, items, launcher, ts)...)
 	}
 	res.Held = route(items, ts)
-	orphans, adopt, err := findOrphans(ctx, cfg.Launcher, items)
+	orphans, adopt, refreshing, err := findOrphans(ctx, cfg.Launcher, items)
 	if err != nil {
 		// Without the inventory the caps cannot be trusted: launch nothing.
 		res.Problems = append(res.Problems, fmt.Sprintf("inventory: %v; nothing launched", err))
@@ -128,7 +128,7 @@ func Tick(ctx context.Context, cfg Config, items map[string]*ledger.WorkItem) Re
 			claim(w, req, p.Budgets, cfg.Now)
 		}
 	}
-	res.Problems = append(res.Problems, refreshBumps(ctx, items, launcher, p.Switches, &res)...)
+	res.Problems = append(res.Problems, refreshBumps(ctx, items, launcher, p.Switches, refreshing, &res)...)
 	return res
 }
 
@@ -144,16 +144,16 @@ func NextLaunch(w *ledger.WorkItem, b policy.Budgets) (LaunchRequest, bool) {
 
 // findOrphans sorts the runs the launcher sees in flight: a run that is the
 // next run of a QUEUED item goes to adopt (that item's next Launch adopts it);
-// a run no item claims is an orphan. Refresh runs are neither. A shadow
-// launcher, or one without an inventory, sees none.
-func findOrphans(ctx context.Context, l Launcher, items map[string]*ledger.WorkItem) ([]ActiveJob, map[string]bool, error) {
+// a run no item claims is an orphan. Refresh runs are neither: their ids go
+// to refreshing. A shadow launcher, or one without an inventory, sees none.
+func findOrphans(ctx context.Context, l Launcher, items map[string]*ledger.WorkItem) (orphans []ActiveJob, adopt map[string]bool, refreshing []string, err error) {
 	inv, ok := l.(Inventory)
 	if !ok || l.Shadow() {
-		return nil, nil, nil
+		return nil, nil, nil, nil
 	}
 	active, err := inv.Active(ctx)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	claimed, next := map[string]bool{}, map[string]bool{}
 	for _, w := range items {
@@ -164,11 +164,12 @@ func findOrphans(ctx context.Context, l Launcher, items map[string]*ledger.WorkI
 			next[nextLaunchID(w)] = true
 		}
 	}
-	var orphans []ActiveJob
-	adopt := map[string]bool{}
+	adopt = map[string]bool{}
 	for _, a := range active {
 		switch {
-		case a.Refresh, claimed[a.LaunchID]:
+		case a.Refresh:
+			refreshing = append(refreshing, a.LaunchID)
+		case claimed[a.LaunchID]:
 		case next[a.LaunchID]:
 			adopt[a.LaunchID] = true
 		default:
@@ -176,7 +177,7 @@ func findOrphans(ctx context.Context, l Launcher, items map[string]*ledger.WorkI
 		}
 	}
 	sort.Slice(orphans, func(i, j int) bool { return orphans[i].LaunchID < orphans[j].LaunchID })
-	return orphans, adopt, nil
+	return orphans, adopt, refreshing, nil
 }
 
 // abortInflight stops every run in flight (policy abort_inflight) and
@@ -220,7 +221,12 @@ const refreshTimeout = 30 * time.Minute
 // runs take no claim, charge no attempt, and are not reconciled. The first
 // refresh after the PR opens repeats what the bump run already did; that is
 // harmless.
-func refreshBumps(ctx context.Context, items map[string]*ledger.WorkItem, l Launcher, sw policy.Switches, res *Result) []string {
+//
+// A bump with a refresh still in flight (refreshing, from the inventory) gets
+// none: two runs editing one PR body could land out of order. The first tick
+// after it ends refreshes for the states then, so the states in between
+// collapse into one run.
+func refreshBumps(ctx context.Context, items map[string]*ledger.WorkItem, l Launcher, sw policy.Switches, refreshing []string, res *Result) []string {
 	deps := map[string][]*ledger.WorkItem{}
 	for _, w := range items {
 		if w.DetectorWork != "server-default" {
@@ -240,7 +246,7 @@ func refreshBumps(ctx context.Context, items map[string]*ledger.WorkItem, l Laun
 			continue
 		}
 		id := refreshID(b, deps[b.Key])
-		if slices.Contains(b.Links.ProwJobs, id) {
+		if slices.Contains(b.Links.ProwJobs, id) || refreshInFlight(b, refreshing) {
 			continue
 		}
 		args := lanes["SDK-bump"].args(b)
@@ -258,6 +264,23 @@ func refreshBumps(ctx context.Context, items map[string]*ledger.WorkItem, l Laun
 	return problems
 }
 
+// refreshInFlight reports whether a refresh of bump b, of any generation, is
+// in refreshing.
+func refreshInFlight(b *ledger.WorkItem, refreshing []string) bool {
+	prefix := refreshPrefix(b)
+	for _, id := range refreshing {
+		if strings.HasPrefix(id, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+// refreshPrefix starts every refresh id of bump b: autopilot-<key hash>-g.
+func refreshPrefix(b *ledger.WorkItem) string {
+	return "autopilot-" + strings.TrimPrefix(ledger.KeyHash(b.Key), "sha256:") + "-g"
+}
+
 // refreshID names the refresh of bump b for its dependents' current states:
 // autopilot-<key hash>-g<generation>-f<8 hex of the states>.
 func refreshID(b *ledger.WorkItem, deps []*ledger.WorkItem) string {
@@ -267,7 +290,7 @@ func refreshID(b *ledger.WorkItem, deps []*ledger.WorkItem) string {
 	}
 	sort.Strings(lines)
 	sum := sha256.Sum256([]byte(strings.Join(lines, "\n")))
-	return fmt.Sprintf("autopilot-%s-g%d-f%s", strings.TrimPrefix(ledger.KeyHash(b.Key), "sha256:"), b.Generation, hex.EncodeToString(sum[:])[:8])
+	return fmt.Sprintf("%s%d-f%s", refreshPrefix(b), b.Generation, hex.EncodeToString(sum[:])[:8])
 }
 
 // claim records a started run on the item: QUEUED -> RUNNING.
