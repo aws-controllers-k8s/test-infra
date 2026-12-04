@@ -54,7 +54,7 @@ func FetchIssues(ctx context.Context, c *github.Client, owner, repo string) ([]I
 			}
 			is := Issue{
 				Number: gi.GetNumber(), URL: gi.GetHTMLURL(), Open: gi.GetState() == "open",
-				Author: gi.GetUser().GetLogin(), Body: gi.GetBody(),
+				StateReason: gi.GetStateReason(), Author: gi.GetUser().GetLogin(), Body: gi.GetBody(),
 			}
 			for _, l := range gi.Labels {
 				is.Labels = append(is.Labels, l.GetName())
