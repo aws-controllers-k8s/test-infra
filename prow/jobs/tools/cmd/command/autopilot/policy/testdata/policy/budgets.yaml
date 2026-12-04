@@ -1,4 +1,7 @@
 # ACK Autopilot caps (design section 8, Phase 1). Change by pull request.
+# This file and autopilot.yaml next to it are the seed copies for a new ledger.
+# The "per_day" caps count launches in the last 24 hours (rolling), not since
+# midnight.
 max_concurrent_llm_runs: 2
 max_concurrent_runs_per_repo: 1
 max_open_prs_per_repo_class: 1

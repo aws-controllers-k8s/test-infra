@@ -455,7 +455,7 @@ func dispatch(ctx context.Context, client *github.Client, o ingestOptions, now t
 		return nil
 	}
 	if cfg.PolicyErr != nil {
-		return fmt.Errorf("policy: %w; ledger not written", cfg.PolicyErr)
+		return fmt.Errorf("policy: %w; ledger not written (seed copies: %s)", cfg.PolicyErr, policySeeds)
 	}
 	if err := ledger.Save(o.LedgerDir, items); err != nil {
 		return err
@@ -465,6 +465,9 @@ func dispatch(ctx context.Context, client *github.Client, o ingestOptions, now t
 	}
 	return nil
 }
+
+// policySeeds holds the policy files to bootstrap a ledger with.
+const policySeeds = "prow/jobs/tools/cmd/command/autopilot/policy/testdata/policy/"
 
 // maxStatusCreates caps the new status comments one post-status run makes. A
 // comment login that does not match the token would otherwise add a comment

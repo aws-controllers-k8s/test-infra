@@ -13,27 +13,35 @@
 # new main, up to 3 times. Never force-pushes, and commits only changes under
 # autopilot/.
 # AUTOPILOT_COMMENT=true posts the status comments (only with ledger writes on,
-# so they are posted with the ledger token);
-# anything else prints the planned comment edits.
+# so they are posted with the ledger token); anything else prints the planned
+# comment edits.
+#
+# Bootstrap: before writes are enabled, ack-private needs autopilot/workitems/
+# and autopilot/policy/, seeded from
+# prow/jobs/tools/cmd/command/autopilot/policy/testdata/policy/.
 #
 # Optional overrides, for running against a sandbox repo (unset = production):
 #   AUTOPILOT_ISSUES_REPO   repo with the issues and the ledger (default ack-private)
 #   AUTOPILOT_BOT_LOGIN     account the issues are filed as (default ack-bot)
 #   AUTOPILOT_TEAM_OWNER    org that owns the team (default: <org>)
 #   AUTOPILOT_TEAM_SLUG     team whose members' commands count (default ack-admin)
-#   AUTOPILOT_COMMENT_LOGIN account GITHUB_TOKEN comments as (default ack-bot)
+#   AUTOPILOT_COMMENT_LOGIN account the ledger token comments as; post-status
+#                           checks it (default ack-bot)
 #   AUTOPILOT_GIT_NAME      commit author name (default ack-bot)
 #   AUTOPILOT_GIT_EMAIL     commit author email (default ack-bot@users.noreply.github.com)
+#   AUTOPILOT_LEDGER_REPO   where to clone the ledger repo; must not exist
+#                           (default /tmp/ack-private)
+#   AUTOPILOT_BIN           the ack-build-tools binary (default /tmp/ack-build-tools)
 #
 # Requires GITHUB_TOKEN (from the preset-github-secrets preset; a dry run reads
-# with it) and an ack-build-tools binary at AUTOPILOT_BIN (default
-# /tmp/ack-build-tools).
+# with it) and the ack-build-tools binary.
 #
 # POSIX sh only: the job image (golang alpine) has no bash.
 #
 # post-status runs after the push. If it fails, the job exits non-zero, but the
 # ledger is already pushed and consistent; the next tick retries the comments. A
-# token without Issues: write therefore turns every tick red.
+# token without Issues: write, or one that is not AUTOPILOT_COMMENT_LOGIN,
+# therefore turns every tick red.
 # In a dry run, post-status reads the ledger on main, not this tick's result, so
 # its plan lags one tick.
 # Push retries can exceed the job timeout. A kill at any point is safe: either
@@ -144,7 +152,7 @@ for attempt in 1 2 3; do
   # Drop files a failed attempt left behind so the retry starts from main alone.
   git clean -q -fd -- autopilot
   [ -d "$LEDGER_DIR" ] \
-    || fail "$LEDGER_DIR does not exist on ${OWNER}/${ISSUES_REPO} ${BRANCH}; bootstrap the ledger before enabling writes"
+    || fail "$LEDGER_DIR does not exist on ${OWNER}/${ISSUES_REPO} ${BRANCH}; bootstrap the ledger (seed policy: prow/jobs/tools/cmd/command/autopilot/policy/testdata/policy/) before enabling writes"
   dispatch
   # Assign first so that a failing git status stops the script under set -e.
   changes="$(git status --porcelain -- autopilot)"

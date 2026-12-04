@@ -34,6 +34,8 @@ var lanes = map[string]lane{
 		return map[string]string{"service": w.Service, "sdk-to": w.Evidence.SDKTo, "work-item": w.KeyHash}
 	}},
 	// add-field's required_args in prow/agent-workflows/templates/add-field.tpl.
+	// Not reachable yet: config-only items wait in DETECTED until the triage
+	// workflow (#1234) moves them to TRIAGED. Only TestLaneArgs covers it.
 	"config-only": {Workflow: "add-field", LLM: true, args: func(w *ledger.WorkItem) map[string]string {
 		return map[string]string{"service": w.Service, "resource": w.Resource, "field": w.FieldPath}
 	}},

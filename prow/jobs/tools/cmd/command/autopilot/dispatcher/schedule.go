@@ -68,6 +68,7 @@ type load struct {
 
 func newLoad(items map[string]*ledger.WorkItem, b policy.Budgets, now time.Time) *load {
 	l := &load{runsPerRepo: map[string]int{}, openPRs: map[string]int{}, launchesToday: map[string]int{}, expensiveToday: map[string]int{}}
+	// "Per day" is the rolling 24 hours before now, not a calendar day.
 	dayAgo := now.Add(-24 * time.Hour)
 	for _, w := range items {
 		if w.State.ActiveRun() {
