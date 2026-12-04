@@ -170,3 +170,29 @@ func TestTickDryRunNeverLaunches(t *testing.T) {
 	assert.True(t, res.Launched[0].Shadow)
 	assert.Equal(t, ledger.Queued, bump.State)
 }
+
+func TestTickInfraFailureNotRelaunchedUntilBackoff(t *testing.T) {
+	bump := item(bumpKey, "SDK-bump", ledger.Queued)
+	items := ledgerOf(bump)
+	p := testPolicy(t)
+	f := &fakeLauncher{}
+	require.Len(t, Tick(context.Background(), Config{Now: now, Policy: &p, Launcher: f}, items).Launched, 1)
+
+	// The job errors (no verdict): the same tick requeues it but does not
+	// relaunch it, and says why.
+	f.statuses = map[string]Status{launchID(bump, 1): {Phase: PhaseFinished}}
+	at := now.Add(30 * time.Minute)
+	res := Tick(context.Background(), Config{Now: at, Policy: &p, Launcher: f}, items)
+	assert.Empty(t, res.Launched)
+	assert.Equal(t, []Wait{{Key: bumpKey, KeyHash: bump.KeyHash, Cap: CapRetryBackoff, Until: "2026-11-12T10:30:00Z"}}, res.Waiting)
+	assert.Equal(t, ledger.Queued, bump.State)
+
+	// An hour later run 2 starts, and the claim clears the not-before time.
+	res = Tick(context.Background(), Config{Now: at.Add(time.Hour), Policy: &p, Launcher: f}, items)
+	require.Len(t, res.Launched, 1)
+	assert.Equal(t, launchID(bump, 2), res.Launched[0].LaunchID)
+	assert.Empty(t, bump.NotBefore)
+	root := t.TempDir()
+	require.NoError(t, ledger.Save(root, items))
+	assert.Empty(t, ledger.Lint(root))
+}

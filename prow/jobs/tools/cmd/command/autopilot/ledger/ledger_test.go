@@ -716,3 +716,34 @@ func TestPRInRepo(t *testing.T) {
 	assert.False(t, PRInRepo("", "https://github.com//pull/1"))
 	assert.False(t, PRInRepo("", "https://github.com/pull/1"))
 }
+
+func TestLintNotBefore(t *testing.T) {
+	queued := func(w *WorkItem) {
+		w.State = Queued
+		w.History = append(w.History, Transition{TS: "2026-11-11T09:00:00Z", To: Queued, By: "t"})
+	}
+	for _, tc := range []struct {
+		name string
+		edit func(*WorkItem)
+		want string
+	}{
+		{"queued ok", func(w *WorkItem) { queued(w); w.NotBefore = "2026-11-11T10:00:00Z" }, ""},
+		{"not UTC", func(w *WorkItem) { queued(w); w.NotBefore = "2026-11-11T11:00:00+01:00" }, `not_before "2026-11-11T11:00:00+01:00" is not RFC 3339 UTC`},
+		{"not queued", func(w *WorkItem) { w.NotBefore = "2026-11-11T10:00:00Z" }, "state DETECTED must not have not_before; only QUEUED does"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			w := sampleItem("k")
+			tc.edit(w)
+			dir, _ := w.State.Dir()
+			writeItem(t, root, dir, w.FileName(), w)
+			errs := Lint(root)
+			if tc.want == "" {
+				assert.Empty(t, errs)
+				return
+			}
+			require.Len(t, errs, 1)
+			assert.ErrorContains(t, errs[0], tc.want)
+		})
+	}
+}

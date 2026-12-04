@@ -43,8 +43,9 @@ type Launch struct {
 }
 
 // Wait is a QUEUED item the tick did not launch, and the cap that stopped it.
+// Until is the item's not-before time when Cap is CapRetryBackoff.
 type Wait struct {
-	Key, KeyHash, Cap string
+	Key, KeyHash, Cap, Until string
 }
 
 type Result struct {
@@ -83,7 +84,11 @@ func Tick(ctx context.Context, cfg Config, items map[string]*ledger.WorkItem) Re
 	}
 	picks, waits := schedule(items, p, cfg.Now)
 	for _, c := range waits {
-		res.Waiting = append(res.Waiting, Wait{Key: c.item.Key, KeyHash: c.item.KeyHash, Cap: c.cap})
+		wt := Wait{Key: c.item.Key, KeyHash: c.item.KeyHash, Cap: c.cap}
+		if c.cap == CapRetryBackoff {
+			wt.Until = c.item.NotBefore
+		}
+		res.Waiting = append(res.Waiting, wt)
 	}
 	for _, c := range picks {
 		w := c.item
