@@ -281,6 +281,31 @@ func TestIngestRetriagesWhenDetectorReclassifies(t *testing.T) {
 	assert.Empty(t, res.Changed)
 }
 
+// A changed server-default mark changes what triage must decide, so a triaged
+// item goes back to DETECTED even when its Work is the same.
+func TestIngestRetriagesWhenServerDefaultMarkChanges(t *testing.T) {
+	items := map[string]*ledger.WorkItem{}
+	Ingest(cfg, []Issue{issueWith(t, 27, true, s3Header, regenABAC, modeField)}, items)
+	w := items[modeKey]
+	require.False(t, w.ServerDefault)
+	w.State = ledger.Triaged
+	w.History = append(w.History, ledger.Transition{TS: cfg.Now, To: ledger.Triaged, By: "dispatcher"})
+
+	marked := modeField
+	marked.ServerDefault = true
+	is := issueWith(t, 27, true, s3Header, regenABAC, marked)
+	res := Ingest(cfg, []Issue{is}, items)
+	assert.Contains(t, res.Changed, modeKey)
+	w = items[modeKey]
+	assert.Equal(t, ledger.Detected, w.State)
+	assert.True(t, w.ServerDefault)
+	assert.Equal(t, "create-only", w.DetectorWork)
+	assert.Equal(t, "DETECTOR_RECLASSIFIED", w.History[len(w.History)-1].Reason)
+
+	res = Ingest(cfg, []Issue{is}, items)
+	assert.Empty(t, res.Changed)
+}
+
 func TestIngestDoesNotSupersedeKeyListedByAnotherOpenIssue(t *testing.T) {
 	seed := func() map[string]*ledger.WorkItem {
 		items := map[string]*ledger.WorkItem{}

@@ -479,6 +479,7 @@ func TestMarkServerDefaultsFlagsServerDefault(t *testing.T) {
 	require.Len(t, got, 1)
 	assert.Equal(t, "GetWidget", got[0].ReadBy)
 	assert.Equal(t, workServerDefault, got[0].Work)
+	assert.True(t, got[0].ServerDefault)
 	assert.Equal(t, serverDefaultDetail, got[0].Detail)
 	assert.NotContains(t, got[0].Detail, "GetWidget", "the rendered bullet already names the read")
 	reason, ok := needsWork(got[0])
@@ -538,10 +539,11 @@ func TestMarkServerDefaultsWithoutACalledRead(t *testing.T) {
 	assert.Equal(t, workServerDefault, got[0].Work)
 }
 
-// TestMarkServerDefaultsKeepsOtherWork: work already found is kept, with the
-// hazard added to its Detail (a server-defaulted immutable field fails every
-// existing resource). Status fields are not affected. The Status field is Name,
-// not Color: a Status Color would be folded into the Spec Color by foldReadBacks.
+// TestMarkServerDefaultsKeepsOtherWork: work already found is kept, and the
+// mark and Detail carry the hazard, so the gates see it whatever the Work
+// (is_immutable allows nil to a value, so it does not remove the delta). Status
+// fields are not affected. The Status field is Name, not Color: a Status Color
+// would be folded into the Spec Color by foldReadBacks.
 func TestMarkServerDefaultsKeepsOtherWork(t *testing.T) {
 	in := &ControllerInputs{Config: &generatorConfig{}, UsedOps: map[string]map[string]bool{
 		"widget": {"CreateWidget": true, "GetWidget": true}}}
@@ -551,11 +553,13 @@ func TestMarkServerDefaultsKeepsOtherWork(t *testing.T) {
 		{Kind: "Widget", Class: ClassStatusField, Subject: "Name", NewSincePin: true, Evidence: "GetWidget"},
 	})
 	require.Len(t, got, 2)
-	assert.Equal(t, workCreateOnly, got[0].Work, "only Create sends it, so is_immutable comes first")
+	assert.Equal(t, workCreateOnly, got[0].Work, "only Create sends it, so it still needs is_immutable")
+	assert.True(t, got[0].ServerDefault)
 	assert.Equal(t, createOnlyDetail+"; "+serverDefaultDetail, got[0].Detail)
 	assert.Contains(t, got[0].Detail, "late_initialize")
 	assert.Equal(t, "GetWidget", got[1].ReadBy)
 	assert.Equal(t, workNone, got[1].Work)
+	assert.False(t, got[1].ServerDefault)
 	assert.Empty(t, got[1].Detail)
 }
 
@@ -571,8 +575,10 @@ func TestMarkServerDefaultsSkipsNotGeneratedAndPreexisting(t *testing.T) {
 		{Kind: "Widget", Class: ClassSpecField, Subject: "Size", ReadBy: read},
 	})
 	assert.Equal(t, workNotGenerated, got[0].Work)
+	assert.False(t, got[0].ServerDefault)
 	assert.Equal(t, "regeneration does not add it", got[0].Detail)
 	assert.Equal(t, workNone, got[1].Work)
+	assert.False(t, got[1].ServerDefault)
 	assert.Empty(t, got[1].Detail)
 }
 

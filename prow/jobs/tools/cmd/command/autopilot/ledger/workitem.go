@@ -219,12 +219,21 @@ type WorkItem struct {
 	PriorityBand  int    `json:"priority_band"`
 	// DetectorWork is the detector's Work name for a needs-config item. For a
 	// manual-review item, which has no Work, it holds the detector Class.
-	DetectorWork string    `json:"detector_work,omitempty"`
-	Evidence     Evidence  `json:"evidence"`
-	DependsOn    []string  `json:"depends_on,omitempty"`
-	Attempts     *Attempts `json:"attempts,omitempty"`
-	Usage        *Usage    `json:"usage,omitempty"`
-	State        State     `json:"state"`
+	DetectorWork string `json:"detector_work,omitempty"`
+	// ServerDefault is the detector's server-default mark on a needs-config
+	// item (findingsblock.Line.ServerDefault): a new Spec field a read returns,
+	// so a value the service fills in when it is unset shows a delta on every
+	// existing resource after the SDK bump. It is independent of DetectorWork,
+	// which keeps the other work the field needs (create-only, custom-update,
+	// ...); DetectorWork "server-default" means the decision is the only work
+	// and always comes with the mark. Gates that hold the SDK bump for a
+	// server-default decision read this field, not DetectorWork.
+	ServerDefault bool      `json:"server_default,omitempty"`
+	Evidence      Evidence  `json:"evidence"`
+	DependsOn     []string  `json:"depends_on,omitempty"`
+	Attempts      *Attempts `json:"attempts,omitempty"`
+	Usage         *Usage    `json:"usage,omitempty"`
+	State         State     `json:"state"`
 	// NotBefore (RFC 3339 UTC) is the earliest time the Dispatcher may launch
 	// the item: the back-off after an infrastructure failure. Only a QUEUED
 	// item has one.

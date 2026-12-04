@@ -504,6 +504,9 @@ type Finding struct {
 	// field at an SDK member path other than Subject (behind a wrapper or a
 	// rename). Not hashed.
 	SDKPaths string
+	// ServerDefault marks a new Spec field a read returns (see
+	// markServerDefaults), whatever its Work. Not hashed.
+	ServerDefault bool
 }
 
 // joinSDKPaths merges two SDKPaths values.

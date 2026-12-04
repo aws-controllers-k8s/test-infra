@@ -131,18 +131,24 @@ func annotateFields(latest *SmithyModel, in *ControllerInputs, findings []Findin
 	return findings
 }
 
-// markServerDefaults flags new Spec fields a read the controller calls returns
-// (see workServerDefault). It runs after reconcileWithCodegen, because a field
-// codegen does not add (workNotGenerated) is not in the CRD and so cannot show
-// a delta. A field that already needs other work keeps it, with the hazard
-// added to its Detail: a server-defaulted is_immutable field fails every
-// existing resource.
+// markServerDefaults sets ServerDefault on new Spec fields a read the
+// controller calls returns (see workServerDefault). It runs after
+// reconcileWithCodegen, because a field codegen does not add (workNotGenerated)
+// is not in the CRD and so cannot show a delta.
+//
+// A field with no other work gets workServerDefault. A field that already needs
+// other work (create-only, custom-update, ...) keeps it, and the mark and its
+// Detail carry the hazard, so the findings block and the gates see it whatever
+// the Work. is_immutable does not remove the hazard: codegen renders it as a
+// CEL transition rule (self == oldSelf), which allows nil to a value, so the
+// harm is the same delta on every existing resource.
 func markServerDefaults(in *ControllerInputs, view *codegenView, findings []Finding) []Finding {
 	for i := range findings {
 		f := &findings[i]
 		if f.Class != ClassSpecField || !f.NewSincePin || f.Work == workNotGenerated || !serverDefaultRead(in, view, *f) {
 			continue
 		}
+		f.ServerDefault = true
 		if f.Work == workNone {
 			f.Work = workServerDefault
 		}
