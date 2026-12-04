@@ -41,6 +41,19 @@ trailers record what the run was given, not where it came from: a team
 member's `/agent` comment can pass the same arguments, so the ledger's link
 to the pull request is the authoritative record.
 
+A run that leaves no controller change opens no pull request. With
+`--work-item` it reports `needs_human NO_CODE_CHANGE` and fails, so a
+maintainer decides whether the item needs nothing; a `/agent` run reports
+`completed_no_change` and says so on the issue it was started from. A run
+whose branch already has an open pull request reuses it: the body is
+replaced only when it carries this work item's Autopilot trailers, and
+otherwise the new description is posted as a comment.
+
+`tests/test_roles_offline.py` runs `prow-job.sh` end to end with `gh` and the
+workflow faked. It needs bash 4 or later (macOS `/bin/bash` is 3.2): it finds
+one on `PATH` or under `brew --prefix`, or set `ACK_TEST_BASH`, and skips
+otherwise.
+
 ## Running locally
 
 Prerequisites: Python 3.10+ (the job image uses 3.12), [uv](https://github.com/astral-sh/uv), AWS

@@ -109,28 +109,31 @@ WORKFLOW_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # job that dies early still reports failed/JOB_INCOMPLETE, and each exit path
 # below records its own outcome. An unknown WORKFLOW_NAME cannot be recorded
 # (result.py rejects it), so that run leaves no file.
+# The work item is recorded as soon as it has the ledger's form, before the
+# other input checks, so an input error reaches the Dispatcher as
+# needs_human INVALID_INPUT for its item. The Dispatcher compares it with its
+# claim, so echoing it back grants nothing.
+RESULT_WORK_ITEM=""
+if [[ "$WORK_ITEM" =~ ^sha256:[0-9a-f]{16}$ ]]; then
+  RESULT_WORK_ITEM="$WORK_ITEM"
+fi
 export AGENT_RESULT_FILE="${ARTIFACTS:-/tmp/ack-test-logs}/agent-result.json"
-python "$WORKFLOW_DIR/workflows/result.py" init --workflow "${WORKFLOW_NAME:-}" \
+python "$WORKFLOW_DIR/workflows/result.py" init --workflow "${WORKFLOW_NAME:-}" --work-item "$RESULT_WORK_ITEM" \
   || echo "$SCRIPT_NAME][WARN] could not create $AGENT_RESULT_FILE" >&2
 
 # set_result records the run's outcome, reason and PR. If the write fails
 # (the agent in the pod can leave a file result.py refuses, which would make
-# its own verdict stick), the file is rebuilt and the write retried. A failed
-# write is logged and never fails the job: the Dispatcher then sees no verdict.
-VALIDATED=false
+# its own verdict stick), the file is repaired (rebuilt, keeping its valid
+# counts) and the write retried. A failed write is logged and never fails the
+# job: the Dispatcher then sees no verdict.
 set_result() {
   local result_py="$WORKFLOW_DIR/workflows/result.py"
   local set_args=(set --outcome "$1" --reason "${2:-}" --pr "${3:-}")
   python "$result_py" "${set_args[@]}" && return 0
-  echo "$SCRIPT_NAME][WARN] could not record the run result: $1 ${2:-}; rebuilding $AGENT_RESULT_FILE" >&2
-  if ! python "$result_py" init --workflow "${WORKFLOW_NAME:-}"; then
-    echo "$SCRIPT_NAME][WARN] could not rebuild $AGENT_RESULT_FILE" >&2
+  echo "$SCRIPT_NAME][WARN] could not record the run result: $1 ${2:-}; repairing $AGENT_RESULT_FILE" >&2
+  if ! python "$result_py" repair --workflow "${WORKFLOW_NAME:-}" --work-item "$RESULT_WORK_ITEM"; then
+    echo "$SCRIPT_NAME][WARN] could not repair $AGENT_RESULT_FILE" >&2
     return 0
-  fi
-  # The work item is recorded only once it has passed validation.
-  if [ "$VALIDATED" = true ] && [ -n "$WORK_ITEM" ]; then
-    python "$result_py" set --work-item "$WORK_ITEM" \
-      || echo "$SCRIPT_NAME][WARN] could not record the work item" >&2
   fi
   python "$result_py" "${set_args[@]}" \
     || echo "$SCRIPT_NAME][WARN] could not record the run result after a rebuild: $1 ${2:-}" >&2
@@ -207,17 +210,15 @@ if ! python "$WORKFLOW_DIR/workflows/validation.py" "${VALIDATION_ARGS[@]}"; the
   set_result needs_human INVALID_INPUT
   exit 2
 fi
-VALIDATED=true
-if [ -n "$WORK_ITEM" ]; then
-  python "$WORKFLOW_DIR/workflows/result.py" set --work-item "$WORK_ITEM" \
-    || echo "$SCRIPT_NAME][WARN] could not record the work item" >&2
-fi
 
 # Provenance trailers for runs ACK Autopilot started. They go on
 # the commit and at the end of the PR body. The PR body is what reaches main:
 # Tide squash-merges with a merge_commit_template whose body is the PR body
 # (prow/config/templates/config-ConfigMap.yaml), so a reused PR's body is
-# refreshed below to keep the trailers.
+# refreshed below to keep the trailers. They are labels, not proof of origin:
+# any team member's /agent comment can pass --work-item, so no check may grant
+# anything because of them (ack-dod only uses them to make its checks
+# stricter, and the Dispatcher trusts the ledger's PR link).
 TRAILERS=""
 if [ -n "$WORK_ITEM" ]; then
   TRAILERS="Producer: autopilot/$WORKFLOW_NAME
@@ -554,7 +555,20 @@ CHANGES=$(git status --porcelain | cut -c4- \
   | grep -vE '^(apis/[^/]+/ack-generate-metadata\.yaml|pkg/version/version\.go)$' || true)
 if [ -z "$CHANGES" ]; then
   echo "$SCRIPT_NAME][INFO] the workflow made no controller changes; no pull request to open"
+  if [ -n "$WORK_ITEM" ]; then
+    # An LLM run cannot tell "nothing was needed" from "the agent did not
+    # manage it", so it never closes a Dispatcher item: a person does.
+    set_result needs_human NO_CODE_CHANGE
+    exit 1
+  fi
   set_result completed_no_change NO_CODE_CHANGE
+  # A /agent run: tell the person who asked, on the issue they asked on. The
+  # agent-plugin sets ISSUE_NUMBER, REPO_OWNER and REPO_NAME.
+  if [[ "${ISSUE_NUMBER:-}" =~ ^[1-9][0-9]*$ && "${REPO_OWNER:-}" =~ ^[A-Za-z0-9-]+$ && "${REPO_NAME:-}" =~ ^[A-Za-z0-9._-]+$ ]]; then
+    gh api "repos/$REPO_OWNER/$REPO_NAME/issues/$ISSUE_NUMBER/comments" \
+      -f body="The $WORKFLOW_LABEL workflow finished without controller changes, so no pull request was opened. See job \`${PROW_JOB_ID:-unknown}\` for details." >/dev/null \
+      || echo "$SCRIPT_NAME][WARN] could not comment on $REPO_OWNER/$REPO_NAME#$ISSUE_NUMBER" >&2
+  fi
   exit 0
 fi
 
@@ -606,10 +620,23 @@ PR_URL=$(gh pr list -R "$ORG_REPO" --head "$PR_SOURCE_BRANCH" --base "$PR_TARGET
   --author "$GITHUB_ACTOR" --state open --json url --jq '.[0].url // ""') || PR_URL=""
 if [ -n "$PR_URL" ]; then
   echo "$SCRIPT_NAME][INFO] Reusing the open pull request $PR_URL"
-  # The reused PR keeps the body from the run that opened it; refresh it so
-  # the squash merge carries this run's description and trailers.
-  gh pr edit "$PR_URL" -R "$ORG_REPO" -F "$PR_BODY_FILE" >/dev/null \
-    || echo "$SCRIPT_NAME][WARN] could not refresh the body of $PR_URL" >&2
+  # A pull request this item's Autopilot runs own (its body carries their
+  # trailers) gets this run's body, so the squash merge carries this run's
+  # description and trailers. Any other one keeps its body, which a person
+  # may have edited, and gets the new description as a comment.
+  OLD_BODY=$(gh pr view "$PR_URL" -R "$ORG_REPO" --json body --jq .body) || OLD_BODY=""
+  if [ -n "$WORK_ITEM" ] && grep -qxF "Producer: autopilot/$WORKFLOW_NAME" <<<"$OLD_BODY" \
+       && grep -qxF "Work-Item: $WORK_ITEM" <<<"$OLD_BODY"; then
+    gh pr edit "$PR_URL" -R "$ORG_REPO" -F "$PR_BODY_FILE" >/dev/null \
+      || echo "$SCRIPT_NAME][WARN] could not refresh the body of $PR_URL" >&2
+  else
+    {
+      echo "Job \`${PROW_JOB_ID:-unknown}\` updated this branch. Its description:"
+      echo
+      cat "$PR_BODY_FILE"
+    } | gh pr comment "$PR_URL" -R "$ORG_REPO" -F - >/dev/null \
+      || echo "$SCRIPT_NAME][WARN] could not comment on $PR_URL" >&2
+  fi
 else
   echo "$SCRIPT_NAME][INFO] Creating a new pull request for $ORG_REPO , from $PR_SOURCE_BRANCH -> $PR_TARGET_BRANCH branch... "
   if ! PR_URL=$(gh pr create -R "$ORG_REPO" -t "$COMMIT_MSG" -F "$PR_BODY_FILE" \
