@@ -338,14 +338,43 @@ func TestReconcileReapedRunBacksOff(t *testing.T) {
 }
 
 func TestReconcileWorkFailureHasNoBackoff(t *testing.T) {
-	// A run that reports "failed" did its work and failed: no back-off, and
-	// no new generation once max_runs_per_item is used up.
-	w, _ := runWith(t, 1, 3, finished("failed", "TESTS_RED", ""))
-	assert.Equal(t, ledger.Queued, w.State)
-	assert.Empty(t, w.NotBefore)
-	w, _ = runWith(t, 3, 3, finished("failed", "TESTS_RED", ""))
+	// A run that reports "failed" with an agent-work reason, or a reason
+	// nobody classified, did its work and failed: no back-off, and no new
+	// generation once max_runs_per_item is used up.
+	for _, reason := range []string{"TESTS_RED", "REVIEW_NOT_APPROVED", "REVIEWER_NO_VERDICT", "E2E_FAIL", "E2E_SKIPPED", ""} {
+		w, _ := runWith(t, 1, 3, finished("failed", reason, ""))
+		assert.Equal(t, ledger.Queued, w.State, reason)
+		assert.Empty(t, w.NotBefore, reason)
+		w, _ = runWith(t, 3, 3, finished("failed", reason, ""))
+		assert.Equal(t, ledger.Escalated, w.State, reason)
+		assert.Equal(t, "ATTEMPTS_EXHAUSTED", last(w).Reason, reason)
+		assert.Equal(t, 1, w.Generation, reason)
+	}
+}
+
+func TestReconcileInfraReasonBacksOff(t *testing.T) {
+	// A run that reports "failed" with an infrastructure reason backs off
+	// like a job with no verdict, and keeps its reason.
+	for _, reason := range []string{"JOB_INCOMPLETE", "PUSH_FAILED", "MODEL_UNAVAILABLE", "E2E_SETUP_FAILED"} {
+		w, _ := runWith(t, 1, 3, finished("failed", reason, ""))
+		assert.Equal(t, ledger.Queued, w.State, reason)
+		assert.Equal(t, "RETRY "+reason, last(w).Reason)
+		assert.Equal(t, "2026-11-12T10:00:00Z", w.NotBefore, reason)
+
+		w, _ = runWith(t, 3, 3, finished("failed", reason, ""))
+		assert.Equal(t, ledger.Queued, w.State, reason)
+		assert.Equal(t, "NEW_GENERATION 2 "+reason, last(w).Reason)
+		assert.Equal(t, 2, w.Generation, reason)
+		assert.Equal(t, "2026-11-13T09:00:00Z", w.NotBefore, reason)
+	}
+}
+
+func TestReconcileInfraReasonOnlyForFailed(t *testing.T) {
+	// The classification applies only to "failed": a needs_human run with an
+	// infrastructure-looking reason still goes to a person.
+	w, _ := runWith(t, 1, 3, finished("needs_human", "PUSH_FAILED", ""))
 	assert.Equal(t, ledger.Escalated, w.State)
-	assert.Equal(t, 1, w.Generation)
+	assert.Empty(t, w.NotBefore)
 }
 
 func TestReconcileRecordsUsage(t *testing.T) {

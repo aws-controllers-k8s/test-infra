@@ -14,8 +14,10 @@
 package dispatcher
 
 import (
+	"encoding/json"
 	"errors"
 	"os"
+	"sort"
 	"strings"
 	"testing"
 
@@ -131,4 +133,23 @@ func TestParseResultAcceptsLimits(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, int64(1<<40), r.Tokens)
 	assert.Equal(t, 1000, r.E2ERuns)
+}
+
+func TestInfraReasonsMatchFixture(t *testing.T) {
+	// result.py's INFRA_REASONS is tested against the same file.
+	b, err := os.ReadFile("testdata/result-reasons-v1.json")
+	require.NoError(t, err)
+	var want struct{ Infra, Work []string }
+	require.NoError(t, json.Unmarshal(b, &want))
+	var got []string
+	for r := range infraReasons {
+		got = append(got, r)
+	}
+	sort.Strings(got)
+	assert.Equal(t, want.Infra, got)
+	for _, r := range want.Work {
+		assert.False(t, InfraReason(r), r)
+	}
+	assert.False(t, InfraReason(""), "an empty reason fails toward a person")
+	assert.False(t, InfraReason("SOMETHING_NEW"), "an unknown reason fails toward a person")
 }

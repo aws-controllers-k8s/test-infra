@@ -1368,6 +1368,60 @@ def test_record_result():
                 os.environ[k] = v
 
 
+REASONS_FIXTURE = RESULT_FIXTURE.parent / "result-reasons-v1.json"
+
+
+def test_infra_reasons():
+    """INFRA_REASONS matches the Go reader's list, and every failed reason the
+    harness and prow-job.sh write is classified."""
+    print("infra reasons:")
+    import json
+    import re
+    from workflows import ack_workflow, result
+
+    want = json.loads(REASONS_FIXTURE.read_text())
+    check("infra matches the Go fixture", sorted(result.INFRA_REASONS), want["infra"])
+    check("work reasons are not infra", set(want["work"]) & result.INFRA_REASONS, set())
+
+    # Every `set_result failed <REASON>` in prow-job.sh and every literal
+    # failed reason in the harness is in the fixture, so a new one is a
+    # deliberate choice between back-off and an immediate retry.
+    script = (_PKG_ROOT / "prow-job.sh").read_text()
+    harness = (_PKG_ROOT / "workflows" / "ack_workflow.py").read_text()
+    written = set(re.findall(r"set_result failed ([A-Z][A-Z0-9_]*)", script))
+    written |= set(re.findall(r'outcome="failed", reason="([A-Z][A-Z0-9_]*)"\)', harness))
+    written |= {"JOB_INCOMPLETE", "MODEL_UNAVAILABLE", "HARNESS_ERROR"}
+    written |= {"E2E_" + s for s in result.E2E_STATUSES if s not in ("PASS", "NOT_NEEDED")}
+    check("every written reason is classified", sorted(written - set(want["infra"]) - set(want["work"])), [])
+
+    class ModelThrottledException(Exception):
+        pass
+
+    class ClientError(Exception):
+        def __init__(self, code):
+            super().__init__(code)
+            self.response = {"Error": {"Code": code}}
+
+    def raised_from(inner):
+        try:
+            try:
+                raise inner
+            except Exception as e:
+                raise RuntimeError("graph failed") from e
+        except RuntimeError as outer:
+            return outer
+
+    check("throttled", ack_workflow.failure_reason(ModelThrottledException()), "MODEL_UNAVAILABLE")
+    check("throttled cause", ack_workflow.failure_reason(raised_from(ModelThrottledException())), "MODEL_UNAVAILABLE")
+    check("bedrock unavailable", ack_workflow.failure_reason(ClientError("ServiceUnavailableException")),
+          "MODEL_UNAVAILABLE")
+    check("access denied", ack_workflow.failure_reason(ClientError("AccessDeniedException")), "HARNESS_ERROR")
+    check("other error", ack_workflow.failure_reason(ValueError("x")), "HARNESS_ERROR")
+    odd = ValueError("x")
+    odd.response = {"Error": "not a dict"}
+    check("odd response", ack_workflow.failure_reason(odd), "HARNESS_ERROR")
+
+
 def test_autopilot_arg_validation():
     """--work-item and --change-class come together and are checked."""
     print("autopilot args:")
@@ -1410,6 +1464,7 @@ def main():
                test_token_accounting,
                test_harness_result_fields,
                test_record_result,
+               test_infra_reasons,
                test_autopilot_arg_validation):
         fn()
     print("\nALL OFFLINE TESTS PASSED")

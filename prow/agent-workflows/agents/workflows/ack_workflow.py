@@ -79,6 +79,43 @@ def result_fields(run_result: orchestrator.RunResult, run_e2e: bool) -> dict:
     return fields
 
 
+# Exceptions that mean the model service throttled or was unavailable, by
+# class name so this module does not import strands or botocore, and Bedrock
+# error codes of a botocore ClientError.
+_MODEL_UNAVAILABLE_TYPES = frozenset({
+    "ModelThrottledException",
+    "EndpointConnectionError",
+    "ConnectTimeoutError",
+    "ReadTimeoutError",
+})
+_MODEL_UNAVAILABLE_CODES = frozenset({
+    "ThrottlingException",
+    "ServiceUnavailableException",
+    "ModelNotReadyException",
+    "ModelTimeoutException",
+    "InternalServerException",
+})
+
+
+def failure_reason(exc: BaseException) -> str:
+    """MODEL_UNAVAILABLE if exc, or an exception it was raised from, is the
+    model service throttling or unavailable; else HARNESS_ERROR. Both are
+    infrastructure failures (result.INFRA_REASONS); the distinction is for the
+    people reading the ledger."""
+    seen: set[int] = set()
+    e: BaseException | None = exc
+    while e is not None and id(e) not in seen:
+        seen.add(id(e))
+        if any(t.__name__ in _MODEL_UNAVAILABLE_TYPES for t in type(e).__mro__):
+            return "MODEL_UNAVAILABLE"
+        response = getattr(e, "response", None)
+        error = response.get("Error") if isinstance(response, dict) else None
+        if isinstance(error, dict) and error.get("Code") in _MODEL_UNAVAILABLE_CODES:
+            return "MODEL_UNAVAILABLE"
+        e = e.__cause__ or e.__context__
+    return "HARNESS_ERROR"
+
+
 def _record_result(**fields) -> None:
     """Update agent-result.json if the job script created one.
 
@@ -161,8 +198,8 @@ class ACKWorkflowRunner:
                 verbose=True,
                 progress=True,
             )
-        except Exception:
-            _record_result(outcome="failed", reason="HARNESS_ERROR")
+        except Exception as exc:
+            _record_result(outcome="failed", reason=failure_reason(exc))
             raise
         _record_result(**result_fields(run_result, cfg.run_e2e))
 

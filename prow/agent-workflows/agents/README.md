@@ -29,7 +29,10 @@ job as a Prow extra_ref.
 Every Prow run writes `$ARTIFACTS/agent-result.json` (schema
 `ack.autopilot.result/v1`, `workflows/result.py`): outcome, reason, pull
 request, model tokens, iterations and the e2e result. ACK Autopilot's
-Dispatcher reads it. When `prow-job.sh` gets `--work-item` and
+Dispatcher reads it. A `failed` reason in `result.INFRA_REASONS` (a setup
+step, GitHub, the model service or the job itself failed) is retried after a
+back-off; any other `failed` reason is the agent's work failing and goes to a
+person after `max_runs_per_item` runs. When `prow-job.sh` gets `--work-item` and
 `--change-class` (the agent-plugin passes them from the workflow's
 `optional_args` when the Dispatcher sets them; they are not
 `python -m workflows` options), the run also adds `Producer`, `Work-Item`
