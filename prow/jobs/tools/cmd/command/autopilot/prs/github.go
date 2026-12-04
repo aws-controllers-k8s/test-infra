@@ -211,6 +211,45 @@ func (r *Reader) OpenPRs(ctx context.Context, repo string) ([]dispatcher.PR, err
 	return nil, fmt.Errorf("%s has more than %d open PRs", repo, maxPages*perPage)
 }
 
+// LastDraftActor reads the PR's issue events from the newest page back
+// (GitHub lists them oldest first) to the last convert_to_draft. It reads
+// at most maxPages pages, then fails closed.
+func (r *Reader) LastDraftActor(ctx context.Context, repo string, number int) (string, error) {
+	owner, name, err := split(repo)
+	if err != nil {
+		return "", err
+	}
+	opt := &github.ListOptions{PerPage: perPage}
+	first, resp, err := r.Client.Issues.ListIssueEvents(ctx, owner, name, number, opt)
+	if err != nil {
+		return "", err
+	}
+	for page := resp.LastPage; page > 1; page-- {
+		if resp.LastPage-page+2 > maxPages {
+			return "", fmt.Errorf("%s#%d: no draft event in its last %d pages of events", repo, number, maxPages)
+		}
+		opt.Page = page
+		es, _, err := r.Client.Issues.ListIssueEvents(ctx, owner, name, number, opt)
+		if err != nil {
+			return "", err
+		}
+		if actor, ok := lastDraft(es); ok {
+			return actor, nil
+		}
+	}
+	actor, _ := lastDraft(first)
+	return actor, nil
+}
+
+func lastDraft(es []*github.IssueEvent) (string, bool) {
+	for i := len(es) - 1; i >= 0; i-- {
+		if es[i].GetEvent() == "convert_to_draft" {
+			return es[i].GetActor().GetLogin(), true
+		}
+	}
+	return "", false
+}
+
 // Writer is the dispatcher.PRWriter: the Dispatcher's only writes to a
 // controller repo. It uses sdkbump's GraphQL ready and draft mutations.
 type Writer struct {

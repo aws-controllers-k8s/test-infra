@@ -96,6 +96,41 @@ func TestReaderCommitsAndReviewsPage(t *testing.T) {
 	assert.Equal(t, []dispatcher.PRReview{{ID: 5, Author: "alice", State: "CHANGES_REQUESTED", SubmittedAt: "2026-11-12T08:30:00Z"}}, rs)
 }
 
+func TestReaderLastDraftActor(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/repos/o/r/issues/1/events", func(w http.ResponseWriter, r *http.Request) {
+		link := func(n string) string { return `<` + "http://" + r.Host + r.URL.Path + `?page=` + n + `>` }
+		w.Header().Set("Link", link("2")+`; rel="next", `+link("3")+`; rel="last"`)
+		switch r.URL.Query().Get("page") {
+		case "3":
+			fmt.Fprint(w, `[{"event":"labeled","actor":{"login":"ack-bot"}},{"event":"ready_for_review","actor":{"login":"ack-bot"}}]`)
+		case "2":
+			fmt.Fprint(w, `[{"event":"convert_to_draft","actor":{"login":"alice"}},{"event":"convert_to_draft","actor":{"login":"ack-bot"}},
+				{"event":"labeled","actor":{"login":"ack-bot"}}]`)
+		default:
+			fmt.Fprint(w, `[{"event":"convert_to_draft","actor":{"login":"bob"}}]`)
+		}
+	})
+	mux.HandleFunc("/repos/o/r/issues/2/events", func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprint(w, `[{"event":"convert_to_draft","actor":{"login":"alice"}},{"event":"ready_for_review","actor":{"login":"ack-bot"}}]`)
+	})
+	mux.HandleFunc("/repos/o/r/issues/3/events", func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprint(w, `[{"event":"labeled","actor":{"login":"ack-bot"}}]`)
+	})
+	mux.HandleFunc("/repos/o/r/issues/4/events", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Link", `<`+"http://"+r.Host+r.URL.Path+`?page=9>; rel="last"`)
+		fmt.Fprint(w, `[]`)
+	})
+	rd := &Reader{Client: client(t, mux)}
+	for n, want := range map[int]string{1: "ack-bot", 2: "alice", 3: ""} {
+		got, err := rd.LastDraftActor(context.Background(), "o/r", n)
+		require.NoError(t, err)
+		assert.Equal(t, want, got, "PR %d", n)
+	}
+	_, err := rd.LastDraftActor(context.Background(), "o/r", 4)
+	assert.ErrorContains(t, err, "no draft event")
+}
+
 func TestReaderReviewsFailClosedPastTheBound(t *testing.T) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/repos/o/r/pulls/1/reviews", func(w http.ResponseWriter, r *http.Request) {
