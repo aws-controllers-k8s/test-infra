@@ -18,6 +18,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/aws-controllers-k8s/test-infra/prow/jobs/tools/cmd/command/autopilot/ledger"
@@ -136,8 +137,33 @@ func trackOne(ctx context.Context, w *ledger.WorkItem, e prEnv) error {
 		return nil
 	}
 	if w.State == ledger.HumanReview {
+		if err := redraftedByBot(ctx, w, pr, e); err != nil {
+			return err
+		}
 		_, err := ensureReady(ctx, w, pr, e)
 		return err
+	}
+	return nil
+}
+
+// redraftedByBot clears ReadyAt when a PR the Dispatcher marked ready is a
+// draft again and an Autopilot bot (e.bots; sdk-bump's merge block or
+// refresh) last converted it, so ensureReady may mark it ready again once
+// nothing blocks it. A person's draft keeps ReadyAt and is not overruled
+// by it. It reads the events only while the PR is a draft that
+// could be marked ready now.
+func redraftedByBot(ctx context.Context, w *ledger.WorkItem, pr PR, e prEnv) error {
+	r := w.Review
+	if e.pw == nil || !pr.Draft || r == nil || r.ReadyAt == "" || slices.Contains(pr.Labels, LabelBlockedServerDefault) ||
+		w.Gate == nil || w.Gate.Verdict != ledger.GatePass || w.Gate.HeadSHA != pr.HeadSHA {
+		return nil
+	}
+	actor, err := e.gh.LastDraftActor(ctx, w.Repo, pr.Number)
+	if err != nil {
+		return fmt.Errorf("last draft actor: %w", err)
+	}
+	if actor != "" && slices.ContainsFunc(e.bots, func(b string) bool { return strings.EqualFold(b, actor) }) {
+		r.ReadyAt = ""
 	}
 	return nil
 }

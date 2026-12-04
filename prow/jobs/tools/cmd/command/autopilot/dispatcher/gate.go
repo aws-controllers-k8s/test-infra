@@ -431,7 +431,8 @@ func recordGate(w *ledger.WorkItem, pr PR, v *dod.Verdict, digest, ts string) {
 
 // clearReady starts a new gate pass: ReadyAt ("marked
 // ready once; a person who turns it back to draft is not overruled") holds
-// only until the next gate.
+// only until the next gate, or until a bot turns the PR back to draft
+// (redraftedByBot).
 func clearReady(w *ledger.WorkItem) {
 	if w.Review != nil {
 		w.Review.ReadyAt = ""

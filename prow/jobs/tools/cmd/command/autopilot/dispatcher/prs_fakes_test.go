@@ -43,9 +43,13 @@ type fakeGH struct {
 	reviews map[int][]PRReview
 	trees   map[string]string
 	open    map[string][]PR
-	err     error
-	ready   []int
-	drafted []int
+	// drafter is each PR's last convert_to_draft actor.
+	drafter map[int]string
+	// drafterReads counts LastDraftActor calls.
+	drafterReads int
+	err          error
+	ready        []int
+	drafted      []int
 	// readyErr fails MarkReady; afterReady runs after a successful one (a
 	// push racing the write).
 	readyErr   error
@@ -55,7 +59,7 @@ type fakeGH struct {
 
 func newFakeGH() *fakeGH {
 	return &fakeGH{prs: map[int]PR{}, commits: map[int][]PRCommit{}, reviews: map[int][]PRReview{},
-		trees: map[string]string{head1: tree1, head2: tree2}, open: map[string][]PR{}}
+		trees: map[string]string{head1: tree1, head2: tree2}, open: map[string][]PR{}, drafter: map[int]string{}}
 }
 
 func (f *fakeGH) PR(_ context.Context, _ string, n int) (PR, error) {
@@ -84,6 +88,14 @@ func (f *fakeGH) IsAncestor(_ context.Context, _, base, _ string) (bool, error) 
 }
 
 func (f *fakeGH) OpenPRs(_ context.Context, repo string) ([]PR, error) { return f.open[repo], nil }
+
+func (f *fakeGH) LastDraftActor(_ context.Context, _ string, n int) (string, error) {
+	f.drafterReads++
+	if f.err != nil {
+		return "", f.err
+	}
+	return f.drafter[n], nil
+}
 
 func (f *fakeGH) MarkReady(_ context.Context, _ string, n int) error {
 	if f.readyErr != nil {

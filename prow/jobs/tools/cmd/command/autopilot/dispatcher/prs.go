@@ -76,6 +76,9 @@ type PRClient interface {
 	IsAncestor(ctx context.Context, repo, base, commit string) (bool, error)
 	// OpenPRs lists the repo's open PRs.
 	OpenPRs(ctx context.Context, repo string) ([]PR, error)
+	// LastDraftActor is the login that last converted the PR to a draft,
+	// from its issue events, or empty if nobody did.
+	LastDraftActor(ctx context.Context, repo string, number int) (string, error)
 }
 
 // PRWriter is the Dispatcher's only write to controller repos: marking a
