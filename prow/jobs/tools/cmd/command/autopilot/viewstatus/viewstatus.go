@@ -100,18 +100,19 @@ func code(s string) string {
 	}, s)
 }
 
-// Plan decides the edit for one issue. Ours is a comment by login whose body
-// starts with Marker; anyone else's comment, even one copying the marker, is
-// never touched or trusted. With several of ours, the first listed (GitHub
-// lists oldest first) is updated and the rest are named in Duplicates. An empty
-// login matches nothing.
+// Plan decides the edit for one issue. Ours is a comment by login (compared
+// case-insensitively) whose body starts with Marker; anyone else's comment,
+// even one copying the marker, is never touched or trusted. With several of
+// ours, the first listed (GitHub lists oldest first) is updated and the rest
+// are named in Duplicates. An empty login matches nothing.
 func Plan(is issuefinder.Issue, login, body string) Action {
 	a := Action{Issue: is.Number, Body: body, Kind: Create}
 	if login == "" {
 		return a
 	}
 	for _, c := range is.Comments {
-		if c.Author != login || !strings.HasPrefix(c.Body, Marker) {
+		// GitHub logins are case-insensitive.
+		if !strings.EqualFold(c.Author, login) || !strings.HasPrefix(c.Body, Marker) {
 			continue
 		}
 		if a.Kind != Create {
