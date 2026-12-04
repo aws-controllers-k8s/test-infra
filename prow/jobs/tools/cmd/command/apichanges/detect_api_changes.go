@@ -603,9 +603,11 @@ func analyzeService(
 
 // findingsWithCodegen collects the findings over one pair of models and
 // reconciles them with code-generator's view. markServerDefaults runs last: it
-// must not pre-empt reconcileWithCodegen's workNotGenerated.
+// must not pre-empt reconcileWithCodegen's workNotGenerated, and it needs the
+// roles of the fields only code-generator reports.
 func findingsWithCodegen(latest, baseline *SmithyModel, in *ControllerInputs, view *codegenView) []Finding {
 	findings := reconcileWithCodegen(latest, collectFindings(latest, baseline, in), in, view)
+	findings = splitCodegenRoles(latest, in, view, findings)
 	return markServerDefaults(in, view, findings)
 }
 
