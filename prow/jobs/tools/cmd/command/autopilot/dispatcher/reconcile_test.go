@@ -18,6 +18,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -410,4 +411,42 @@ func TestAddUsageSaturates(t *testing.T) {
 func TestReconcileNoUsageLeavesFieldUnset(t *testing.T) {
 	w, _ := runWith(t, 1, 3, finished("completed_no_change", "", ""))
 	assert.Nil(t, w.Usage)
+}
+
+func TestReconcileGoldenResults(t *testing.T) {
+	// The golden files result.py's tests write byte for byte, applied as
+	// reconcile would.
+	for _, tc := range []struct {
+		file      string
+		state     ledger.State
+		reason    string
+		notBefore string
+	}{
+		// The file prow-job.sh creates: the job died before recording
+		// anything, an infrastructure failure.
+		{"agent-result-v1-incomplete.json", ledger.Queued, "RETRY JOB_INCOMPLETE", "2026-11-12T10:00:00Z"},
+		// A Dispatcher run that changed nothing goes to a person.
+		{"agent-result-v1-needs-human.json", ledger.Escalated, "NO_CODE_CHANGE", ""},
+	} {
+		t.Run(tc.file, func(t *testing.T) {
+			data, err := os.ReadFile("testdata/" + tc.file)
+			require.NoError(t, err)
+			r, err := ParseResult(data, "sha256:0123456789abcdef")
+			require.NoError(t, err)
+			w, _ := runWith(t, 1, 3, &Status{Phase: PhaseFinished, Result: &r})
+			assert.Equal(t, tc.state, w.State)
+			assert.Equal(t, tc.reason, last(w).Reason)
+			assert.Equal(t, tc.notBefore, w.NotBefore)
+		})
+	}
+
+	// A /agent run's no-change file has no work item: only ParseResultAny
+	// reads it, so a Dispatcher can never apply it to an item.
+	data, err := os.ReadFile("testdata/agent-result-v1-no-change.json")
+	require.NoError(t, err)
+	_, err = ParseResult(data, "sha256:0123456789abcdef")
+	assert.ErrorContains(t, err, "work item")
+	r, err := ParseResultAny(data)
+	require.NoError(t, err)
+	assert.Equal(t, RunResult{Outcome: OutcomeNoChange, Reason: "NO_CODE_CHANGE"}, r)
 }

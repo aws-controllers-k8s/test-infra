@@ -1,0 +1,22 @@
+{
+  "e2e": {
+    "attempts": 0,
+    "status": "NOT_RUN"
+  },
+  "iterations": {
+    "impl": 0,
+    "replan": 0
+  },
+  "outcome": "failed",
+  "pr": "",
+  "prow_job_id": "autopilot-0123456789abcdef-g1-r1",
+  "reason": "JOB_INCOMPLETE",
+  "schema": "ack.autopilot.result/v1",
+  "tokens": {
+    "input": 0,
+    "output": 0,
+    "total": 0
+  },
+  "work_item": "sha256:0123456789abcdef",
+  "workflow": "add-field"
+}
