@@ -192,6 +192,21 @@ func markServerDefaults(in *ControllerInputs, view *codegenView, findings []Find
 	return findings
 }
 
+// serverDefaultShare counts the actionable Spec fields and how many of them
+// carry the server-default mark, for the per-service log line: the rule flags
+// most new Spec fields a read returns, and its reach should be measured.
+func serverDefaultShare(findings []Finding) (marked, spec int) {
+	for _, f := range actionable(findings) {
+		if f.Class == ClassSpecField {
+			spec++
+			if f.ServerDefault {
+				marked++
+			}
+		}
+	}
+	return marked, spec
+}
+
 // serverDefaultRead reports whether a ReadBy operation is one the resource's
 // package calls, or the one its generated sdkFind calls after regeneration
 // (codegenCRD.Read: a new ReadOne replaces the ReadMany called today). When the
