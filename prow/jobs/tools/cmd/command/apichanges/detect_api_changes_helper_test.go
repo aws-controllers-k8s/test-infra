@@ -3377,6 +3377,26 @@ func TestReconcileServicesSkipsTheRefetchForAStaleIssue(t *testing.T) {
 	assert.Empty(t, writeFailures)
 }
 
+func TestRenderIssueRegionLogsWhenFindingsBlockDoesNotFit(t *testing.T) {
+	findings := []Finding{{Kind: "Bucket", Class: ClassSpecField, Subject: "Mode", NewSincePin: true}}
+	require.NotEmpty(t, blockLines(reportable(findings)))
+
+	logged := captureLog(t)
+	// A quarter of this is less than the block header alone.
+	region, _ := renderIssueRegion("s3", "v1.41.5", "v1.44.0", findings, 200)
+	assert.NotContains(t, region, findingsblock.Begin)
+	_, found, err := findingsblock.Parse(region)
+	require.NoError(t, err)
+	assert.False(t, found)
+	assert.Contains(t, logged.String(), "s3: findings block does not fit in 50 bytes; 1 finding(s) left out of it")
+
+	// At the usual limit the block is there and nothing is logged.
+	logged.Reset()
+	region, _ = renderIssueRegion("s3", "v1.41.5", "v1.44.0", findings, githubMaxIssueBody)
+	assert.Contains(t, region, findingsblock.Begin)
+	assert.NotContains(t, logged.String(), "findings block does not fit")
+}
+
 func TestRenderIssueBodyKeepsFindingsBlockWhenTruncated(t *testing.T) {
 	var findings []Finding
 	for i := 0; i < 20000; i++ {
