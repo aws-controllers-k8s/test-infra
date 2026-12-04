@@ -462,7 +462,7 @@ func colorFinding() []Finding {
 // findingsWithCodegen does around reconcileWithCodegen.
 func serverDefaults(t *testing.T, in *ControllerInputs, findings []Finding) []Finding {
 	t.Helper()
-	return markServerDefaults(in, annotateFields(serverDefaultModel(t), in, findings))
+	return markServerDefaults(in, nil, annotateFields(serverDefaultModel(t), in, findings))
 }
 
 // TestMarkServerDefaultsFlagsServerDefault: a new Spec field the controller's
@@ -475,7 +475,7 @@ func TestMarkServerDefaultsFlagsServerDefault(t *testing.T) {
 	annotated := annotateFields(serverDefaultModel(t), in, colorFinding())
 	assert.Equal(t, workNone, annotated[0].Work, "annotateFields leaves it to markServerDefaults")
 
-	got := markServerDefaults(in, annotated)
+	got := markServerDefaults(in, nil, annotated)
 	require.Len(t, got, 1)
 	assert.Equal(t, "GetWidget", got[0].ReadBy)
 	assert.Equal(t, workServerDefault, got[0].Work)
@@ -488,17 +488,29 @@ func TestMarkServerDefaultsFlagsServerDefault(t *testing.T) {
 }
 
 // TestMarkServerDefaultsNeedsACalledRead: a read the controller does not call
-// cannot produce the delta, when the controller is known to call another read.
+// cannot produce the delta, when the controller is known to call another read,
+// unless regeneration makes sdkFind call it (a new ReadOne replaces the
+// ReadMany called today).
 func TestMarkServerDefaultsNeedsACalledRead(t *testing.T) {
 	in := &ControllerInputs{Config: &generatorConfig{}, UsedOps: map[string]map[string]bool{
 		"widget": {"CreateWidget": true, "UpdateWidget": true, "ListWidgets": true}}}
 	finding := colorFinding()
 	finding[0].Evidence = "CreateWidget,GetWidget,UpdateWidget"
+	view := func(read string) *codegenView {
+		return &codegenView{latest: codegenCRDs{"widget": {Kind: "Widget", Read: read,
+			Ops: []string{"CreateWidget", "GetWidget", "ListWidgets", "UpdateWidget"}}}}
+	}
 
-	got := serverDefaults(t, in, finding)
-	require.Equal(t, "GetWidget", got[0].ReadBy)
-	assert.Equal(t, workNone, got[0].Work)
-	assert.Empty(t, got[0].Detail)
+	for name, v := range map[string]*codegenView{"no view": nil, "codegen keeps the list": view("ListWidgets"),
+		"custom find": view("")} {
+		got := markServerDefaults(in, v, annotateFields(serverDefaultModel(t), in, finding))
+		require.Equal(t, "GetWidget", got[0].ReadBy, name)
+		assert.Equal(t, workNone, got[0].Work, name)
+		assert.Empty(t, got[0].Detail, name)
+	}
+
+	got := markServerDefaults(in, view("GetWidget"), annotateFields(serverDefaultModel(t), in, finding))
+	assert.Equal(t, workServerDefault, got[0].Work, "regenerated sdkFind calls GetWidget")
 }
 
 // TestMarkServerDefaultsWithoutUsedOps: when the controller's calls are
@@ -553,7 +565,7 @@ func TestMarkServerDefaultsKeepsOtherWork(t *testing.T) {
 func TestMarkServerDefaultsSkipsNotGeneratedAndPreexisting(t *testing.T) {
 	in := &ControllerInputs{Config: &generatorConfig{}}
 	read := "GetWidget"
-	got := markServerDefaults(in, []Finding{
+	got := markServerDefaults(in, nil, []Finding{
 		{Kind: "Widget", Class: ClassSpecField, Subject: "Color", NewSincePin: true, ReadBy: read,
 			Work: workNotGenerated, Detail: "regeneration does not add it"},
 		{Kind: "Widget", Class: ClassSpecField, Subject: "Size", ReadBy: read},
@@ -566,13 +578,13 @@ func TestMarkServerDefaultsSkipsNotGeneratedAndPreexisting(t *testing.T) {
 
 func TestServerDefaultReadParsesRoleEntries(t *testing.T) {
 	in := &ControllerInputs{UsedOps: map[string]map[string]bool{"widget": {"GetWidget": true}}}
-	assert.True(t, serverDefaultRead(in, Finding{Kind: "Widget", ReadBy: "DescribeWidgetHistory,GetWidget"}))
-	assert.True(t, serverDefaultRead(in, Finding{Kind: "Widget", ReadBy: "DescribeWidgetHistory,GetWidget=Widget.Colour",
+	assert.True(t, serverDefaultRead(in, nil, Finding{Kind: "Widget", ReadBy: "DescribeWidgetHistory,GetWidget"}))
+	assert.True(t, serverDefaultRead(in, nil, Finding{Kind: "Widget", ReadBy: "DescribeWidgetHistory,GetWidget=Widget.Colour",
 		SDKPaths: "GetWidget=Widget.Colour"}), "a recorded SDK path is one codegen fills Spec from")
-	assert.False(t, serverDefaultRead(in, Finding{Kind: "Widget", ReadBy: "DescribeWidgetHistory,GetWidget=Entries.Color"}),
+	assert.False(t, serverDefaultRead(in, nil, Finding{Kind: "Widget", ReadBy: "DescribeWidgetHistory,GetWidget=Entries.Color"}),
 		"a nested member matched by name only")
-	assert.False(t, serverDefaultRead(in, Finding{Kind: "Widget", ReadBy: "DescribeWidgetHistory"}))
-	assert.False(t, serverDefaultRead(in, Finding{Kind: "Widget"}))
+	assert.False(t, serverDefaultRead(in, nil, Finding{Kind: "Widget", ReadBy: "DescribeWidgetHistory"}))
+	assert.False(t, serverDefaultRead(in, nil, Finding{Kind: "Widget"}))
 }
 
 // TestMarkServerDefaultsIgnoresNestedSameName: a read that returns another,
@@ -598,7 +610,7 @@ func TestMarkServerDefaultsIgnoresNestedSameName(t *testing.T) {
 	in := &ControllerInputs{Config: &generatorConfig{}, UsedOps: map[string]map[string]bool{
 		"widget": {"CreateWidget": true, "UpdateWidget": true, "GetWidget": true}}}
 
-	got := markServerDefaults(in, annotateFields(m, in, colorFinding()))
+	got := markServerDefaults(in, nil, annotateFields(m, in, colorFinding()))
 	require.Len(t, got, 1)
 	assert.Equal(t, "GetWidget=Entries.Color", got[0].ReadBy)
 	assert.Equal(t, workNone, got[0].Work)
