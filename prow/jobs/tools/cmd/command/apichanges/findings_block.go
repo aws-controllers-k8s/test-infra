@@ -72,7 +72,8 @@ func findingWork(f Finding) string {
 // blockLines lists each actionable finding once by (Class, Kind, Subject), the
 // identity fingerprintFindings hashes. When findings collide on that identity,
 // the choice must not depend on input order: keep the higher-priority bucket,
-// then the lexicographically smaller work name.
+// then the lexicographically smaller work name. The server-default mark is kept
+// when any of them has it and the kept line is needs-config.
 func blockLines(findings []Finding) []findingsblock.Line {
 	index := map[[3]string]int{}
 	var out []findingsblock.Line
@@ -82,6 +83,7 @@ func blockLines(findings []Finding) []findingsblock.Line {
 			Class: id[0], Kind: f.Kind, Subject: f.Subject,
 			Bucket: findingBucket(f), Work: findingWork(f),
 		}
+		l.ServerDefault = f.ServerDefault && l.Bucket == findingsblock.BucketNeedsConfig
 		i, ok := index[id]
 		if !ok {
 			index[id] = len(out)
@@ -90,9 +92,12 @@ func blockLines(findings []Finding) []findingsblock.Line {
 		}
 		cur := out[i]
 		rl, rc := findingsblock.Rank(l.Bucket), findingsblock.Rank(cur.Bucket)
+		marked := l.ServerDefault || cur.ServerDefault
 		if rl < rc || (rl == rc && l.Work < cur.Work) {
-			out[i] = l
+			cur = l
 		}
+		cur.ServerDefault = marked && cur.Bucket == findingsblock.BucketNeedsConfig
+		out[i] = cur
 	}
 	return out
 }
