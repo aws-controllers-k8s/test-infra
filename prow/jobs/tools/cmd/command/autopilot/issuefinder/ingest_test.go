@@ -306,6 +306,49 @@ func TestIngestRetriagesWhenServerDefaultMarkChanges(t *testing.T) {
 	assert.Empty(t, res.Changed)
 }
 
+// TestIngestRegenLineBecomesServerDefault: the fingerprint ignores bucket and
+// work, so a detector change can move a field already ingested as regeneration
+// into needs-config under the same issue text. It becomes a new item that
+// depends on the bump, and a finder-owned bump drops it from its evidence. A
+// bump already dispatched is left alone: its PR regenerates every field, and
+// the server-default gate decides when it may merge.
+func TestIngestRegenLineBecomesServerDefault(t *testing.T) {
+	const bump = "sdk-bump|s3|*|service/s3/v1.97.3"
+	colorRegen := findingsblock.Line{Class: "spec-field", Kind: "Bucket", Subject: "Color", Bucket: findingsblock.BucketRegen}
+	colorSD := findingsblock.Line{Class: "spec-field", Kind: "Bucket", Subject: "Color",
+		Bucket: findingsblock.BucketNeedsConfig, Work: "server-default", ServerDefault: true}
+	const colorKey = "api-change|s3|Bucket|spec:Color|needs-config"
+
+	for _, dispatched := range []bool{false, true} {
+		items := map[string]*ledger.WorkItem{}
+		Ingest(cfg, []Issue{issueWith(t, 27, true, s3Header, regenABAC, colorRegen)}, items)
+		require.Equal(t, []string{"Bucket.ABAC", "Bucket.Color"}, items[bump].Evidence.Findings)
+		if dispatched {
+			b := items[bump]
+			b.State = ledger.PRReady
+			b.Links.PR = "https://github.com/aws-controllers-k8s/s3-controller/pull/9"
+			b.History = append(b.History, ledger.Transition{TS: cfg.Now, To: ledger.PRReady, By: "dispatcher"})
+		}
+
+		res := Ingest(cfg, []Issue{issueWith(t, 27, true, s3Header, regenABAC, colorSD)}, items)
+		assert.Contains(t, res.Changed, colorKey)
+		w := items[colorKey]
+		require.NotNil(t, w)
+		assert.Equal(t, ledger.Detected, w.State)
+		assert.Equal(t, "server-default", w.DetectorWork)
+		assert.True(t, w.ServerDefault)
+		assert.Equal(t, "config-only", w.ChangeClass)
+		assert.Equal(t, []string{bump}, w.DependsOn)
+		if dispatched {
+			assert.Equal(t, ledger.PRReady, items[bump].State)
+			assert.Equal(t, []string{"Bucket.ABAC", "Bucket.Color"}, items[bump].Evidence.Findings,
+				"a dispatched bump is not refreshed")
+		} else {
+			assert.Equal(t, []string{"Bucket.ABAC"}, items[bump].Evidence.Findings)
+		}
+	}
+}
+
 func TestIngestDoesNotSupersedeKeyListedByAnotherOpenIssue(t *testing.T) {
 	seed := func() map[string]*ledger.WorkItem {
 		items := map[string]*ledger.WorkItem{}
