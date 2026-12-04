@@ -265,7 +265,7 @@ func Ingest(cfg Config, issues []Issue, items map[string]*ledger.WorkItem) Resul
 			if c.Author == "" || !cfg.Team[c.Author] {
 				continue
 			}
-			for _, m := range wontfixRE.FindAllStringSubmatch(outsideFences(c.Body), -1) {
+			for _, m := range wontfixRE.FindAllStringSubmatch(visibleText(c.Body), -1) {
 				handled := false
 				for _, w := range items {
 					if w.Source != source || w.Links.ViewIssue != is.URL || w.KeyHash != m[1] {
@@ -311,6 +311,38 @@ func byPrecedence(issues []Issue) []Issue {
 		return a.Number - b.Number
 	})
 	return out
+}
+
+// visibleText returns what a reader of body sees as text, for matching
+// commands: body without fenced code blocks (outsideFences) and without HTML
+// comments, so a command quoted as an example or hidden in a comment is not
+// run.
+func visibleText(body string) string {
+	return withoutHTMLComments(outsideFences(body))
+}
+
+// withoutHTMLComments drops every "<!--" ... "-->" span, keeping the line
+// breaks inside it so the lines around it stay lines. An unclosed comment runs
+// to the end. This is looser than CommonMark, which is fine: the only risk it
+// guards against is a command no reader can see.
+func withoutHTMLComments(s string) string {
+	var b strings.Builder
+	for {
+		i := strings.Index(s, "<!--")
+		if i < 0 {
+			b.WriteString(s)
+			return b.String()
+		}
+		b.WriteString(s[:i])
+		rest := s[i+len("<!--"):]
+		j := strings.Index(rest, "-->")
+		if j < 0 {
+			b.WriteString(strings.Repeat("\n", strings.Count(rest, "\n")))
+			return b.String()
+		}
+		b.WriteString(strings.Repeat("\n", strings.Count(rest[:j], "\n")))
+		s = rest[j+len("-->"):]
+	}
 }
 
 // outsideFences returns body without the lines of fenced code blocks (``` or
