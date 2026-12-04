@@ -74,6 +74,29 @@ func TestBlockLinesDuplicateTieBreakBothNeedsConfig(t *testing.T) {
 	}
 }
 
+// TestBlockLinesKeepServerDefaultMark: the mark is on the block line whatever
+// the Work, survives a collision with an unmarked finding in either order, and
+// is never put on a line that is not needs-config.
+func TestBlockLinesKeepServerDefaultMark(t *testing.T) {
+	marked := Finding{Kind: "Widget", Class: ClassSpecField, Subject: "Mode", NewSincePin: true,
+		Work: workCustomUpdate, ServerDefault: true}
+	create := Finding{Kind: "Widget", Class: ClassSpecField, Subject: "Mode", NewSincePin: true, Work: workCreateOnly}
+	want := []findingsblock.Line{{Class: "spec-field", Kind: "Widget", Subject: "Mode",
+		Bucket: findingsblock.BucketNeedsConfig, Work: "create-only", ServerDefault: true}}
+	for _, in := range [][]Finding{{marked, create}, {create, marked}} {
+		assert.Equal(t, want, blockLines(in))
+	}
+
+	sd := Finding{Kind: "Widget", Class: ClassSpecField, Subject: "Tier", NewSincePin: true,
+		Work: workServerDefault, ServerDefault: true}
+	assert.Equal(t, []findingsblock.Line{{Class: "spec-field", Kind: "Widget", Subject: "Tier",
+		Bucket: findingsblock.BucketNeedsConfig, Work: "server-default", ServerDefault: true}}, blockLines([]Finding{sd}))
+
+	stray := Finding{Kind: "Widget", Class: ClassSpecField, Subject: "Size", NewSincePin: true, ServerDefault: true}
+	assert.Equal(t, []findingsblock.Line{{Class: "spec-field", Kind: "Widget", Subject: "Size",
+		Bucket: findingsblock.BucketRegen}}, blockLines([]Finding{stray}))
+}
+
 func TestFieldWorkNames(t *testing.T) {
 	want := map[fieldWork]string{
 		workDedicatedSetter: "dedicated-setter",

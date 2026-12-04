@@ -166,15 +166,16 @@ func parse(cfg Config, is Issue) parsed {
 // again. There is no per-finding fingerprint to tell a changed finding apart.
 //
 // Refreshing an existing item rewrites Evidence, Links, DependsOn,
-// DetectorWork, Resource and FieldPath. Its classification (ChangeClass,
-// GapClass, AutonomyLevel, PriorityBand) is rewritten only while the item is
-// DETECTED. Finder-owned also covers TRIAGED, QUEUED, BLOCKED and PLAN_PENDING,
+// DetectorWork, ServerDefault, Resource and FieldPath. Its classification
+// (ChangeClass, GapClass, AutonomyLevel, PriorityBand) is rewritten only while
+// the item is DETECTED. Finder-owned also covers TRIAGED, QUEUED, BLOCKED and PLAN_PENDING,
 // and from TRIAGED on the classification holds the Dispatcher's triage
 // verdict, which may only be stricter than the detector's; the block must not
 // loosen it. The one exception is a detector reclassification: when the
-// detector's Work for a non-DETECTED item differs from the stored DetectorWork
-// (Work is not part of the key, so create-only can become hook), the stored
-// classification may be looser than the detector's current verdict. The item
+// detector's Work or server-default mark for a non-DETECTED item differs from
+// the stored DetectorWork or ServerDefault (neither is part of the key, so
+// create-only can become hook, or gain the mark), the stored classification
+// may be looser than the detector's current verdict. The item
 // then returns to DETECTED with a DETECTOR_RECLASSIFIED history entry and takes
 // the fresh classification, for the Dispatcher to triage again.
 //
@@ -255,9 +256,12 @@ func Ingest(cfg Config, issues []Issue, items map[string]*ledger.WorkItem) Resul
 			}
 			// ChangeClass comes from (bucket, Work) and Work is not part of the
 			// key, so a changed DetectorWork means Classify now derives a
-			// different classification for this key.
-			reclassified := cur.State != ledger.Detected && cur.DetectorWork != w.DetectorWork
+			// different classification for this key. A changed mark changes
+			// what triage must decide, so it is a reclassification too.
+			reclassified := cur.State != ledger.Detected &&
+				(cur.DetectorWork != w.DetectorWork || cur.ServerDefault != w.ServerDefault)
 			cur.Evidence, cur.Links.ViewIssue, cur.DependsOn, cur.DetectorWork = ev, w.Links.ViewIssue, w.DependsOn, w.DetectorWork
+			cur.ServerDefault = w.ServerDefault
 			cur.Resource, cur.FieldPath = w.Resource, w.FieldPath
 			if reclassified {
 				cur.State = ledger.Detected
