@@ -379,8 +379,10 @@ func RenderGateSection(v *dod.Verdict, digest string) string {
 	if len(v.NotCovered) > 0 {
 		b.WriteString("\n**Not covered by these gates:** " + codes(v.NotCovered) + ". A person judges these.\n")
 	}
-	b.WriteString("\nThe verdict document is `verdict.json` in this run's artifacts; `Gate-Verdict` below is its SHA-256, " +
-		"which `ack-build-tools autopilot verify-verdict` checks against this PR's head.\n")
+	b.WriteString("\nThe verdict document is `verdict.json` in this run's artifacts; `Gate-Verdict` below is its SHA-256. " +
+		"`ack-build-tools autopilot verify-verdict` checks that the document, this digest and this PR's head agree " +
+		"and that its verdict follows from its checks: consistency, not authenticity " +
+		"(anyone who can edit this body can write a consistent pair; compare with this run's artifact).\n")
 	return section(sectionGate, b.String())
 }
 

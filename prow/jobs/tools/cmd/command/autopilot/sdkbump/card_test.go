@@ -109,7 +109,7 @@ func TestValuesCannotForgeMarkup(t *testing.T) {
 func TestGateSectionAndTrailers(t *testing.T) {
 	v := &dod.Verdict{
 		Verdict: dod.StatusFail, Reasons: []string{"path-allowlist:PATH_NOT_ALLOWED"}, ReclassifyTo: "hand-written-code",
-		NotCovered: []string{"real-aws-e2e", "upgrade-probe"},
+		NotCovered: []string{"real-aws-e2e", "upgrade-probe", "verify-attribution"},
 		Checks: []dod.Check{
 			{ID: "path-allowlist", Binding: true, Status: dod.StatusFail, Reasons: []string{"PATH_NOT_ALLOWED"},
 				Findings: []dod.Finding{{Signature: "PATH_NOT_ALLOWED", File: "pkg/resource/bucket/hook.go", Fails: true}}},
@@ -125,7 +125,8 @@ func TestGateSectionAndTrailers(t *testing.T) {
 		"| `path-allowlist` | yes | `fail` | `PATH_NOT_ALLOWED` |",
 		"- `PATH_NOT_ALLOWED` (`path-allowlist`) in `pkg/resource/bucket/hook.go`",
 		"- `CRD_NEEDS_JUDGEMENT` (`crd-diff`) in `config/crd/bases/b.yaml`: spec.x other",
-		"**Not covered by these gates:** `real-aws-e2e`, `upgrade-probe`",
+		"**Not covered by these gates:** `real-aws-e2e`, `upgrade-probe`, `verify-attribution`",
+		"consistency, not authenticity",
 	} {
 		assert.Contains(t, gate, want)
 	}

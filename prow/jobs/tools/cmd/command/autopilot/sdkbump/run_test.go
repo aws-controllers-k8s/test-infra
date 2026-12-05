@@ -22,6 +22,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
 	"testing"
 
@@ -50,9 +51,36 @@ type bumpFixture struct {
 func newBumpFixture(t *testing.T) *bumpFixture {
 	f := &bumpFixture{repos: newRepos(t), t: t, forge: NewFakeForge("ack-bot"), svcPin: "v1.97.3"}
 	f.saveLedger(bumpItem(ledger.Queued), dependent("Bucket", "logging.prefix", ServerDefaultWork, ledger.Blocked))
-	f.verdict = dod.Verdict{Schema: dod.Schema, Verdict: dod.StatusPass, Reasons: []string{}, Labels: []string{},
-		NotCovered: []string{"real-aws-e2e"}, Checks: []dod.Check{}}
+	f.verdict = gateVerdict(nil, nil)
 	return f
+}
+
+func TestGateVerdictFixtureIsConsistent(t *testing.T) {
+	v := gateVerdict(nil, nil)
+	require.NoError(t, dod.Consistent(&v))
+	assert.Equal(t, dod.StatusPass, v.Verdict)
+	assert.Contains(t, v.NotCovered, "verify-attribution")
+}
+
+// gateVerdict is the verdict dod writes for an SDK-bump whose checks fail
+// with the given signatures (check id -> signatures) and reclassify as given:
+// it passes dod.Consistent, so verify-verdict would accept it.
+func gateVerdict(fails map[string][]string, reclassify map[string]string) dod.Verdict {
+	var checks []dod.Check
+	for _, id := range dod.CheckOrder {
+		c := dod.Check{ID: id, Status: dod.StatusPass, Reasons: []string{}, Findings: []dod.Finding{}, Reclassify: reclassify[id]}
+		for _, sig := range fails[id] {
+			c.Status = dod.StatusFail
+			c.Reasons = append(c.Reasons, sig)
+			c.Findings = append(c.Findings, dod.Finding{Signature: sig, Fails: true})
+		}
+		sort.Strings(c.Reasons)
+		checks = append(checks, c)
+	}
+	v := dod.Decide(dod.ClassSDKBump, true, checks)
+	v.Tool.Name = dod.ToolName
+	v.Inputs.ChangeClass = dod.ClassSDKBump
+	return v
 }
 
 // saveLedger replaces the ledger with exactly ws.
@@ -244,15 +272,16 @@ func TestBumpOutcomeFollowsTheVerdict(t *testing.T) {
 		outcome string
 		reason  string
 	}{
-		"reclassify": {dod.Verdict{Verdict: dod.StatusFail, ReclassifyTo: "hand-written-code", Reasons: []string{"path-allowlist:PATH_NOT_ALLOWED"}},
+		"reclassify": {gateVerdict(map[string][]string{"path-allowlist": {"PATH_NOT_ALLOWED"}}, map[string]string{"path-allowlist": "hand-written-code"}),
 			OutcomeNeedsHuman, "RECLASSIFY_HAND_WRITTEN_CODE"},
-		"breaking": {dod.Verdict{Verdict: dod.StatusFail, ReclassifyTo: "breaking-API", Reasons: []string{"crd-diff:CRD_NOT_ADDITIVE"}},
+		"breaking": {gateVerdict(map[string][]string{"crd-diff": {"CRD_NOT_ADDITIVE"}}, map[string]string{"crd-diff": "breaking-API"}),
 			OutcomeNeedsHuman, "RECLASSIFY_BREAKING_API"},
-		"env": {dod.Verdict{Verdict: dod.StatusFail, Reasons: []string{"regen-clean:REGEN_FAILED", "crd-diff:CRD_COMPAT_RUN_FAILED"}},
+		"env": {gateVerdict(map[string][]string{"regen-clean": {"REGEN_FAILED"}, "crd-diff": {"CRD_COMPAT_RUN_FAILED"}}, nil),
 			OutcomeFailed, "GATE_ENV"},
-		"other": {dod.Verdict{Verdict: dod.StatusFail, Reasons: []string{"regen-clean:REGEN_FAILED", "build:BUILD_FAILED"}},
+		"other": {gateVerdict(map[string][]string{"regen-clean": {"REGEN_FAILED"}, "build": {"BUILD_FAILED"}}, nil),
 			OutcomeNeedsHuman, "GATE_FAILED"},
 	} {
+		require.NoError(t, dod.Consistent(&c.v), name)
 		f := newBumpFixture(t)
 		f.verdict = c.v
 		rep := Run(context.Background(), f.options())
