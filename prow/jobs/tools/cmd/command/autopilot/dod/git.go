@@ -159,6 +159,10 @@ type commit struct {
 	SHA, AuthorEmail, CommitterEmail, Message string
 	// Merge is a commit with more than one parent.
 	Merge bool
+	// Added are the lines this commit's own diff adds, by path (none for a
+	// merge). leak-inventory scans them: a secret added and removed again
+	// inside the PR is not in the net diff, but it is in the PR's history.
+	Added map[string][]addedLine
 }
 
 // commitInfo reads one commit's author, committer and message.
@@ -174,13 +178,55 @@ func (g gitRepo) commitInfo(ctx context.Context, rev string) (commit, error) {
 	return cs[0], nil
 }
 
-// commits lists every commit in base..head, merges included, oldest first.
+// commits lists every commit in base..head, merges included, oldest first,
+// each with the lines its own diff adds.
 func (g gitRepo) commits(ctx context.Context, base, head string) ([]commit, error) {
 	out, err := g.run(ctx, "rev-list", "--reverse", "--end-of-options", base+".."+head, "--")
 	if err != nil {
 		return nil, err
 	}
-	return g.readCommits(ctx, strings.Fields(string(out)))
+	cs, err := g.readCommits(ctx, strings.Fields(string(out)))
+	if err != nil {
+		return nil, err
+	}
+	added, err := g.commitAddedLines(ctx, base, head)
+	if err != nil {
+		return nil, err
+	}
+	for i := range cs {
+		cs[i].Added = added[cs[i].SHA]
+	}
+	return cs, nil
+}
+
+// commitMarker starts each commit in commitAddedLines' log. No diff line
+// starts with it: with -U0 every content line starts with "+" or "-".
+const commitMarker = "dod-commit "
+
+// commitAddedLines returns, per non-merge commit in base..head, the lines its
+// diff against its parent adds.
+func (g gitRepo) commitAddedLines(ctx context.Context, base, head string) (map[string]map[string][]addedLine, error) {
+	out, err := g.run(ctx, "log", "--no-merges", "-p", "-U0", "--text", "--no-renames", "--no-ext-diff", "--no-textconv",
+		"--no-color", "--format=format:"+commitMarker+"%H", "--end-of-options", base+".."+head, "--")
+	if err != nil {
+		return nil, err
+	}
+	res := map[string]map[string][]addedLine{}
+	sha, start := "", 0
+	lines := bytes.SplitAfter(out, []byte("\n"))
+	flush := func(end int) {
+		if sha != "" {
+			res[sha] = parseAddedLines(bytes.Join(lines[start:end], nil))
+		}
+	}
+	for i, l := range lines {
+		if s, ok := strings.CutPrefix(strings.TrimRight(string(l), "\n"), commitMarker); ok {
+			flush(i)
+			sha, start = s, i+1
+		}
+	}
+	flush(len(lines))
+	return res, nil
 }
 
 // readCommits reads commit objects with git cat-file --batch, whose records
