@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"slices"
 	"strings"
 
@@ -27,6 +28,29 @@ import (
 	acksdk "github.com/aws-controllers-k8s/code-generator/pkg/sdk"
 	"gopkg.in/yaml.v3"
 )
+
+// codegenModule is where ignore-effective's loader comes from.
+const codegenModule = "github.com/aws-controllers-k8s/code-generator"
+
+// IgnoreLoader is the code-generator module version this binary's
+// ignore-effective loader was built from (test-infra's go.mod). The job
+// regenerates with code-generator at codegen_sha, so the verdict records both:
+// a loader that has drifted from the generator is visible, not silent.
+func IgnoreLoader() string {
+	info, ok := debug.ReadBuildInfo()
+	if !ok {
+		return "unknown"
+	}
+	for _, d := range info.Deps {
+		if d.Path == codegenModule {
+			if d.Replace != nil {
+				d = d.Replace
+			}
+			return d.Path + "@" + d.Version
+		}
+	}
+	return "unknown"
+}
 
 type ignoreSpec struct {
 	FieldPaths    []string `yaml:"field_paths"`
