@@ -676,12 +676,20 @@ func TestReconcileNoChangeWithAnOpenPR(t *testing.T) {
 		"field, no diff":         {fieldKey, "config-only", "NO_DIFF", s3PR, ledger.Escalated, "NO_CHANGE_PR_OPEN"},
 		"field, newer bump open": {fieldKey, "config-only", "NEWER_BUMP_OPEN", s3PR, ledger.Escalated, "NO_CHANGE_PR_OPEN"},
 		"no PR yet":              {bumpKey, "SDK-bump", "NO_DIFF", "", ledger.Done, "NO_DIFF"},
+		// An LLM lane's no-change outcome escalates anyway; with a PR open,
+		// the reason says to close it.
+		"field, needs human": {fieldKey, "config-only", "NO_CODE_CHANGE", s3PR, ledger.Escalated, "NO_CHANGE_PR_OPEN"},
+		"field, no PR yet":   {fieldKey, "config-only", "NO_CODE_CHANGE", "", ledger.Escalated, "NO_CODE_CHANGE"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			w := running(item(tc.key, tc.class, ledger.Queued), "2026-11-12T08:30:00Z", 2, 3)
 			w.Links.PR = tc.pr
+			outcome, job := "completed_no_change", JobSucceeded
+			if tc.reason == "NO_CODE_CHANGE" {
+				outcome, job = "needs_human", JobFailed
+			}
 			f := &fakeLauncher{statuses: map[string]Status{
-				w.Claim.LaunchID: *finishedAs(JobSucceeded, "completed_no_change", tc.reason, s3PR)}}
+				w.Claim.LaunchID: *finishedAs(job, outcome, tc.reason, s3PR)}}
 			items := ledgerOf(w)
 			assert.Empty(t, reconcile(context.Background(), items, f, testPolicy(t).Budgets, now))
 			assert.Equal(t, tc.state, w.State)
