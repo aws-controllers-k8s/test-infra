@@ -278,7 +278,7 @@ func Run(ctx context.Context, o Options) (*Verdict, error) {
 	}
 	provenanceBinds := o.WorkItem != "" || autopilotPR(o.PRAuthor, o.BotLogins, headCommit, o.BotEmails)
 
-	in := Inputs{ChangeClass: o.ChangeClass, WorkItem: o.WorkItem, PRBodySHA256: PRBodyDigest(o.PRBody), SkippedByFlag: slices.Clone(o.Skip)}
+	in := Inputs{ChangeClass: o.ChangeClass, WorkItem: o.WorkItem, PRBodySHA256: PRBodyDigest(o.PRBody), IgnoreLoader: IgnoreLoader(), SkippedByFlag: slices.Clone(o.Skip)}
 	if o.CodegenDir != "" {
 		if in.CodegenSHA, err = (gitRepo{dir: o.CodegenDir}).commitSHA(ctx, "HEAD"); err != nil {
 			return nil, fmt.Errorf("--codegen-dir: %w", err)
