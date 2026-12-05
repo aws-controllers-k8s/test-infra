@@ -86,8 +86,9 @@ type Review struct {
 	// FeedbackRounds counts HUMAN_REVIEW -> FEEDBACK moves.
 	FeedbackRounds int `json:"feedback_rounds"`
 	// WouldMerge is "yes" while the gate passed and nobody changed or asked
-	// to change the PR, "no" for good after, empty
-	// before the first pass.
+	// to change the PR, "no" for good after, "no" while
+	// the last pass left a CRD change for a person to judge, empty before
+	// the first pass.
 	WouldMerge string `json:"would_merge,omitempty"`
 	// PinnedHumanMerge: a human changed or asked to change the PR, so it is
 	// human-merge for the rest of its life.
