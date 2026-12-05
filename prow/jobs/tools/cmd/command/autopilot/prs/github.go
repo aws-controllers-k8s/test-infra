@@ -241,6 +241,32 @@ func (r *Reader) LastDraftActor(ctx context.Context, repo string, number int) (s
 	return actor, nil
 }
 
+// CommitStatus reads the commit's combined status, which holds the newest
+// status of each context, at most maxPages pages of contexts.
+func (r *Reader) CommitStatus(ctx context.Context, repo, commit, statusContext string) (string, error) {
+	owner, name, err := split(repo)
+	if err != nil {
+		return "", err
+	}
+	opt := &github.ListOptions{PerPage: perPage}
+	for page := 0; page < maxPages; page++ {
+		cs, resp, err := r.Client.Repositories.GetCombinedStatus(ctx, owner, name, commit, opt)
+		if err != nil {
+			return "", err
+		}
+		for _, s := range cs.Statuses {
+			if s.GetContext() == statusContext {
+				return s.GetState(), nil
+			}
+		}
+		if resp.NextPage == 0 {
+			return "", nil
+		}
+		opt.Page = resp.NextPage
+	}
+	return "", fmt.Errorf("%s@%s has more than %d status contexts", repo, commit, maxPages*perPage)
+}
+
 func lastDraft(es []*github.IssueEvent) (string, bool) {
 	for i := len(es) - 1; i >= 0; i-- {
 		if es[i].GetEvent() == "convert_to_draft" {

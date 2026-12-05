@@ -75,13 +75,23 @@ func TestGatePassWithWritesOffStaysDraft(t *testing.T) {
 }
 
 func TestGatePassKeepsAServerDefaultBlockDraft(t *testing.T) {
-	w, gh, l := bumpGating(t, dod.StatusPass, "")
-	pr := gh.prs[7]
-	pr.Labels = []string{LabelBlockedServerDefault}
-	gh.prs[7] = pr
-	gate(context.Background(), ledgerOf(w), testEnv(gh, l, true))
-	assert.Equal(t, ledger.HumanReview, w.State)
-	assert.Empty(t, gh.ready)
+	for name, block := range map[string]func(gh *fakeGH){
+		"label": func(gh *fakeGH) {
+			pr := gh.prs[7]
+			pr.Labels = []string{LabelBlockedServerDefault}
+			gh.prs[7] = pr
+		},
+		"failing status": func(gh *fakeGH) { gh.statuses[head1] = "failure" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			w, gh, l := bumpGating(t, dod.StatusPass, "")
+			block(gh)
+			gate(context.Background(), ledgerOf(w), testEnv(gh, l, true))
+			assert.Equal(t, ledger.HumanReview, w.State)
+			assert.Equal(t, "READY_PENDING", last(w).Reason)
+			assert.Empty(t, gh.ready)
+		})
+	}
 }
 
 func TestGateOutcomes(t *testing.T) {

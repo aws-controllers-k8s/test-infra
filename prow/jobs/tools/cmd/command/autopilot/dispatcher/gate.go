@@ -42,10 +42,14 @@ const dodTimeout = 2 * time.Hour
 // gate and starts again on the first tick after.
 const GateTimeout = 24 * time.Hour
 
-// LabelBlockedServerDefault is sdk-bump's merge block (sdkbump
-// LabelBlockedServerDefault; a test keeps them equal): while it is on the PR
-// the Dispatcher leaves the PR draft.
-const LabelBlockedServerDefault = "autopilot/blocked-server-default"
+// LabelBlockedServerDefault and ContextServerDefault are sdk-bump's merge
+// block (sdkbump LabelBlockedServerDefault and ContextServerDefault; a test
+// keeps them equal): while the label is on the PR, or the commit status on
+// its head is anything but success, the Dispatcher leaves the PR draft.
+const (
+	LabelBlockedServerDefault = "autopilot/blocked-server-default"
+	ContextServerDefault      = "autopilot/server-default"
+)
 
 // envSignatures are dod reasons that say the environment failed, not the
 // change (sdkbump envReasons). BUILD_SANDBOX_FAILED is a
@@ -403,8 +407,11 @@ func ensureReady(ctx context.Context, w *ledger.WorkItem, pr PR, e prEnv) (bool,
 	if !pr.Draft {
 		return true, nil
 	}
-	if e.pw == nil || slices.Contains(pr.Labels, LabelBlockedServerDefault) || (w.Review != nil && w.Review.ReadyAt != "") {
+	if e.pw == nil || (w.Review != nil && w.Review.ReadyAt != "") {
 		return false, nil
+	}
+	if blocked, err := mergeBlocked(ctx, w, pr, e); err != nil || blocked {
+		return false, err
 	}
 	if err := e.pw.MarkReady(ctx, w.Repo, pr.Number); err != nil {
 		return false, fmt.Errorf("mark ready: %w", err)
@@ -420,6 +427,22 @@ func ensureReady(ctx context.Context, w *ledger.WorkItem, pr PR, e prEnv) (bool,
 		err = errors.Join(err, fmt.Errorf("mark draft: %w", derr))
 	}
 	return false, err
+}
+
+// mergeBlocked reports whether sdk-bump's server-default merge block holds
+// the PR: its label, or an autopilot/server-default status on the head that
+// is not success. sdk-bump and the Dispatcher may share a bot login, so a
+// PR that bot turned back into a draft (redraftedByBot) must not be marked
+// ready over the block.
+func mergeBlocked(ctx context.Context, w *ledger.WorkItem, pr PR, e prEnv) (bool, error) {
+	if slices.Contains(pr.Labels, LabelBlockedServerDefault) {
+		return true, nil
+	}
+	state, err := e.gh.CommitStatus(ctx, w.Repo, pr.HeadSHA, ContextServerDefault)
+	if err != nil {
+		return false, fmt.Errorf("%s status: %w", ContextServerDefault, err)
+	}
+	return state != "" && state != "success", nil
 }
 
 // unready turns a PR the Dispatcher marked ready back into a draft before
