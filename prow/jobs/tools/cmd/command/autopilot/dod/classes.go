@@ -107,6 +107,12 @@ func binding(class string, provenanceBinds bool, id string) bool {
 	return slices.Contains(gateSets[class], id)
 }
 
+// Decide is decide for callers outside dod (test fixtures that must pass
+// Consistent): it sets each check's binding flag and the verdict fields.
+func Decide(class string, provenanceBinds bool, checks []Check) Verdict {
+	return decide(class, provenanceBinds, checks)
+}
+
 // decide applies the class's gate set: the verdict passes only when every
 // binding check passes. Reclassification comes from binding checks and only
 // ever moves up.
