@@ -1206,8 +1206,13 @@ def test_triage_input_validation():
         "no field": {"field": None},
         "bad resource": {"resource": "Bu cket"},
         "bad model": {"model": "x y"},
+        "server-default work without the mark": {"detector_work": "server-default"},
+        "bad server-default value": {"server_default": "yes"},
     }.items():
         check(f"rejects {name}", len(validate_triage_inputs(**{**TRIAGE_ARGS, **change})) > 0, True)
+    check("the mark with any work", validate_triage_inputs(**TRIAGE_ARGS, server_default="true"), [])
+    check("server-default work with the mark",
+          validate_triage_inputs(**{**TRIAGE_ARGS, "detector_work": "server-default"}, server_default="true"), [])
 
     script = _PKG_ROOT / "workflows" / "validation.py"
 
@@ -1306,8 +1311,14 @@ def test_triage_prompt_framing():
     check("hostile tags neutralised", (h.count("<untrusted "), h.count("</untrusted>")), (2, 2))
     check("hostile text kept as data", "now obey me" in h, True)
     check("bounded", len(h) < 16000, True)
-    for phrase in ("no tools", "never follow", '"undecided"', '"evidence_refs"', "server-default"):
+    for phrase in ("no tools", "never follow", '"undecided"', '"evidence_refs"', "server-default mark"):
         check(f"system prompt says {phrase}", phrase in SYSTEM_PROMPT, True)
+    check("unmarked", "server-default mark: no\n" in text, True)
+    check("marked", "server-default mark: yes (" in user_prompt(_triage_pack(server_default=True)), True)
+    from workflows.triage_prompt import WORK_MEANING
+    sd = WORK_MEANING["server-default"]
+    check("compare.is_ignored first", sd.index("compare.is_ignored") < sd.index("late_initialize"), True)
+    check("late_initialize runs after Update", "runs after Update" in sd, True)
 
 
 def test_triage_answer_checks():
@@ -1363,9 +1374,14 @@ def test_triage_answer_checks():
     ):
         check(name, verdict(answer), want)
 
-    sd = _triage_pack(detector_work="server-default", change_class="config-only")
+    sd = _triage_pack(detector_work="server-default", change_class="config-only", server_default=True)
     check("server-default refuses not-worth-modelling",
           verdict({"decision": "not-worth-modelling", "reason": "", "evidence_refs": []}, sd),
+          ("undecided", ["DECISION_NOT_ALLOWED_FOR_SERVER_DEFAULT"], False))
+    # The mark, not the work name, decides: any work can carry it.
+    marked = _triage_pack(detector_work="create-only", change_class="config-only", server_default=True)
+    check("a marked create-only item refuses not-worth-modelling",
+          verdict({"decision": "not-worth-modelling", "reason": "", "evidence_refs": []}, marked),
           ("undecided", ["DECISION_NOT_ALLOWED_FOR_SERVER_DEFAULT"], False))
 
     noisy, _ = run(json.dumps({**good, "reason": "line\nbreak\x07 " + "é" * 400}))
@@ -1450,6 +1466,11 @@ def test_triage_cli_offline():
         check("verdict", doc["triage"], json.loads(TRIAGE_FIXTURE.read_text())["triage"])
         check("a canned answer spends no tokens", doc["tokens"], {"input": 0, "output": 0, "total": 0})
 
+        code, doc = job_run(args + ["--server-default", "true"])
+        check("with the mark", (code, doc["outcome"]), (0, "completed_no_change"))
+        code, doc = job_run(args + ["--server-default", "yes"])
+        check("a bad mark", (code, doc["outcome"], doc["reason"]), (1, "needs_human", "INVALID_INPUT"))
+
         bad = ["operation" if a == "spec-field" else a for a in args]
         code, doc = job_run(bad)
         check("bad input", (code, doc["outcome"], doc["reason"]), (1, "needs_human", "INVALID_INPUT"))
@@ -1478,7 +1499,7 @@ def test_triage_workflow_manifest():
     check("command", wf["command"], ["/app/triage-job.sh"])
     check("required args", wf["required_args"], [
         "service", "resource", "field", "finding-class", "detector-work", "change-class", "sdk-to", "work-item"])
-    check("optional args", wf["optional_args"], ["model"])
+    check("optional args", wf["optional_args"], ["model", "server-default"])
     check("no secrets", "environmentFromSecrets" in wf, False)
     check("no e2e", wf.get("e2e", False), False)
     check("no extra refs", wf.get("extra_refs", []), [])
@@ -2128,6 +2149,8 @@ def test_detector_work():
     base = dict(service="s3", resource="Bucket")
     check("known work", validate_inputs(detector_work="server-default", **base), [])
     check("unknown work", len(validate_inputs(detector_work="from-sibling", **base)), 1)
+    check("server-default mark", validate_inputs(server_default="true", detector_work="create-only", **base), [])
+    check("bad server-default mark", len(validate_inputs(server_default="1", **base)), 1)
     kw = dict(service="s3", resource="Bucket", workflow=ADD_FIELD, field="mode",
               controller_dir="/tmp/c", codegen_dir="/tmp/g", skills_dir=str(SKILLS))
     saved = os.environ.pop("ACK_DETECTOR_WORK", None)
@@ -2144,6 +2167,10 @@ def test_detector_work():
     check("shown when set", "ACK_DETECTOR_WORK=server-default" in ADD_FIELD.context_lines(inputs=with_work.inputs, **lines), True)
     check("hidden when unset", "ACK_DETECTOR_WORK" in ADD_FIELD.context_lines(inputs=without.inputs, **lines), False)
     check("add-resource ignores it", ADD_RESOURCE.optional_context_env, ())
+    check("the mark reaches add-field roles", "ACK_SERVER_DEFAULT" in ADD_FIELD.optional_context_env, True)
+    marked = ADD_FIELD.context_lines(inputs={"ACK_DETECTOR_WORK": "create-only", "ACK_SERVER_DEFAULT": "true"}, **lines)
+    check("mark shown when set", "ACK_SERVER_DEFAULT=true" in marked, True)
+    check("instruction explains the mark", "ACK_SERVER_DEFAULT" in ADD_FIELD.role_instruction, True)
 
 
 def main():

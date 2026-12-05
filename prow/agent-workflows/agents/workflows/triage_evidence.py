@@ -271,6 +271,9 @@ class Item:
     change_class: str
     sdk_to: str
     work_item: str
+    # The detector's server-default mark (ledger server_default), with any
+    # detector work: a read returns a value for the field the user did not set.
+    server_default: bool = False
 
 
 @dataclass
