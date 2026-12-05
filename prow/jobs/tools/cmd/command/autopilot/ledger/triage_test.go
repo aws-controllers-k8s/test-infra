@@ -77,6 +77,9 @@ func TestTriageLaunchIDAndInput(t *testing.T) {
 	assert.Equal(t, in, TriageInput(w), "a newer SDK target does not re-triage")
 	w.DetectorWork = "custom-update"
 	assert.NotEqual(t, in, TriageInput(w), "a detector reclassification does")
+	in = TriageInput(w)
+	w.ServerDefault = true
+	assert.NotEqual(t, in, TriageInput(w), "so does a changed server-default mark")
 }
 
 func TestCleanTriageText(t *testing.T) {

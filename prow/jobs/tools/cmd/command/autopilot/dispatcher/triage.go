@@ -27,7 +27,10 @@ import (
 // (prow/agent-workflows/templates/triage.tpl).
 const triageWorkflow = "triage"
 
-// serverDefaultWork is the API-change detector's work for a read-back Spec field.
+// serverDefaultWork is the API-change detector's work for a read-back Spec field
+// whose only work is the server-default decision. Such an item always has
+// the server-default mark (ledger Lint), and the mark is what the triage
+// rules read: other work can carry it too.
 const serverDefaultWork = "server-default"
 
 // Hold reasons for needs-config items.
@@ -107,11 +110,15 @@ func triageArgs(w *ledger.WorkItem) (map[string]string, string) {
 	case !triageSDKToRE.MatchString(w.Evidence.SDKTo):
 		return nil, "sdk-to"
 	}
-	return map[string]string{
+	args := map[string]string{
 		"service": w.Service, "resource": w.Resource, "field": w.FieldPath, "finding-class": fc,
 		"detector-work": w.DetectorWork, "change-class": w.ChangeClass, "sdk-to": w.Evidence.SDKTo,
 		"work-item": w.KeyHash,
-	}, ""
+	}
+	if w.ServerDefault {
+		args["server-default"] = "true"
+	}
+	return args, ""
 }
 
 // triageEnabled reports whether the policy has a triage lane for mode api.

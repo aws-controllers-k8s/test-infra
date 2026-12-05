@@ -119,7 +119,8 @@ func applyTriage(w *ledger.WorkItem, r RunResult, maxRuns int, ts string) {
 	switch r.Outcome {
 	case OutcomeNoChange:
 		v := ParseTriage(r.Triage, w.KeyHash)
-		if w.DetectorWork == serverDefaultWork && (v.Decision == ledger.DecisionResource || v.Decision == ledger.DecisionNotWorthModelling) {
+		// The mark, not the detector work, decides (any work can carry it).
+		if w.ServerDefault && (v.Decision == ledger.DecisionResource || v.Decision == ledger.DecisionNotWorthModelling) {
 			v = TriageVerdict{Decision: ledger.DecisionUndecided, Reason: v.Reason, EvidenceRefs: v.EvidenceRefs,
 				Invalid: []string{"DECISION_NOT_ALLOWED_FOR_SERVER_DEFAULT"}}
 		}
