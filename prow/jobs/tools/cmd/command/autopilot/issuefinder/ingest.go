@@ -508,10 +508,15 @@ func revivable(w *ledger.WorkItem, url string) (string, bool) {
 }
 
 // revive returns a terminal item to DETECTED for the Dispatcher to triage
-// again. Generation is kept: the item never ran, so no launch id can repeat.
+// again. Generation is kept: the item never ran, so no launch id can repeat
+// (the triage record keeps counting its launches). An earlier triage
+// proposal or review no longer applies: the record starts over.
 func revive(w *ledger.WorkItem, now, reason string) {
 	w.State = ledger.Detected
 	w.Verdict = nil
+	if w.Triage != nil {
+		w.Triage.Restart(ledger.TriageInput(w), now)
+	}
 	w.History = append(w.History, ledger.Transition{TS: now, To: ledger.Detected, By: actor, Reason: reason})
 }
 
