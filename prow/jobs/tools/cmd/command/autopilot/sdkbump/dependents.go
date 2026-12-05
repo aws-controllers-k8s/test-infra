@@ -64,8 +64,13 @@ func (d Dependents) Unresolved() int {
 func (d Dependents) Blocked() bool { return !d.Known || d.Unresolved() > 0 }
 
 // FindDependents lists the items that depend on bumpKey and carry the
-// server-default mark, whatever their detector work, resolved when the ledger closed them or when generatorYAML
-// (at the PR head) sets late_initialize or compare.is_ignored for the field.
+// server-default mark, whatever their detector work, resolved when the ledger
+// closed them or when generatorYAML (at the PR head) decides the field:
+// compare.is_ignored, or late_initialize. The runtime calls Update before it
+// late-initializes, so late_initialize alone does not resolve a field of a
+// resource with a hand-written Update (update_operation.custom_method_name);
+// that also needs an Update hook (hooks.sdk_update_*) to keep the Update
+// from acting on the unset field.
 func FindDependents(items map[string]*ledger.WorkItem, bumpKey string, generatorYAML []byte) Dependents {
 	decided := fieldDecisions(generatorYAML)
 	out := []Dependent{}
@@ -109,6 +114,10 @@ func fieldDecisions(gen []byte) map[string]string {
 					IsIgnored bool `yaml:"is_ignored"`
 				} `yaml:"compare"`
 			} `yaml:"fields"`
+			UpdateOperation *struct {
+				CustomMethodName string `yaml:"custom_method_name"`
+			} `yaml:"update_operation"`
+			Hooks map[string]yaml.Node `yaml:"hooks"`
 		} `yaml:"resources"`
 	}
 	d := map[string]string{}
@@ -116,12 +125,20 @@ func fieldDecisions(gen []byte) map[string]string {
 		return d
 	}
 	for kind, r := range cfg.Resources {
+		handWritten := r.UpdateOperation != nil && r.UpdateOperation.CustomMethodName != ""
+		updateHook := false
+		for h := range r.Hooks {
+			updateHook = updateHook || strings.HasPrefix(h, "sdk_update_")
+		}
 		for path, f := range r.Fields {
 			switch {
-			case f.LateInitialize != nil:
-				d[decisionKey(kind, path)] = "generator.yaml sets late_initialize"
 			case f.Compare != nil && f.Compare.IsIgnored:
 				d[decisionKey(kind, path)] = "generator.yaml sets compare.is_ignored"
+			case f.LateInitialize != nil && !handWritten:
+				d[decisionKey(kind, path)] = "generator.yaml sets late_initialize (the Update is generated)"
+			case f.LateInitialize != nil && updateHook:
+				d[decisionKey(kind, path)] = "generator.yaml sets late_initialize and an Update hook " +
+					"(the Update is hand-written: the hook must leave the unset field alone)"
 			}
 		}
 	}
