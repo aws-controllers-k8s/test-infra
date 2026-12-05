@@ -27,8 +27,10 @@ import (
 	"github.com/aws-controllers-k8s/test-infra/prow/jobs/tools/cmd/command/autopilot/ledger"
 )
 
-// ServerDefaultWork is the detector work for a new Spec field that a
-// read the controller calls returns.
+// ServerDefaultWork is the detector work for a new Spec field whose
+// only work is the server-default decision. The gate reads the item's
+// server-default mark (ledger.WorkItem.ServerDefault) instead, which a field
+// with other kept work (create-only, custom-update, ...) can carry too.
 const ServerDefaultWork = "server-default"
 
 // Dependent is one server-default field that arrives with the bump.
@@ -61,14 +63,14 @@ func (d Dependents) Unresolved() int {
 // Blocked reports whether the bump must not merge yet.
 func (d Dependents) Blocked() bool { return !d.Known || d.Unresolved() > 0 }
 
-// FindDependents lists the items that depend on bumpKey with work
-// server-default, resolved when the ledger closed them or when generatorYAML
+// FindDependents lists the items that depend on bumpKey and carry the
+// server-default mark, whatever their detector work, resolved when the ledger closed them or when generatorYAML
 // (at the PR head) sets late_initialize or compare.is_ignored for the field.
 func FindDependents(items map[string]*ledger.WorkItem, bumpKey string, generatorYAML []byte) Dependents {
 	decided := fieldDecisions(generatorYAML)
 	out := []Dependent{}
 	for _, w := range items {
-		if w.DetectorWork != ServerDefaultWork || !slices.Contains(w.DependsOn, bumpKey) {
+		if !w.ServerDefault || !slices.Contains(w.DependsOn, bumpKey) {
 			continue
 		}
 		d := Dependent{KeyHash: w.KeyHash, Resource: w.Resource, FieldPath: w.FieldPath, State: w.State}
