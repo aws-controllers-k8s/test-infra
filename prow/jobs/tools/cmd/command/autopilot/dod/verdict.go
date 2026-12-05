@@ -77,18 +77,26 @@ type Tool struct {
 	Revision string `json:"revision"`
 }
 
-// Subject is what the verdict is about: the merge base and the head tree.
+// Subject is what the verdict is about: the merge base, the head commit and
+// its tree. Verify checks the tree (a squash merge keeps it, not the commit);
+// HeadSHA names the commits provenance and leak-inventory read, which a
+// same-tree force-push replaces, so a consumer that has the PR head compares
+// it too.
 type Subject struct {
 	Repo     string `json:"repo"`
 	Service  string `json:"service"`
 	BaseSHA  string `json:"base_sha"`
+	HeadSHA  string `json:"head_sha"`
 	HeadTree string `json:"head_tree"`
 }
 
 // Inputs records everything besides the subject that the checks read.
 type Inputs struct {
-	ChangeClass     string   `json:"change_class"`
-	WorkItem        string   `json:"work_item"`
+	ChangeClass string `json:"change_class"`
+	WorkItem    string `json:"work_item"`
+	// PRBodySHA256 is PRBodyDigest of the PR body leak-inventory scanned,
+	// "" when none was given.
+	PRBodySHA256    string   `json:"pr_body_sha256"`
 	CodegenSHA      string   `json:"codegen_sha"`
 	RuntimeSHA      string   `json:"runtime_sha"`
 	CRDCompatSource string   `json:"crd_compat_source"`
@@ -184,6 +192,23 @@ func Digest(b []byte) string {
 
 // Trailer is the Gate-Verdict trailer line for a verdict's bytes.
 func Trailer(b []byte) string { return TrailerKey + ": " + Digest(b) }
+
+// PRBodyDigest is the digest of a PR body without its Gate-Verdict trailer
+// lines (which are written after the verdict), with CRLF read as LF and
+// surrounding whitespace dropped; "" for no body.
+func PRBodyDigest(body []byte) string {
+	if body == nil {
+		return ""
+	}
+	var keep []string
+	for _, line := range strings.Split(strings.ReplaceAll(string(body), "\r\n", "\n"), "\n") {
+		if m := trailerLine.FindStringSubmatch(line); m != nil && strings.EqualFold(m[1], TrailerKey) {
+			continue
+		}
+		keep = append(keep, line)
+	}
+	return Digest([]byte(strings.TrimSpace(strings.Join(keep, "\n"))))
+}
 
 // ParseVerdict decodes a verdict strictly: unknown keys, trailing data, another
 // schema or a verdict other than pass/fail are errors.
