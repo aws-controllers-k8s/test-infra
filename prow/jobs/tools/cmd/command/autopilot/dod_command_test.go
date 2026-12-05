@@ -16,6 +16,9 @@ package autopilot
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"encoding/base64"
 	"errors"
 	"io"
 	"os"
@@ -100,8 +103,8 @@ func TestRunDodExitCodes(t *testing.T) {
 	assert.Equal(t, 2, exitCodeOf(t, runDod(context.Background(), f, strings.NewReader(""), io.Discard, io.Discard)))
 }
 
-// TestVerifyVerdictExitCodes: 0 only for a genuine passing verdict; 1 for a
-// genuine failing one (0 with --allow-fail); 2 for anything not genuine.
+// TestVerifyVerdictExitCodes: 0 only for a consistent passing verdict; 1 for
+// a consistent failing one (0 with --allow-fail); 2 for anything else.
 func TestVerifyVerdictExitCodes(t *testing.T) {
 	ctx := context.Background()
 	r, base := mechanicalRepo(t)
@@ -123,9 +126,9 @@ func TestVerifyVerdictExitCodes(t *testing.T) {
 	verify := func(file, commit, want string, allowFail bool) error {
 		return runVerify(ctx, verifyFlags{file: file, repoDir: r.Dir, commit: commit, gateVerdict: want, allowFail: allowFail}, io.Discard)
 	}
-	assert.NoError(t, verify(pass, "HEAD~1", dod.Digest(pb), false), "genuine pass")
-	assert.Equal(t, 1, exitCodeOf(t, verify(failing, "HEAD", dod.Digest(fb), false)), "genuine fail")
-	assert.NoError(t, verify(failing, "HEAD", dod.Digest(fb), true), "--allow-fail: genuine is enough")
+	assert.NoError(t, verify(pass, "HEAD~1", dod.Digest(pb), false), "consistent pass")
+	assert.Equal(t, 1, exitCodeOf(t, verify(failing, "HEAD", dod.Digest(fb), false)), "consistent fail")
+	assert.NoError(t, verify(failing, "HEAD", dod.Digest(fb), true), "--allow-fail: consistent is enough")
 
 	assert.Equal(t, 2, exitCodeOf(t, verify(pass, "HEAD~1", dod.Digest(fb), false)), "digest mismatch")
 	assert.Equal(t, 2, exitCodeOf(t, verify(pass, "HEAD", dod.Digest(pb), false)), "tree mismatch")
@@ -136,4 +139,45 @@ func TestVerifyVerdictExitCodes(t *testing.T) {
 	require.NotEqual(t, string(fb), fake)
 	require.NoError(t, os.WriteFile(forged, []byte(fake), 0o644))
 	assert.Equal(t, 2, exitCodeOf(t, verify(forged, "HEAD", dod.Digest(fb), false)), "edited verdict")
+	assert.Equal(t, 2, exitCodeOf(t, verify(forged, "HEAD", dod.Digest([]byte(fake)), false)), "an edited verdict with its own digest does not follow from its checks")
+}
+
+// With --public-key, only a verdict signed by the matching key passes.
+func TestVerifyVerdictSignature(t *testing.T) {
+	ctx := context.Background()
+	r, base := mechanicalRepo(t)
+	dir := t.TempDir()
+	file := filepath.Join(dir, "verdict.json")
+	f := dodFlags{repoDir: r.Dir, service: "c", baseRef: base, headRef: "HEAD", changeClass: "mechanical", output: "json", verdictOut: file}
+	require.NoError(t, runDod(ctx, f, strings.NewReader(""), io.Discard, io.Discard))
+	b, err := os.ReadFile(file)
+	require.NoError(t, err)
+
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	require.NoError(t, err)
+	pubB64 := base64.StdEncoding.EncodeToString(pub)
+	sig := filepath.Join(dir, "verdict.sig")
+	require.NoError(t, os.WriteFile(sig, []byte(base64.StdEncoding.EncodeToString(ed25519.Sign(priv, b))+"\n"), 0o644))
+	verify := func(key, sigFile string) (string, error) {
+		var out bytes.Buffer
+		err := runVerify(ctx, verifyFlags{file: file, repoDir: r.Dir, commit: "HEAD", gateVerdict: dod.Digest(b), publicKey: key, signature: sigFile}, &out)
+		return out.String(), err
+	}
+	out, err := verify(pubB64, sig)
+	require.NoError(t, err)
+	assert.Contains(t, out, "signature=valid")
+	out, err = verify("", "")
+	require.NoError(t, err)
+	assert.Contains(t, out, "signature=unchecked")
+
+	other, _, err := ed25519.GenerateKey(rand.Reader)
+	require.NoError(t, err)
+	_, err = verify(base64.StdEncoding.EncodeToString(other), sig)
+	assert.Equal(t, 2, exitCodeOf(t, err), "another key")
+	empty := filepath.Join(dir, "empty.sig")
+	require.NoError(t, os.WriteFile(empty, nil, 0o644))
+	_, err = verify(pubB64, empty)
+	assert.Equal(t, 2, exitCodeOf(t, err), "unsigned")
+	_, err = verify(pubB64, "")
+	assert.Equal(t, 2, exitCodeOf(t, err), "--public-key needs --signature-file")
 }

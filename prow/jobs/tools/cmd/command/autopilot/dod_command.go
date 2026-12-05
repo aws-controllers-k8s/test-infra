@@ -49,6 +49,7 @@ type dodFlags struct {
 
 type verifyFlags struct {
 	file, repoDir, commit, gateVerdict, prBody string
+	publicKey, signature                       string
 	allowFail                                  bool
 }
 
@@ -76,13 +77,19 @@ Exit 0 = pass, 1 = fail, 2 = no verdict. Needs no credentials.`,
 
 var verifyVerdictCmd = &cobra.Command{
 	Use:   "verify-verdict",
-	Short: "check a Gate-Verdict value against a verdict file and a commit",
-	Long: `Checks that a verdict is genuine: the verdict file's SHA-256 is the Gate-Verdict
-value (--gate-verdict, or the last Gate-Verdict trailer in --pr-body-file),
---commit has the verdict's head tree and the verdict's base is its ancestor.
-Exit 0 = genuine and its verdict is pass; 1 = genuine but its verdict is fail
-(0 with --allow-fail, which checks authenticity only); 2 = not genuine (no
-trailer, digest, tree or base mismatch, unparseable file) or any other error.`,
+	Short: "check that a verdict file, its Gate-Verdict value and a commit agree",
+	Long: `Checks that a verdict is consistent: the verdict file's SHA-256 is the
+Gate-Verdict value (--gate-verdict, or the last Gate-Verdict trailer in
+--pr-body-file), its verdict follows from its own checks, --commit has the
+verdict's head tree and the verdict's base is its ancestor.
+Consistent is not authentic: anyone who can write the file can make a
+consistent one. A verdict is authentic only if its source is: a PR body only
+the bot writes (sdk-bump), or, for a dod job's verdict, its signature, which
+--public-key and --signature-file check.
+Exit 0 = consistent (and signed, with --public-key) and its verdict is pass;
+1 = the same but its verdict is fail (0 with --allow-fail); 2 = not consistent
+(no trailer, digest, tree or base mismatch, checks that do not give the
+verdict, unparseable file), a missing or bad signature, or any other error.`,
 	SilenceUsage: true,
 	RunE: func(cmd *cobra.Command, _ []string) error {
 		return runVerify(cmd.Context(), verifyOpts, cmd.OutOrStdout())
@@ -133,7 +140,9 @@ func init() {
 	v.StringVar(&verifyOpts.commit, "commit", "HEAD", "commit the verdict must describe (a PR head)")
 	v.StringVar(&verifyOpts.gateVerdict, "gate-verdict", "", "expected sha256:<hex>")
 	v.StringVar(&verifyOpts.prBody, "pr-body-file", "", "read the Gate-Verdict trailer from this PR body")
-	v.BoolVar(&verifyOpts.allowFail, "allow-fail", false, "exit 0 for a genuine verdict even if it is fail (authenticity only)")
+	v.StringVar(&verifyOpts.publicKey, "public-key", "", "dod verdict public key (base64 Ed25519); the verdict must carry a valid --signature-file")
+	v.StringVar(&verifyOpts.signature, "signature-file", "", "the verdict's signature (verdict.sig, base64); needs --public-key")
+	v.BoolVar(&verifyOpts.allowFail, "allow-fail", false, "exit 0 for a consistent verdict even if it is fail")
 	_ = verifyVerdictCmd.MarkFlagRequired("file")
 
 	Command.AddCommand(dodCmd, verifyVerdictCmd)
@@ -211,34 +220,52 @@ func runDod(ctx context.Context, f dodFlags, stdin io.Reader, out, errw io.Write
 }
 
 func runVerify(ctx context.Context, f verifyFlags, out io.Writer) error {
-	notGenuine := func(err error) error { return exitError{code: 2, err: err} }
+	rejected := func(err error) error { return exitError{code: 2, err: err} }
+	if (f.publicKey == "") != (f.signature == "") {
+		return rejected(errors.New("give both --public-key and --signature-file, or neither"))
+	}
 	data, err := os.ReadFile(f.file)
 	if err != nil {
-		return notGenuine(err)
+		return rejected(err)
 	}
 	want := f.gateVerdict
 	if want == "" && f.prBody != "" {
 		body, err := os.ReadFile(f.prBody)
 		if err != nil {
-			return notGenuine(err)
+			return rejected(err)
 		}
 		var ok bool
 		if want, ok = dod.TrailerValue(body); !ok {
-			return notGenuine(errors.New("the PR body has no Gate-Verdict trailer"))
+			return rejected(errors.New("the PR body has no Gate-Verdict trailer"))
 		}
 	}
 	if want == "" {
-		return notGenuine(errors.New("give --gate-verdict or --pr-body-file"))
+		return rejected(errors.New("give --gate-verdict or --pr-body-file"))
+	}
+	signature := "unchecked"
+	if f.publicKey != "" {
+		pub, err := dod.ParsePublicKey(f.publicKey)
+		if err != nil {
+			return rejected(err)
+		}
+		sig, err := os.ReadFile(f.signature)
+		if err != nil {
+			return rejected(err)
+		}
+		if err := dod.VerifySignature(pub, data, sig); err != nil {
+			return rejected(err)
+		}
+		signature = "valid"
 	}
 	v, err := dod.Verify(ctx, f.repoDir, f.commit, data, want)
 	if err != nil {
-		return notGenuine(err)
+		return rejected(err)
 	}
-	if _, err := fmt.Fprintf(out, "verdict ok digest=%s verdict=%s reclassify_to=%q\n", want, v.Verdict, v.ReclassifyTo); err != nil {
-		return notGenuine(err)
+	if _, err := fmt.Fprintf(out, "verdict ok digest=%s verdict=%s reclassify_to=%q signature=%s\n", want, v.Verdict, v.ReclassifyTo, signature); err != nil {
+		return rejected(err)
 	}
 	if v.Verdict != dod.StatusPass && !f.allowFail {
-		return exitError{code: 1, err: fmt.Errorf("genuine verdict, but it is %s: %s", v.Verdict, strings.Join(v.Reasons, " "))}
+		return exitError{code: 1, err: fmt.Errorf("consistent verdict, but it is %s: %s", v.Verdict, strings.Join(v.Reasons, " "))}
 	}
 	return nil
 }
