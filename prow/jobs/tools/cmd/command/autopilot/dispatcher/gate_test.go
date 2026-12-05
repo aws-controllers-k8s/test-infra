@@ -58,7 +58,10 @@ func TestGateSDKBumpPassMarksReady(t *testing.T) {
 	assert.Equal(t, ledger.GateSourceSDKBump, w.Gate.Source)
 	assert.Equal(t, ledger.GatePass, w.Gate.Verdict)
 	assert.Equal(t, head1, w.Gate.HeadSHA)
-	assert.Equal(t, []string{"real-aws-e2e"}, w.Gate.NotCovered)
+	v, err := dod.ParseVerdict(l.verdicts[w.Gate.LaunchID])
+	require.NoError(t, err)
+	assert.Equal(t, v.NotCovered, w.Gate.NotCovered)
+	assert.Contains(t, w.Gate.NotCovered, "verify-attribution")
 	assert.Equal(t, &ledger.Review{Number: 7, Author: "ack-bot", WouldMerge: ledger.WouldMergeYes, ReadyAt: testEnv(gh, l, true).ts, LastActivity: testEnv(gh, l, true).ts}, w.Review)
 	assertLints(t, items)
 }
@@ -380,7 +383,7 @@ func TestGateStallClockStopsWhileHeld(t *testing.T) {
 		"service disabled": func(s *policy.Switches) { s.Services = []string{"iam"} },
 	} {
 		t.Run(name, func(t *testing.T) {
-			w := gating(running(item(fieldKey, "config-only", ledger.Queued), "2026-11-12T07:00:00Z", 1, 3))
+			w := gating(running(early(item(fieldKey, "config-only", ledger.Queued)), "2026-11-12T07:00:00Z", 1, 3))
 			gh := newFakeGH()
 			gh.prs[7] = openPR("ack-agent")
 			l := &fakeLauncher{}
@@ -439,7 +442,7 @@ func TestGateStallClockStopsWhileHeld(t *testing.T) {
 // launches the next id instead of failing on the same one until the gate
 // stalls.
 func TestGateBurnsATakenDodID(t *testing.T) {
-	w := gating(running(item(fieldKey, "config-only", ledger.Queued), "2026-11-12T07:00:00Z", 1, 3))
+	w := gating(running(early(item(fieldKey, "config-only", ledger.Queued)), "2026-11-12T07:00:00Z", 1, 3))
 	gh := newFakeGH()
 	gh.prs[7] = openPR("ack-agent")
 	l := &fakeLauncher{launchErr: fmt.Errorf("ProwJob x exists: %w", ErrLaunchIDTaken)}
