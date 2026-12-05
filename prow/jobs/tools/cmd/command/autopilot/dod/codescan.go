@@ -14,10 +14,12 @@
 package dod
 
 import (
+	"bytes"
 	"encoding/json"
 	"go/parser"
 	"go/scanner"
 	"go/token"
+	"net/netip"
 	"regexp"
 	"strconv"
 	"strings"
@@ -107,6 +109,135 @@ func scanGo(f changedFile) []Finding {
 		}
 	}
 	return out
+}
+
+// riskyPythonModules are imports an e2e test (which runs with AWS
+// credentials) has no business adding: processes, raw sockets, HTTP clients
+// besides boto3, and native code.
+var riskyPythonModules = []string{"subprocess", "socket", "urllib", "urllib3", "requests", "httpx", "http.client", "ctypes", "pty"}
+
+var (
+	pyImport     = regexp.MustCompile(`^\s*import\s+(.+)$`)
+	pyFromImport = regexp.MustCompile(`^\s*from\s+([\w.]+)\s+import\s+\(?([\w\s,]+)`)
+	pyRiskyCall  = regexp.MustCompile(`\bos\.(?:system|popen|exec\w*|spawn\w*|fork)\s*\(|(?:^|[^\w.])(?:eval|exec|__import__)\s*\(`)
+	ipToken      = regexp.MustCompile(`\b(?:\d{1,3}\.){3}\d{1,3}\b(/\d)?`)
+	goRiskyPath  = regexp.MustCompile(`"(net|net/http|os/exec|unsafe|syscall)"`)
+)
+
+// pythonImports returns the modules a Python file imports, with "a.b" also
+// as "a" and "from a import b" also as "a.b".
+func pythonImports(src []byte) map[string]bool {
+	out := map[string]bool{}
+	add := func(m string) {
+		for m != "" {
+			out[m] = true
+			i := strings.LastIndexByte(m, '.')
+			if i < 0 {
+				break
+			}
+			m = m[:i]
+		}
+	}
+	for _, line := range strings.Split(string(src), "\n") {
+		if m := pyFromImport.FindStringSubmatch(line); m != nil {
+			add(m[1])
+			for _, n := range strings.Split(m[2], ",") {
+				if f := strings.Fields(n); len(f) > 0 {
+					out[m[1]+"."+f[0]] = true
+				}
+			}
+			continue
+		}
+		if m := pyImport.FindStringSubmatch(line); m != nil {
+			for _, part := range strings.Split(m[1], ",") {
+				if f := strings.Fields(part); len(f) > 0 {
+					add(f[0])
+				}
+			}
+		}
+	}
+	return out
+}
+
+// publicIP reports whether an IP literal outside a CIDR block is a public
+// address; VPC tests are full of private CIDRs.
+func publicIP(m []string) bool {
+	if m[1] != "" {
+		return false
+	}
+	a, err := netip.ParseAddr(strings.TrimSuffix(m[0], m[1]))
+	return err == nil && !a.IsPrivate() && !a.IsLoopback() && !a.IsUnspecified() && !a.IsLinkLocalUnicast()
+}
+
+// scanAddedLiterals reports URL and public IP literals on added lines that are
+// not comments and are not already in the base file.
+func scanAddedLiterals(f changedFile, comment func(string) bool) []Finding {
+	var out []Finding
+	for _, l := range f.Added {
+		if comment(strings.TrimSpace(l.Text)) {
+			continue
+		}
+		for _, u := range urlToken.FindAllString(l.Text, -1) {
+			if !bytes.Contains(f.Base, []byte(u)) {
+				out = append(out, Finding{Signature: "NEW_URL_LITERAL", File: f.Path, Line: l.N, Detail: "literal " + u})
+			}
+		}
+		for _, m := range ipToken.FindAllStringSubmatch(l.Text, -1) {
+			if publicIP(m) && !bytes.Contains(f.Base, []byte(m[0])) {
+				out = append(out, Finding{Signature: "NEW_IP_LITERAL", File: f.Path, Line: l.N, Detail: "literal " + m[0]})
+			}
+		}
+	}
+	for i := range out {
+		out[i].Fails = true
+	}
+	return out
+}
+
+var urlToken = regexp.MustCompile(`(?i)\b(?:https?|ftp|wss?)://[^\s'"\x60<>)\]}]*`)
+
+// scanPython is code-scan for the Python e2e tests (they run with AWS
+// credentials in the e2e presubmits): new risky imports and calls, and new
+// URL and public IP literals.
+func scanPython(f changedFile) []Finding {
+	var out []Finding
+	base, head := pythonImports(f.Base), pythonImports(f.Head)
+	for _, m := range riskyPythonModules {
+		if head[m] && !base[m] {
+			out = append(out, Finding{Signature: "NEW_RISKY_IMPORT", File: f.Path, Detail: "import " + m, Fails: true})
+		}
+	}
+	had := map[string]bool{}
+	for _, l := range strings.Split(string(f.Base), "\n") {
+		had[strings.TrimSpace(l)] = true
+	}
+	for _, l := range f.Added {
+		t := strings.TrimSpace(l.Text)
+		if strings.HasPrefix(t, "#") || had[t] {
+			continue
+		}
+		if m := pyRiskyCall.FindString(l.Text); m != "" {
+			out = append(out, Finding{Signature: "NEW_RISKY_CALL", File: f.Path, Line: l.N, Detail: strings.TrimSpace(m), Fails: true})
+		}
+	}
+	return append(out, scanAddedLiterals(f, func(t string) bool { return strings.HasPrefix(t, "#") })...)
+}
+
+// scanTemplate is code-scan for hook templates, which write Go into generated
+// files (scanGo does not read generated files' literals): new risky import
+// paths and URL and public IP literals on added lines.
+func scanTemplate(f changedFile) []Finding {
+	var out []Finding
+	for _, l := range f.Added {
+		for _, m := range goRiskyPath.FindAllStringSubmatch(l.Text, -1) {
+			if !bytes.Contains(f.Base, []byte(m[0])) {
+				out = append(out, Finding{Signature: "NEW_RISKY_IMPORT", File: f.Path, Line: l.N, Detail: "import " + m[1], Fails: true})
+			}
+		}
+	}
+	return append(out, scanAddedLiterals(f, func(t string) bool {
+		return strings.HasPrefix(t, "//") || strings.HasPrefix(t, "{{/*") || strings.HasPrefix(t, "{{- /*")
+	})...)
 }
 
 func goSumHashes(b []byte) map[string]string {
@@ -326,8 +457,12 @@ func checkCodeScan(class string, files []changedFile) Check {
 			findings = append(findings, Finding{Signature: "DIFF_UNPARSED", File: f.Path, Fails: true})
 		}
 		switch {
+		case strings.HasPrefix(f.Path, "templates/"):
+			findings = append(findings, scanTemplate(f)...)
 		case strings.HasSuffix(f.Path, ".go"):
 			findings = append(findings, scanGo(f)...)
+		case strings.HasPrefix(f.Path, "test/e2e/") && strings.HasSuffix(f.Path, ".py"):
+			findings = append(findings, scanPython(f)...)
 		case f.Path == "go.sum":
 			findings = append(findings, scanGoSum(f)...)
 		case f.Path == "go.mod":
