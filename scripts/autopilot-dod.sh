@@ -14,7 +14,8 @@
 #                              Prow's checkout HEAD is a merge commit, so it
 #                              is never used as the head.
 #   JOB_SPEC                   Prow's job spec; .refs.pulls[0].author is the
-#                              PR author (required)
+#                              PR author, .refs.org/.refs.repo the controller
+#                              repository (required)
 #   ARTIFACTS                  where the verdict goes (set by Prow)
 #   AUTOPILOT_DOD_CLASS        change class (required)
 #   AUTOPILOT_DOD_WORK_ITEM    ledger key hash (required)
@@ -31,7 +32,12 @@
 #   AUTOPILOT_DOD_PR_BODY_FILE the PR description to scan for leaks (default:
 #                              fetched anonymously from the GitHub API)
 #
-# dod needs no credentials, and this job mounts none.
+# dod itself needs no credentials and the job mounts no secrets, but the build
+# check runs the PR's code (go build/vet/test) as the job's ServiceAccount
+# (pre-submit-service-account, which can write the Prow logs bucket), in the
+# same container that writes the verdict. This job's verdict is therefore
+# advisory: nothing may trust it until the build is sandboxed and the verdict
+# signed.
 set -euo pipefail
 
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -53,12 +59,18 @@ mkdir -p "$ARTIFACTS"
 PR_AUTHOR="$(jq -r '.refs.pulls[0].author // empty' <<<"${JOB_SPEC:-}")" || die "JOB_SPEC is not JSON"
 [ -n "$PR_AUTHOR" ] || die "JOB_SPEC has no PR author"
 PR_NUMBER="$(jq -r '.refs.pulls[0].number // empty' <<<"${JOB_SPEC:-}")"
+# The repository Prow checked out, never a hard-coded org (a fork's Prow).
+ORG="$(jq -r '.refs.org // empty' <<<"${JOB_SPEC:-}")"
+REPO="$(jq -r '.refs.repo // empty' <<<"${JOB_SPEC:-}")"
+name_re='^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$'
+[[ "$ORG" =~ $name_re ]] || die "JOB_SPEC .refs.org ${ORG@Q} is not a GitHub owner"
+[[ "$REPO" =~ $name_re ]] || die "JOB_SPEC .refs.repo ${REPO@Q} is not a GitHub repository"
 
 PR_BODY="${AUTOPILOT_DOD_PR_BODY_FILE:-}"
 if [ -z "$PR_BODY" ]; then
-  [ -n "$PR_NUMBER" ] || die "JOB_SPEC has no PR number"
+  [[ "$PR_NUMBER" =~ ^[0-9]+$ ]] || die "JOB_SPEC has no PR number"
   PR_BODY="$ARTIFACTS/pr-body.md"
-  curl -fsSL "https://api.github.com/repos/aws-controllers-k8s/${SERVICE}-controller/pulls/${PR_NUMBER}" \
+  curl -fsSL --retry 3 "https://api.github.com/repos/${ORG}/${REPO}/pulls/${PR_NUMBER}" \
     | jq -r '.body // ""' > "$PR_BODY" || die "could not read the PR body"
 fi
 
@@ -66,7 +78,7 @@ fi
 make -C "$CODEGEN_DIR" build-ack-generate || die "could not build ack-generate"
 
 args=(autopilot dod
-  --repo-dir "$TARGET_DIR" --repo "aws-controllers-k8s/${SERVICE}-controller" --service "$SERVICE"
+  --repo-dir "$TARGET_DIR" --repo "${ORG}/${REPO}" --service "$SERVICE"
   --base-ref "$PULL_BASE_SHA" --head-ref "$PULL_PULL_SHA" --change-class "$AUTOPILOT_DOD_CLASS"
   --work-item "$AUTOPILOT_DOD_WORK_ITEM"
   --pr-author "$PR_AUTHOR" --bot-login "${AUTOPILOT_DOD_BOT_LOGIN:-ack-bot}"
