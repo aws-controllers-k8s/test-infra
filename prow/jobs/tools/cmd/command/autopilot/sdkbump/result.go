@@ -107,8 +107,13 @@ func marshalResult(workItem, prowJobID string, r Result) ([]byte, error) {
 		return nil, err
 	}
 	b = append(b, '\n')
-	// The Dispatcher's own reader must accept what we write.
-	if _, err := dispatcher.ParseResult(b, workItem); err != nil {
+	// The Dispatcher's own reader must accept what we write. A run with no
+	// work item (started by hand) is read the way read-result reads it.
+	parse := func(b []byte) (dispatcher.RunResult, error) { return dispatcher.ParseResult(b, workItem) }
+	if workItem == "" {
+		parse = dispatcher.ParseResultAny
+	}
+	if _, err := parse(b); err != nil {
 		return nil, err
 	}
 	return b, nil
