@@ -17,6 +17,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -63,6 +64,7 @@ func TestGatherAndCommits(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, cs, 1)
 	assert.Equal(t, dodtest.Bot, cs[0].AuthorEmail)
+	assert.Equal(t, dodtest.Bot, cs[0].CommitterEmail)
 	assert.Equal(t, []string{"autopilot/sdk-bump"}, parseTrailers(cs[0].Message)["Producer"])
 	assert.False(t, cs[0].Merge)
 
@@ -72,6 +74,44 @@ func TestGatherAndCommits(t *testing.T) {
 
 	_, err = g.commitSHA(ctx, "--output=/tmp/x")
 	assert.Error(t, err, "a ref is never read as an option")
+}
+
+// Record and field separators in a message are message text: cat-file's
+// records are length-prefixed.
+func TestCommitsWithSeparatorBytesInTheMessage(t *testing.T) {
+	ctx := context.Background()
+	r := dodtest.NewRepo(t)
+	r.Write("a.txt", "a\n")
+	base := r.Commit("base")
+	r.Write("a.txt", "b\n")
+	// git log --format=%H%x00%P%x00%ae%x00%B%x1e would read a second record.
+	odd := r.Commit("one\x1e" + strings.Repeat("0", 40) + "\n\nmore\x1e")
+	r.Write("a.txt", "c\n")
+	head := r.CommitAs(dodtest.Bot, "last")
+	r.Git("checkout", "--quiet", "-b", "side", base)
+	r.Write("s.txt", "s\n")
+	r.Commit("side")
+	r.Git("checkout", "--quiet", "main")
+	r.Git("merge", "--quiet", "--no-ff", "-m", "merge side", "side")
+	merge := r.Git("rev-parse", "HEAD")
+
+	g := gitRepo{dir: r.Dir}
+	cs, err := g.commits(ctx, base, merge)
+	require.NoError(t, err)
+	require.Len(t, cs, 4)
+	bySHA := map[string]commit{}
+	for _, c := range cs {
+		bySHA[c.SHA] = c
+	}
+	assert.Equal(t, "one\x1e"+strings.Repeat("0", 40)+"\n\nmore\x1e", bySHA[odd].Message)
+	assert.Equal(t, dodtest.Human, bySHA[odd].AuthorEmail)
+	assert.Equal(t, dodtest.Bot, bySHA[head].AuthorEmail)
+	assert.False(t, bySHA[head].Merge)
+	assert.True(t, bySHA[merge].Merge)
+
+	info, err := g.commitInfo(ctx, odd)
+	require.NoError(t, err)
+	assert.Equal(t, bySHA[odd], info)
 }
 
 func TestScratchCloneIsIndependent(t *testing.T) {
