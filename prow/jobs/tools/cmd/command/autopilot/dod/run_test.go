@@ -126,7 +126,9 @@ func TestRunSDKBumpPasses(t *testing.T) {
 	}
 	assert.Equal(t, StatusPass, v.Verdict)
 	assert.Equal(t, f.base, v.Subject.BaseSHA)
+	assert.Equal(t, f.head, v.Subject.HeadSHA)
 	assert.Equal(t, f.repo.Git("rev-parse", f.head+"^{tree}"), v.Subject.HeadTree)
+	assert.Empty(t, v.Inputs.PRBodySHA256, "no PR body given")
 	assert.Equal(t, "file", v.Inputs.CRDCompatSource)
 	assert.Equal(t, "file widgets.json", v.Inputs.SDKModel)
 	assert.Equal(t, f.repo.Git("-C", f.codegen, "rev-parse", "HEAD"), v.Inputs.CodegenSHA)

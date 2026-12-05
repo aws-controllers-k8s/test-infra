@@ -29,6 +29,7 @@ func sampleVerdict() *Verdict {
 		Subject: Subject{
 			Repo: "aws-controllers-k8s/s3-controller", Service: "s3",
 			BaseSHA:  "1111111111111111111111111111111111111111",
+			HeadSHA:  "3333333333333333333333333333333333333333",
 			HeadTree: "2222222222222222222222222222222222222222",
 		},
 		Inputs:       Inputs{ChangeClass: "SDK-bump", WorkItem: "sha256:0123456789abcdef"},
@@ -53,11 +54,13 @@ const sampleGolden = `{
     "repo": "aws-controllers-k8s/s3-controller",
     "service": "s3",
     "base_sha": "1111111111111111111111111111111111111111",
+    "head_sha": "3333333333333333333333333333333333333333",
     "head_tree": "2222222222222222222222222222222222222222"
   },
   "inputs": {
     "change_class": "SDK-bump",
     "work_item": "sha256:0123456789abcdef",
+    "pr_body_sha256": "",
     "codegen_sha": "",
     "runtime_sha": "",
     "crd_compat_source": "",
@@ -145,6 +148,16 @@ func TestParseVerdictRejects(t *testing.T) {
 		_, err := ParseVerdict([]byte(data))
 		assert.Error(t, err, name)
 	}
+}
+
+func TestPRBodyDigestIgnoresTheGateVerdictTrailer(t *testing.T) {
+	body := []byte("Bump the SDK.\n\nProducer: autopilot/sdk-bump\n")
+	d := PRBodyDigest(body)
+	assert.Regexp(t, `^sha256:[0-9a-f]{64}$`, d)
+	assert.Equal(t, d, PRBodyDigest([]byte("Bump the SDK.\r\n\r\nProducer: autopilot/sdk-bump\r\ngate-verdict: sha256:abc\r\n")))
+	assert.NotEqual(t, d, PRBodyDigest([]byte("Bump the SDK, edited.\n\nProducer: autopilot/sdk-bump\n")))
+	assert.Empty(t, PRBodyDigest(nil))
+	assert.Equal(t, Digest(nil), PRBodyDigest([]byte{}))
 }
 
 func TestTrailerValueTakesTheLastTrailerBlock(t *testing.T) {
