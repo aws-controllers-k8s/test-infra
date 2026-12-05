@@ -91,6 +91,9 @@ INFRA_REASONS = frozenset({
     "GATE_ERROR",
     "GATE_ENV",
     "REGEN_ENV_FAILED",
+    "CONTROLLER_CLONE_FAILED",     # triage: the public clone, the SDK
+    "SDK_MODEL_FETCH_FAILED",      # model download, or the Bedrock call
+    "MODEL_CALL_FAILED",
 })
 # roles/e2e.py E2EResult.status values.
 E2E_STATUSES = frozenset({"PASS", "FAIL", "SKIPPED", "NOT_RUN", "ERROR", "NOT_NEEDED"})
