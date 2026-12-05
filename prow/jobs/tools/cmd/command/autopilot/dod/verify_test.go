@@ -92,6 +92,14 @@ func consistentVerdict() *Verdict {
 
 func TestConsistent(t *testing.T) {
 	require.NoError(t, Consistent(consistentVerdict()))
+	// A fixture outside dod: every check passing, through Decide.
+	var all []Check
+	for _, id := range CheckOrder {
+		all = append(all, Check{ID: id, Status: StatusPass})
+	}
+	fixture := Decide(ClassConfigOnly, true, all)
+	fixture.Tool.Name, fixture.Inputs.ChangeClass = ToolName, ClassConfigOnly
+	require.NoError(t, Consistent(&fixture))
 	b, err := Marshal(consistentVerdict())
 	require.NoError(t, err)
 	parsed, err := ParseVerdict(b)
