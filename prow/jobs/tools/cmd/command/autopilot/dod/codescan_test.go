@@ -81,14 +81,48 @@ func TestCodeScanGoModAndSum(t *testing.T) {
 }
 
 func TestCodeScanIAM(t *testing.T) {
-	base := `{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["s3:*"],"Resource":"*"}]}`
-	assert.Empty(t, scanReasons(ClassConfigOnly, edit("config/iam/recommended-inline-policy", base, base+"\n")))
-	wide := `{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["s3:*"],"Resource":"*"},{"Effect":"Allow","Action":"*","Resource":"*"}]}`
-	assert.Equal(t, []string{"IAM_WIDENED"}, scanReasons(ClassConfigOnly, edit("config/iam/recommended-inline-policy", base, wide)))
-	not := `{"Version":"2012-10-17","Statement":[{"Effect":"Allow","NotAction":"iam:*","Resource":"*"}]}`
-	assert.Contains(t, scanReasons(ClassConfigOnly, edit("config/iam/recommended-inline-policy", base, not)), "IAM_NOT_ACTION")
-	assert.Equal(t, []string{"IAM_POLICY_UNPARSEABLE"}, scanReasons(ClassConfigOnly, edit("config/iam/recommended-inline-policy", base, "{")))
-	assert.Equal(t, []string{"IAM_ADMIN_POLICY"}, scanReasons(ClassConfigOnly, edit("config/iam/recommended-policy-arn", "arn:aws:iam::aws:policy/AmazonS3FullAccess\n", "arn:aws:iam::aws:policy/AdministratorAccess\n")))
+	const path = "config/iam/recommended-inline-policy"
+	policy := func(stmts ...string) string {
+		return `{"Version":"2012-10-17","Statement":[` + strings.Join(stmts, ",") + `]}`
+	}
+	base := policy(`{"Effect":"Allow","Action":["s3:GetObject"],"Resource":"*"}`)
+	assert.Empty(t, scanReasons(ClassConfigOnly, edit(path, base, base+"\n")))
+
+	// One more action on "*" for a new field is inventory, not a failure.
+	more := checkCodeScan(ClassConfigOnly, []changedFile{edit(path, base, policy(`{"Effect":"Allow","Action":["s3:GetObject","s3:PutObject"],"Resource":"*"}`))})
+	assert.Equal(t, StatusPass, more.Status)
+	assert.Equal(t, []Finding{{Signature: "IAM_ACTION_ADDED", File: path, Detail: "s3:putobject"}}, more.Findings)
+
+	for name, stmt := range map[string]string{
+		"star action":            `{"Effect":"Allow","Action":"*","Resource":"*"}`,
+		"service star on an arn": `{"Effect":"Allow","Action":"s3:*","Resource":"arn:aws:s3:::*"}`,
+		"iam star":               `{"Effect":"Allow","Action":["iam:*"],"Resource":"arn:aws:iam::*:role/x"}`,
+		"passrole":               `{"Effect":"Allow","Action":"iam:PassRole","Resource":"*"}`,
+		"passrole pattern":       `{"Effect":"Allow","Action":"iam:Pass*","Resource":"*"}`,
+		"assumerole":             `{"Effect":"Allow","Action":"sts:AssumeRole","Resource":"arn:aws:iam::*:role/x"}`,
+	} {
+		assert.Equal(t, []string{"IAM_WIDENED"}, scanReasons(ClassConfigOnly, edit(path, base, policy(`{"Effect":"Allow","Action":["s3:GetObject"],"Resource":"*"}`, stmt))), name)
+	}
+	passConditioned := policy(`{"Effect":"Allow","Action":"iam:PassRole","Resource":"*","Condition":{"StringEquals":{"iam:PassedToService":"lambda.amazonaws.com"}}}`)
+	assert.Empty(t, scanReasons(ClassConfigOnly, edit(path, base, passConditioned)), "PassRole with a Condition")
+	star := policy(`{"Effect":"Allow","Action":["s3:*"],"Resource":"*"}`)
+	assert.Empty(t, scanReasons(ClassConfigOnly, edit(path, star, star+"\n")), "a wide grant the base already has")
+
+	not := policy(`{"Effect":"Allow","NotAction":"iam:*","Resource":"*"}`)
+	assert.Contains(t, scanReasons(ClassConfigOnly, edit(path, base, not)), "IAM_NOT_ACTION")
+	assert.Equal(t, []string{"IAM_POLICY_UNPARSEABLE"}, scanReasons(ClassConfigOnly, edit(path, base, "{")))
+}
+
+func TestCodeScanPolicyARNs(t *testing.T) {
+	const path = "config/iam/recommended-policy-arn"
+	s3Full := "arn:aws:iam::aws:policy/AmazonS3FullAccess\n"
+	for _, p := range []string{"AdministratorAccess", "PowerUserAccess", "IAMFullAccess", "AmazonEC2FullAccess"} {
+		assert.Equal(t, []string{"IAM_ADMIN_POLICY"}, scanReasons(ClassConfigOnly, edit(path, s3Full, s3Full+"arn:aws:iam::aws:policy/"+p+"\n")), p)
+	}
+	assert.Empty(t, scanReasons(ClassConfigOnly, edit(path, s3Full, "arn:aws:iam::aws:policy/AmazonSQSReadOnlyAccess\n"+s3Full)), "the base already lists S3FullAccess")
+	added := checkCodeScan(ClassConfigOnly, []changedFile{edit(path, s3Full, s3Full+"arn:aws:iam::aws:policy/AmazonSQSReadOnlyAccess\n")})
+	assert.Equal(t, StatusPass, added.Status)
+	assert.Equal(t, "IAM_POLICY_ARN_ADDED", added.Findings[0].Signature)
 }
 
 // Binary content cannot be scanned for imports, literals or secrets, so it
