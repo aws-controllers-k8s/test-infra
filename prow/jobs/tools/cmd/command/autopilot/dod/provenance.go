@@ -25,8 +25,18 @@ func firstValue(vs []string) string {
 	return vs[0]
 }
 
-func isBot(c commit, botEmails []string) bool {
-	return slices.ContainsFunc(botEmails, func(e string) bool { return strings.EqualFold(e, c.AuthorEmail) })
+func botEmail(email string, botEmails []string) bool {
+	return slices.ContainsFunc(botEmails, func(e string) bool { return strings.EqualFold(e, email) })
+}
+
+// isBot reports whether a commit's author is a bot email.
+func isBot(c commit, botEmails []string) bool { return botEmail(c.AuthorEmail, botEmails) }
+
+// humanCommit reports whether a person made or rewrote a commit: its author
+// or its committer is not a bot email. Both are set by whoever pushes, so this
+// is a count, not proof of origin.
+func humanCommit(c commit, botEmails []string) bool {
+	return !isBot(c, botEmails) || !botEmail(c.CommitterEmail, botEmails)
 }
 
 // autopilotHead reports whether the PR head claims to be autopilot's: its
@@ -49,8 +59,10 @@ func autopilotPR(prAuthor string, botLogins []string, head commit, botEmails []s
 }
 
 // checkProvenance: a commit by a bot email must carry the
-// trailers for this work item and class (fail closed); any other commit
-// is a human commit, allowed and counted. It returns the human commit count.
+// trailers for this work item and class (fail closed). A commit or
+// merge whose author or committer is not a bot is a human commit, allowed and
+// counted; a bot-authored commit a person rewrote is both. It returns the
+// human commit count.
 func checkProvenance(commits []commit, botEmails []string, workItem, class string) (Check, int) {
 	if len(botEmails) == 0 {
 		return skipCheck(CheckProvenance, "NO_BOT_EMAILS"), 0
@@ -58,16 +70,19 @@ func checkProvenance(commits []commit, botEmails []string, workItem, class strin
 	var findings []Finding
 	humans, bots := 0, 0
 	for _, c := range commits {
-		if c.Merge {
-			continue
-		}
 		short := c.SHA
 		if len(short) > 12 {
 			short = short[:12]
 		}
-		if !isBot(c, botEmails) {
+		if humanCommit(c, botEmails) {
 			humans++
-			findings = append(findings, Finding{Signature: "HUMAN_COMMIT", Detail: "commit " + short})
+			what := "commit "
+			if c.Merge {
+				what = "merge "
+			}
+			findings = append(findings, Finding{Signature: "HUMAN_COMMIT", Detail: what + short})
+		}
+		if c.Merge || !isBot(c, botEmails) {
 			continue
 		}
 		bots++
