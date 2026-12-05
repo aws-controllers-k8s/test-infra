@@ -211,8 +211,9 @@ func judgements(in CardInput) []string {
 	case !in.Deps.Known:
 		add("The server-default dependents could not be read from the ledger, so the merge stays blocked (`autopilot/server-default` fails) until a run can read them.")
 	case in.Deps.Unresolved() > 0:
-		add(fmt.Sprintf("Decide `late_initialize`, `compare.is_ignored` or \"no server default\" for %d new Spec field(s) "+
-			"a read returns (checklist below). Without a decision every existing resource shows a Spec delta after the upgrade.",
+		add(fmt.Sprintf("Decide `compare.is_ignored`, `late_initialize` or \"no server default\" for %d new Spec field(s) "+
+			"a read returns (checklist below). Without a decision every existing resource shows a Spec delta after the upgrade "+
+			"and the controller calls Update, which runs before late initialization.",
 			in.Deps.Unresolved()))
 	}
 	for _, m := range []struct{ name, from, to string }{
@@ -255,8 +256,10 @@ func RenderDependents(d Dependents) string {
 			fmt.Fprintf(&b, "- [x] %s %s (%s): %s\n", code(x.Resource), code(x.FieldPath), code(x.KeyHash), cellReplacer.Replace(x.How))
 			continue
 		}
-		fmt.Fprintf(&b, "- [ ] %s %s (%s, ledger state %s): add `late_initialize` or `compare.is_ignored` for it to generator.yaml "+
-			"as a commit on this branch, or, if it has no server default, comment `/autopilot wontfix %s` on its api-change issue.\n",
+		fmt.Fprintf(&b, "- [ ] %s %s (%s, ledger state %s): add `compare.is_ignored` for it to generator.yaml "+
+			"as a commit on this branch (`late_initialize` counts only when the resource's Update is generated, "+
+			"or with an Update hook when it is hand-written), or, if it has no server default, "+
+			"comment `/autopilot wontfix %s` on its api-change issue.\n",
 			code(x.Resource), code(x.FieldPath), code(x.KeyHash), code(string(x.State)), cellReplacer.Replace(x.KeyHash))
 	}
 	b.WriteString("\nThe boxes come from the ledger and from generator.yaml on this branch; ticking them by hand changes nothing.\n")
