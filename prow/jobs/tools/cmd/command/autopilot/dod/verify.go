@@ -17,18 +17,22 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 )
 
 var (
 	ErrDigestMismatch  = errors.New("the verdict's digest is not the Gate-Verdict value")
 	ErrTreeMismatch    = errors.New("the verdict's head_tree is not the commit's tree")
 	ErrBaseNotAncestor = errors.New("the verdict's base_sha is not an ancestor of the commit")
+	ErrInconsistent    = errors.New("the verdict does not follow from its checks")
 )
 
 // Verify checks a Gate-Verdict value against a verdict file and a commit:
-// the digest matches the exact bytes, the commit has the verdict's head tree,
-// and the verdict's base is an ancestor of the commit (the metrics and, in Phase
-// 5, the Merger).
+// the digest matches the exact bytes, the document is one decide could have
+// written (Consistent), the commit has the verdict's head tree, and the
+// verdict's base is an ancestor of the commit (the metrics and, in Phase 5, the
+// Merger). This shows the three agree; it does not show who wrote the file.
+// That needs VerifySignature, or a trailer only the bot can write.
 func Verify(ctx context.Context, repoDir, commit string, data []byte, want string) (*Verdict, error) {
 	v, err := ParseVerdict(data)
 	if err != nil {
@@ -36,6 +40,9 @@ func Verify(ctx context.Context, repoDir, commit string, data []byte, want strin
 	}
 	if got := Digest(data); got != want {
 		return v, fmt.Errorf("%w: file %s, trailer %s", ErrDigestMismatch, got, want)
+	}
+	if err := Consistent(v); err != nil {
+		return v, err
 	}
 	g := gitRepo{dir: repoDir}
 	tree, err := g.treeSHA(ctx, commit)
@@ -49,4 +56,70 @@ func Verify(ctx context.Context, repoDir, commit string, data []byte, want strin
 		return v, fmt.Errorf("%w: %s", ErrBaseNotAncestor, v.Subject.BaseSHA)
 	}
 	return v, nil
+}
+
+// Consistent errors unless v is what decide writes for its own checks: this
+// tool's name, a gated class, every check in CheckOrder, each check's status
+// and reasons following from its findings, each check's binding flag, and the
+// verdict, reasons, reclassify_to, labels and not_covered recomputed. A
+// hand-written "pass" with no checks fails here; a fully forged document does
+// not, which is what the signature is for.
+func Consistent(v *Verdict) error {
+	bad := func(format string, args ...any) error {
+		return fmt.Errorf("%w: %s", ErrInconsistent, fmt.Sprintf(format, args...))
+	}
+	if v.Tool.Name != ToolName {
+		return bad("tool %q", v.Tool.Name)
+	}
+	if !validClass(v.Inputs.ChangeClass) {
+		return bad("change_class %q", v.Inputs.ChangeClass)
+	}
+	if len(v.Checks) != len(CheckOrder) {
+		return bad("%d checks, want %d", len(v.Checks), len(CheckOrder))
+	}
+	checks := make([]Check, len(v.Checks))
+	provBinds := false
+	for i, c := range v.Checks {
+		if c.ID != CheckOrder[i] {
+			return bad("check %d is %q, want %q", i, c.ID, CheckOrder[i])
+		}
+		if c.ID == CheckProvenance {
+			provBinds = c.Binding
+		}
+		var want Check
+		switch c.Status {
+		case StatusSkip:
+			want = Check{ID: c.ID, Status: StatusSkip, Reasons: c.Reasons}
+			if len(c.Reasons) != 1 || len(c.Findings) != 0 {
+				return bad("skipped check %s", c.ID)
+			}
+		case StatusPass, StatusFail:
+			want = newCheck(c.ID, slices.Clone(c.Findings))
+		default:
+			return bad("check %s status %q", c.ID, c.Status)
+		}
+		if want.Status != c.Status || !slices.Equal(sortedUnique(want.Reasons), sortedUnique(c.Reasons)) {
+			return bad("check %s: status or reasons do not follow from its findings", c.ID)
+		}
+		checks[i] = c
+	}
+	d := decide(v.Inputs.ChangeClass, provBinds, checks)
+	for i := range checks {
+		if checks[i].Binding != v.Checks[i].Binding {
+			return bad("check %s binding", checks[i].ID)
+		}
+	}
+	switch {
+	case d.Verdict != v.Verdict:
+		return bad("verdict %s, its checks give %s", v.Verdict, d.Verdict)
+	case !slices.Equal(sortedUnique(d.Reasons), sortedUnique(v.Reasons)):
+		return bad("reasons")
+	case d.ReclassifyTo != v.ReclassifyTo:
+		return bad("reclassify_to %q, its checks give %q", v.ReclassifyTo, d.ReclassifyTo)
+	case !slices.Equal(sortedUnique(d.Labels), sortedUnique(v.Labels)):
+		return bad("labels")
+	case !slices.Equal(sortedUnique(d.NotCovered), sortedUnique(v.NotCovered)):
+		return bad("not_covered")
+	}
+	return nil
 }
