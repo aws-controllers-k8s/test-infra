@@ -25,6 +25,7 @@ from __future__ import annotations
 import asyncio
 import io
 import os
+import re
 import shutil as _sh
 import subprocess
 import sys
@@ -1987,7 +1988,9 @@ elif "-F" in args:
 with open(os.environ["FAKE_GH_LOG"], "a") as f:
     f.write(json.dumps(entry) + "\n")
 cmd = args[:2]
-if cmd == ["repo", "fork"]:
+if cmd == ["api", "user"]:
+    print("ack-bot 82905295")
+elif cmd == ["repo", "fork"]:
     subprocess.run(["git", "clone", "--quiet", os.environ["FAKE_FORK"], "s3-controller"], check=True)
 elif cmd == ["pr", "list"]:
     print(os.environ.get("FAKE_PR_LIST", ""))
@@ -1995,6 +1998,22 @@ elif cmd == ["pr", "view"]:
     print(os.environ.get("FAKE_PR_BODY", ""))
 elif cmd == ["pr", "create"]:
     print("https://github.com/aws-controllers-k8s/s3-controller/pull/9")
+'''
+
+# The fake `go`: `go build ... -o <bin> ./prow/jobs/tools/cmd` writes a fake
+# preflight to <bin> (FAKE_GO_BUILD=fail fails the build). The fake preflight
+# logs its argv to FAKE_PREFLIGHT_LOG and exits FAKE_PREFLIGHT_EXIT (default 0).
+_FAKE_GO = r'''#!/bin/sh
+[ "$1" = build ] || exit 3
+[ "${FAKE_GO_BUILD:-}" = fail ] && exit 1
+out=""
+while [ $# -gt 0 ]; do
+  [ "$1" = -o ] && out="$2"
+  shift
+done
+[ -n "$out" ] || exit 3
+printf '%s\n' '#!/bin/sh' 'printf "%s\\n" "$*" >> "$FAKE_PREFLIGHT_LOG"' 'exit "${FAKE_PREFLIGHT_EXIT:-0}"' > "$out"
+chmod 755 "$out"
 '''
 
 # The fake workflow run (`python -m workflows`), by FAKE_WORKFLOW: "change"
@@ -2050,13 +2069,14 @@ def test_prow_job_offline():
                 f'[url "{fork}"]\n\tinsteadOf = https://github.com/ack-bot/s3-controller.git\n')
             (bin_dir / "gh").write_text(_FAKE_GH.replace("/usr/bin/env python3", sys.executable))
             (bin_dir / "attribution-gen").write_text("#!/bin/sh\nexit 0\n")
+            (bin_dir / "go").write_text(_FAKE_GO)
             (d / "fake_workflow.py").write_text(_FAKE_WORKFLOW)
             (bin_dir / "python").write_text(
                 f'#!/bin/sh\nif [ "$1" = -m ] && [ "$2" = workflows ]; then exec "{sys.executable}" '
                 f'"{d}/fake_workflow.py"; fi\nexec "{sys.executable}" "$@"\n')
             for f in bin_dir.iterdir():
                 f.chmod(0o755)
-            gh_log = d / "gh.log"
+            gh_log, preflight_log = d / "gh.log", d / "preflight.log"
             env = {
                 "PATH": f"{bin_dir}:{os.environ['PATH']}",
                 "HOME": str(home),
@@ -2070,6 +2090,8 @@ def test_prow_job_offline():
                 "RUN_E2E": "false",
                 "PROW_JOB_ID": "job-1",
                 "FAKE_GH_LOG": str(gh_log),
+                "FAKE_PREFLIGHT_LOG": str(preflight_log),
+                "TEST_INFRA_DIR": str(d),
                 "FAKE_FORK": str(fork),
                 "FAKE_WORKFLOW": workflow,
                 **(env_extra or {}),
@@ -2079,6 +2101,9 @@ def test_prow_job_offline():
             res_path = d / "artifacts" / "agent-result.json"
             doc = json.loads(res_path.read_text()) if res_path.exists() else None
             calls = [json.loads(l) for l in gh_log.read_text().splitlines()] if gh_log.exists() else []
+            # The preflight's runs, as gh-style entries.
+            calls += [{"args": ["preflight"], "argv": l} for l in preflight_log.read_text().splitlines()] \
+                if preflight_log.exists() else []
             pushed = subprocess.run(["git", "--git-dir", str(fork), "log", "--format=%B", "-1",
                                      "s3-add-Bucket-Spec.Name"], capture_output=True, text=True)
             if proc.returncode not in (0, 1, 2):
@@ -2092,6 +2117,13 @@ def test_prow_job_offline():
 
     def gh_cmds(calls):
         return [c["args"][:2] for c in calls]
+
+    def issue_api(calls):
+        """The gh api calls other than the identity lookup (GET /user)."""
+        return [c for c in calls if c["args"][:1] == ["api"] and c["args"][1:2] != ["user"]]
+
+    def preflights(calls):
+        return [c["argv"] for c in calls if c["args"] == ["preflight"]]
 
     field_args = ("--service", "s3", "--resource", "Bucket", "--field", "Spec.Name")
     dispatcher_args = (*field_args, "--work-item", work_item, "--change-class", "config-only")
@@ -2113,8 +2145,9 @@ def test_prow_job_offline():
     check("human exit", proc.returncode, 0)
     check("human result", ending(doc), ("pr_opened", "", new_pr, ""))
     check("human commit has no trailers", "Producer:" in (pushed or ""), False)
-    check("human gh calls", gh_cmds(calls), [["auth", "setup-git"], ["repo", "fork"], ["repo", "sync"],
-                                             ["pr", "list"], ["pr", "create"]])
+    check("human gh calls", gh_cmds(calls), [["api", "user"], ["auth", "setup-git"], ["repo", "fork"],
+                                             ["repo", "sync"], ["pr", "list"], ["pr", "create"]])
+    check("human run has no preflight", preflights(calls), [])
 
     # A Dispatcher run adds the trailers to the commit and the body.
     proc, doc, calls, pushed = run("dispatcher", *dispatcher_args)
@@ -2123,15 +2156,31 @@ def test_prow_job_offline():
     create = next(c for c in calls if c["args"][:2] == ["pr", "create"])
     check("dispatcher body trailers", create["file"].endswith(
         f"Adds the field.\n\nProducer: autopilot/add-field\nWork-Item: {work_item}\nChange-Class: config-only\n"), True)
+    check("dispatcher opens a draft", "--draft" in create["args"], True)
+    ran = preflights(calls)
+    check("dispatcher runs the preflight once", len(ran), 1)
+    check("preflight checks HEAD against the synced main",
+          all(a in ran[0] for a in ("autopilot preflight", "--head-ref HEAD", "--change-class config-only",
+                                    "--pr-body-file")), True)
+    check("preflight base is a commit", re.search(r"--base-ref [0-9a-f]{40} ", ran[0]) is not None, True)
+
+    # The preflight blocks the push (exit 1), cannot decide (exit 2), or
+    # cannot be built: nothing reaches the fork.
+    for label, extra, reason in (("blocks", {"FAKE_PREFLIGHT_EXIT": "1"}, "PREFLIGHT_FAILED"),
+                                 ("undecided", {"FAKE_PREFLIGHT_EXIT": "2"}, "PREFLIGHT_UNAVAILABLE"),
+                                 ("unbuildable", {"FAKE_GO_BUILD": "fail"}, "PREFLIGHT_UNAVAILABLE")):
+        proc, doc, calls, pushed = run("preflight " + label, *dispatcher_args, env_extra=extra)
+        check(f"preflight {label}", (proc.returncode, ending(doc)), (1, ("failed", reason, "", work_item)))
+        check(f"preflight {label} pushes nothing", (pushed, ["pr", "create"] in gh_cmds(calls)), (None, False))
 
     # No change: a Dispatcher run goes to a person; a /agent run says so on its issue.
     proc, doc, calls, _ = run("no change dispatcher", *dispatcher_args, workflow="none")
     check("no change dispatcher", (proc.returncode, ending(doc)), (1, ("needs_human", "NO_CODE_CHANGE", "", work_item)))
-    check("no change dispatcher comments nowhere", ["api"] in [c["args"][:1] for c in calls], False)
+    check("no change dispatcher comments nowhere", issue_api(calls), [])
     issue = {"ISSUE_NUMBER": "7", "REPO_OWNER": "aws-controllers-k8s", "REPO_NAME": "community"}
     proc, doc, calls, _ = run("no change human", *field_args, workflow="none", env_extra=issue)
     check("no change human", (proc.returncode, ending(doc)), (0, ("completed_no_change", "NO_CODE_CHANGE", "", "")))
-    comment = [c for c in calls if c["args"][:1] == ["api"]]
+    comment = issue_api(calls)
     check("no change human comment", [c["args"][1] for c in comment],
           ["repos/aws-controllers-k8s/community/issues/7/comments"])
     check("no change comment names the job", "job-1" in comment[0]["args"][-1], True)
@@ -2144,6 +2193,8 @@ def test_prow_job_offline():
     check("reuse owned result", (proc.returncode, ending(doc)), (0, ("pr_opened", "", old_pr, work_item)))
     check("reuse owned edits", (["pr", "edit"] in gh_cmds(calls), ["pr", "comment"] in gh_cmds(calls),
                                 ["pr", "create"] in gh_cmds(calls)), (True, False, False))
+    check("reuse owned goes back to draft", ["pr", "ready"] in gh_cmds(calls) and
+          "--undo" in next(c for c in calls if c["args"][:2] == ["pr", "ready"])["args"], True)
     for label, args, body in (("human run", field_args, owned),
                               ("human body", dispatcher_args, "A maintainer's text."),
                               ("other item", dispatcher_args, owned.replace(work_item, "sha256:ffffffffffffffff"))):
