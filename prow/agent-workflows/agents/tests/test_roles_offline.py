@@ -1850,10 +1850,13 @@ def test_infra_reasons():
     # Every `set_result failed <REASON>` in prow-job.sh and every literal
     # failed reason in the harness is in the fixture, so a new one is a
     # deliberate choice between back-off and an immediate retry.
-    script = (_PKG_ROOT / "prow-job.sh").read_text()
+    script = (_PKG_ROOT / "prow-job.sh").read_text() + (_PKG_ROOT / "triage-job.sh").read_text()
     harness = (_PKG_ROOT / "workflows" / "ack_workflow.py").read_text()
     written = set(re.findall(r"set_result failed ([A-Z][A-Z0-9_]*)", script))
     written |= set(re.findall(r'outcome="failed", reason="([A-Z][A-Z0-9_]*)"\)', harness))
+    triage = (_PKG_ROOT / "workflows" / "triage.py").read_text()
+    written |= set(re.findall(r'_record\("failed", "([A-Z][A-Z0-9_]*)"', triage))
+    check("triage failed reasons found", {"CONTROLLER_CLONE_FAILED", "MODEL_CALL_FAILED"} <= written, True)
     written |= {"JOB_INCOMPLETE", "MODEL_UNAVAILABLE", "HARNESS_ERROR"}
     written |= {"E2E_" + s for s in result.E2E_STATUSES if s not in ("PASS", "NOT_NEEDED")}
     check("every written reason is classified", sorted(written - set(want["infra"]) - set(want["work"])), [])
