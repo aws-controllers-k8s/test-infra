@@ -96,9 +96,12 @@ type Inputs struct {
 	WorkItem    string `json:"work_item"`
 	// PRBodySHA256 is PRBodyDigest of the PR body leak-inventory scanned,
 	// "" when none was given.
-	PRBodySHA256    string   `json:"pr_body_sha256"`
-	CodegenSHA      string   `json:"codegen_sha"`
-	RuntimeSHA      string   `json:"runtime_sha"`
+	PRBodySHA256 string `json:"pr_body_sha256"`
+	CodegenSHA   string `json:"codegen_sha"`
+	RuntimeSHA   string `json:"runtime_sha"`
+	// IgnoreLoader is IgnoreLoader(): the code-generator version
+	// ignore-effective loads models with, which can differ from codegen_sha.
+	IgnoreLoader    string   `json:"ignore_loader"`
 	CRDCompatSource string   `json:"crd_compat_source"`
 	CRDCompatSHA256 string   `json:"crd_compat_sha256"`
 	SDKModel        string   `json:"sdk_model"`

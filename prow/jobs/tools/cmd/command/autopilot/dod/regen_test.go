@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -184,4 +185,30 @@ func TestRegenKeepsTheMetadataForMake(t *testing.T) {
 	}
 	c := checkRegen(context.Background(), s, head, regenOptions{Service: "widget", CodegenDir: t.TempDir(), Run: run, Log: &bytes.Buffer{}})
 	assert.Equal(t, StatusPass, c.Status, "%+v", c.Findings)
+}
+
+// regenIgnored copies verify-code-gen.sh's filter_patterns_for_file; this
+// keeps the two in step.
+func TestRegenFilterMatchesVerifyCodeGen(t *testing.T) {
+	sh, err := os.ReadFile("../../../../../../../cd/scripts/verify-code-gen.sh")
+	require.NoError(t, err)
+	body := string(sh)
+	start := strings.Index(body, "filter_patterns_for_file() {")
+	require.GreaterOrEqual(t, start, 0)
+	body = body[start:]
+	body = body[:strings.Index(body, "\n}\n")]
+	arm := regexp.MustCompile(`(?m)^\s*([A-Za-z0-9._-]+)\)\s*\n\s*echo '([^']*)'`)
+	got := map[string]string{}
+	for _, m := range arm.FindAllStringSubmatch(body, -1) {
+		got[m[1]] = "^[+-].*" + m[2]
+	}
+	want := map[string]string{}
+	for k, re := range regenIgnored {
+		want[k] = re.String()
+	}
+	assert.Equal(t, want, got)
+}
+
+func TestIgnoreLoaderNamesCodeGenerator(t *testing.T) {
+	assert.Regexp(t, `^(github.com/aws-controllers-k8s/code-generator@\S+|unknown)$`, IgnoreLoader())
 }

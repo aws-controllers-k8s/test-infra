@@ -63,6 +63,7 @@ const sampleGolden = `{
     "pr_body_sha256": "",
     "codegen_sha": "",
     "runtime_sha": "",
+    "ignore_loader": "",
     "crd_compat_source": "",
     "crd_compat_sha256": "",
     "sdk_model": "",
