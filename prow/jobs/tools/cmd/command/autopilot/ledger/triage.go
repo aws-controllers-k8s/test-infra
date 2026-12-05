@@ -76,6 +76,10 @@ const (
 	// codes (result.py TRIAGE_MAX_REFS).
 	MaxEvidenceRefs = 16
 	maxTriageRuns   = 1000
+	// MaxTriageRounds bounds Triage.Rounds: how many times infrastructure
+	// failures may use up the runs before Failed holds the item (the same
+	// as for a workflow item's generations).
+	MaxTriageRounds = 3
 )
 
 var (
@@ -97,14 +101,22 @@ type Triage struct {
 	// different value means the detector reclassified the item: the record
 	// is stale and starts over.
 	Input string `json:"input"`
-	// Runs counts the runs started for Input. Launches counts every run in
-	// this generation and numbers their launch ids, so ids never repeat.
+	// Runs counts the runs started for Input in this round (see Rounds).
+	// Launches counts every run in this generation and numbers their launch
+	// ids, so ids never repeat.
 	Runs     int `json:"runs"`
 	Launches int `json:"launches"`
 	// Claim is the triage run in flight.
 	Claim *Claim `json:"claim,omitempty"`
 	// Failed is set when no run is left for Input: the last failure's reason.
-	Failed   string          `json:"failed,omitempty"`
+	Failed string `json:"failed,omitempty"`
+	// NotBefore (RFC 3339 UTC) is the earliest time the next triage run may
+	// start: the back-off after an infrastructure failure. Never beside a
+	// claim, a failure or a proposal.
+	NotBefore string `json:"not_before,omitempty"`
+	// Rounds counts the times infrastructure failures used up the runs and
+	// triage was opened again with fresh runs (at most MaxTriageRounds).
+	Rounds   int             `json:"rounds,omitempty"`
 	Proposal *TriageProposal `json:"proposal,omitempty"`
 	Review   *TriageReview   `json:"review,omitempty"`
 	// Log is every triage event, oldest first: the TriageAcceptRate record.
@@ -183,6 +195,7 @@ func (t *Triage) Restart(input, ts string) {
 		id = t.Claim.LaunchID
 	}
 	t.Input, t.Runs, t.Claim, t.Failed, t.Proposal, t.Review = input, 0, nil, "", nil, nil
+	t.NotBefore, t.Rounds = "", 0
 	t.AppendLog(TriageEvent{TS: ts, Event: TriageStale, LaunchID: id})
 }
 
@@ -260,6 +273,17 @@ func lintTriage(w *WorkItem) []string {
 	}
 	if t.Failed != "" && !reasonCodeRE.MatchString(t.Failed) {
 		bad("failed %q is not a SCREAMING_SNAKE reason", t.Failed)
+	}
+	if t.Rounds < 0 || t.Rounds > MaxTriageRounds {
+		bad("rounds=%d out of range (at most %d)", t.Rounds, MaxTriageRounds)
+	}
+	if t.NotBefore != "" {
+		if !utcRFC3339(t.NotBefore) {
+			bad("not_before %q is not RFC 3339 UTC", t.NotBefore)
+		}
+		if t.Claim != nil || t.Failed != "" || t.Proposal != nil {
+			bad("not_before only on a triage waiting for its next run")
+		}
 	}
 	if c := t.Claim; c != nil {
 		if !ours(c.LaunchID) || c.Workflow != "triage" {

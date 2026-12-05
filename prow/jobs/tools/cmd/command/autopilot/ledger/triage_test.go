@@ -82,6 +82,15 @@ func TestTriageLaunchIDAndInput(t *testing.T) {
 	assert.NotEqual(t, in, TriageInput(w), "so does a changed server-default mark")
 }
 
+func TestTriageRestartClearsTheBackOff(t *testing.T) {
+	tr := &Triage{Mode: TriageModeAPI, Runs: 1, Launches: 5, Rounds: 2, NotBefore: "2026-11-12T10:00:00Z"}
+	tr.Restart("sha256:0123456789abcdef", "2026-11-12T09:00:00Z")
+	assert.Equal(t, 0, tr.Runs)
+	assert.Equal(t, 0, tr.Rounds)
+	assert.Empty(t, tr.NotBefore)
+	assert.Equal(t, 5, tr.Launches)
+}
+
 func TestCleanTriageText(t *testing.T) {
 	assert.Equal(t, "a b c", CleanTriageText(" a\n\tb\x07  c ", 100))
 	assert.Equal(t, "ok", CleanTriageText("ok\xff", 100), "invalid UTF-8 is dropped")
@@ -117,6 +126,10 @@ func TestLintTriageRules(t *testing.T) {
 		"input":            {func(w *WorkItem) { w.Triage.Input = "x" }, `input "x"`},
 		"runs":             {func(w *WorkItem) { w.Triage.Runs = 2 }, "runs=2 launches=1"},
 		"failed":           {func(w *WorkItem) { w.Triage.Failed = "not snake" }, `failed "not snake"`},
+		"rounds":           {func(w *WorkItem) { w.Triage.Rounds = MaxTriageRounds + 1 }, "rounds=4 out of range"},
+		"not_before form":  {func(w *WorkItem) { w.Triage.NotBefore = "tomorrow" }, `not_before "tomorrow"`},
+		"not_before beside a proposal": {func(w *WorkItem) { w.Triage.NotBefore = "2026-11-12T10:00:00Z" },
+			"not_before only on a triage waiting"},
 		"claim beside proposal": {func(w *WorkItem) {
 			w.Triage.Claim = &Claim{LaunchID: w.Triage.Proposal.LaunchID, Workflow: "triage", TS: "2026-11-12T09:00:00Z", Deadline: "2026-11-12T09:30:00Z"}
 		}, "beside a proposal"},

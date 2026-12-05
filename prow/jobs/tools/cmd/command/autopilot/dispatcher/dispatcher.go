@@ -101,7 +101,7 @@ func Tick(ctx context.Context, cfg Config, items map[string]*ledger.WorkItem) Re
 	res.Problems = append(res.Problems, reconcileTriage(ctx, items, launcher, p, cfg.Now)...)
 	if p.Switches.AbortInflight {
 		res.Problems = append(res.Problems, abortInflight(ctx, items, launcher, ts)...)
-		res.Problems = append(res.Problems, abortInflightTriage(ctx, items, launcher, p, ts)...)
+		res.Problems = append(res.Problems, abortInflightTriage(ctx, items, launcher, p, cfg.Now)...)
 	}
 	res.Skipped = applyTriageCommands(items, cfg.TriageCommands, ts)
 	res.Held = route(items, ts)
@@ -183,7 +183,11 @@ func Tick(ctx context.Context, cfg Config, items map[string]*ledger.WorkItem) Re
 	// The triage lane: tool-less runs that only propose.
 	tpicks, twaits := scheduleTriageWith(items, p, cfg.Now, triageOrphans, adopt)
 	for _, c := range twaits {
-		res.Waiting = append(res.Waiting, Wait{Key: c.item.Key, KeyHash: c.item.KeyHash, Cap: c.cap})
+		wt := Wait{Key: c.item.Key, KeyHash: c.item.KeyHash, Cap: c.cap}
+		if c.cap == CapRetryBackoff {
+			wt.Until = c.item.Triage.NotBefore
+		}
+		res.Waiting = append(res.Waiting, wt)
 	}
 	for _, c := range tpicks {
 		w := c.item
