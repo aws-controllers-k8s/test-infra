@@ -98,8 +98,8 @@ func TestReconcileTriageRetriesThenFails(t *testing.T) {
 	assert.Equal(t, "TRIAGE_FAILED MODEL_CALL_FAILED", last(w).Reason)
 	assert.True(t, triageCandidate(w))
 
-	triaging(w)
-	reconcileTriageWith(t, w, &failed, "2026-11-12T09:00:00Z")
+	triagingAt(w, "2026-11-12T09:10:00Z")
+	reconcileTriageWith(t, w, &failed, "2026-11-12T09:20:00Z")
 	assert.Equal(t, "MODEL_CALL_FAILED", w.Triage.Failed, "runs exhausted")
 	assert.False(t, triageCandidate(w))
 }

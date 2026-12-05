@@ -38,7 +38,8 @@ func TestRouteTriageHolds(t *testing.T) {
 	edited.History = append(edited.History, ledger.Transition{TS: t0, To: ledger.Queued, By: "hand-edit"})
 	editedPending := proposed(t, needsConfig(key("H"), "config-only", "create-only"), ledger.DecisionFieldConfig)
 	editedPending.State = ledger.Queued
-	editedPending.History = append(editedPending.History, ledger.Transition{TS: t0, To: ledger.Queued, By: "hand-edit"})
+	// After the proposal (09:00), before the route (replyTS).
+	editedPending.History = append(editedPending.History, ledger.Transition{TS: "2026-11-12T09:10:00Z", To: ledger.Queued, By: "hand-edit"})
 	bareTriaged := needsConfig(key("I"), "config-only", "create-only")
 	bareTriaged.State = ledger.Triaged
 	bareTriaged.History = append(bareTriaged.History, ledger.Transition{TS: t0, To: ledger.Triaged, By: "hand-edit"})
