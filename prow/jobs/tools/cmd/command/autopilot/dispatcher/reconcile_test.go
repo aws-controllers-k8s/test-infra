@@ -576,6 +576,40 @@ func TestReconcileLLMDecisionsEscalate(t *testing.T) {
 	}
 }
 
+// TestReconcileRoutesStatusProblems: a job Prow could not run, or one whose
+// pod left no file, backs off (now is 09:00, so run 2 waits until 10:00); a
+// file the run wrote but reconcile cannot use is retried at once; a schema
+// this Dispatcher cannot read escalates.
+func TestReconcileRoutesStatusProblems(t *testing.T) {
+	for name, tc := range map[string]struct {
+		st        *Status
+		state     ledger.State
+		reason    string
+		notBefore string
+	}{
+		"job errored":      {&Status{Phase: PhaseFinished, Job: JobErrored}, ledger.Queued, "RETRY INFRA_JOB_ERROR", "2026-11-12T10:00:00Z"},
+		"no problem given": {&Status{Phase: PhaseFinished, Job: JobFailed}, ledger.Queued, "RETRY INFRA_NO_VERDICT", "2026-11-12T10:00:00Z"},
+		"unlocatable":      {&Status{Phase: PhaseFinished, Job: JobSucceeded, Problem: ProblemResultUnlocatable}, ledger.Queued, "RETRY RESULT_UNLOCATABLE", "2026-11-12T10:00:00Z"},
+		"missing":          {&Status{Phase: PhaseFinished, Job: JobFailed, Problem: ProblemResultMissing}, ledger.Queued, "RETRY RESULT_MISSING", "2026-11-12T10:00:00Z"},
+		"invalid":          {&Status{Phase: PhaseFinished, Job: JobSucceeded, Problem: ProblemResultInvalid}, ledger.Queued, "RETRY RESULT_INVALID", ""},
+		"too large":        {&Status{Phase: PhaseFinished, Job: JobSucceeded, Problem: ProblemResultTooLarge}, ledger.Queued, "RETRY RESULT_TOO_LARGE", ""},
+		"other job":        {&Status{Phase: PhaseFinished, Job: JobSucceeded, Problem: ProblemResultForOtherJob}, ledger.Queued, "RETRY RESULT_FOR_OTHER_JOB", ""},
+		"other workflow":   {&Status{Phase: PhaseFinished, Job: JobFailed, Problem: ProblemResultForOtherWorkflow}, ledger.Queued, "RETRY RESULT_FOR_OTHER_WORKFLOW", ""},
+		"schema":           {&Status{Phase: PhaseFinished, Job: JobSucceeded, Problem: ProblemResultSchema}, ledger.Escalated, "RESULT_SCHEMA_UNSUPPORTED", ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w, problems := runWith(t, 1, 3, tc.st)
+			assert.Empty(t, problems)
+			assert.Equal(t, tc.state, w.State)
+			assert.Equal(t, tc.reason, last(w).Reason)
+			assert.Equal(t, tc.notBefore, w.NotBefore)
+			if tc.state == ledger.Escalated {
+				assert.Equal(t, &ledger.Verdict{Outcome: OutcomeNeedsHuman, Reason: "RESULT_SCHEMA_UNSUPPORTED"}, w.Verdict)
+			}
+		})
+	}
+}
+
 func TestReconcileAbortsLiveOverdueRuns(t *testing.T) {
 	w := running(item(bumpKey, "SDK-bump", ledger.Queued), "2026-11-12T02:00:00Z", 1, 3)
 	f := &fakeLauncher{statuses: map[string]Status{w.Claim.LaunchID: {Phase: PhaseRunning}}}

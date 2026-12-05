@@ -126,6 +126,10 @@ The agents share the pod and can write `agent-result.json`. The Dispatcher:
 - never lets an LLM run (add-field, add-resource) close its finding: its
   `completed_no_change`, `needs_human` or `wont_fix:*` goes to ESCALATED for a
   person, whatever the exit state, and is not retried;
+- retries a file it cannot use (too large, invalid, another job's) at once,
+  as a run's own failure, so it counts against `max_runs_per_item` with no
+  back-off; only a missing file or a job Prow could not run backs off, and a
+  newer schema escalates as `RESULT_SCHEMA_UNSUPPORTED`;
 - keeps only token-shaped reasons and PR links in the item's repo.
 
 Residual: an agent can still make a failed run look like a different failure,
