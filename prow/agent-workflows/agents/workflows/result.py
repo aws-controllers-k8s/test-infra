@@ -80,6 +80,15 @@ INFRA_REASONS = frozenset({
     "MISSING_CHECKOUT",
     "MODEL_UNAVAILABLE",           # the model service throttling or down,
     "HARNESS_ERROR",               # or any other harness exception
+    "GITHUB_READ_FAILED",          # sdk-bump (Go, autopilot/sdkbump): GitHub,
+    "FETCH_FAILED",                # git and the job's checkout, a module
+    "PR_UPDATE_FAILED",            # download, the gate failing to run or
+    "CHECKOUT_UNREADABLE",         # failing only on its environment
+    "DIRTY_CHECKOUT",
+    "COMMIT_FAILED",
+    "GO_GET_FAILED",
+    "GATE_ERROR",
+    "GATE_ENV",
 })
 # roles/e2e.py E2EResult.status values.
 E2E_STATUSES = frozenset({"PASS", "FAIL", "SKIPPED", "NOT_RUN", "ERROR", "NOT_NEEDED"})
