@@ -103,9 +103,9 @@ func TestGateOutcomes(t *testing.T) {
 		reason     string
 	}{
 		"reclassify escalates": {dod.StatusFail, "hand-written-code", []string{"path-allowlist:PATH_NOT_ALLOWED"}, ledger.Escalated, "GATE_RECLASSIFY_HAND_WRITTEN_CODE"},
-		"env retries":          {dod.StatusFail, "", []string{"regen-clean:REGEN_FAILED"}, ledger.Gating, ""},
+		"env retries":          {dod.StatusFail, "", []string{"regen-clean:REGEN_FAILED"}, ledger.RetryEnv, "GATE_ENV"},
 		// A pod that cannot sandbox the build never passes.
-		"no sandbox env retries": {dod.StatusFail, "", []string{"build:BUILD_SANDBOX_FAILED"}, ledger.Gating, ""},
+		"no sandbox env retries": {dod.StatusFail, "", []string{"build:BUILD_SANDBOX_FAILED"}, ledger.RetryEnv, "GATE_ENV"},
 		"product fail retries":   {dod.StatusFail, "", []string{"build:BUILD_FAILED"}, ledger.Queued, "RETRY GATE_FAILED"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -125,7 +125,15 @@ func TestGateOutcomes(t *testing.T) {
 func TestGateEnvFailureLaunchesADodJob(t *testing.T) {
 	w, gh, l := bumpGating(t, dod.StatusFail, "", "regen-clean:REGEN_FAILED")
 	items := ledgerOf(w)
-	gate(context.Background(), items, testEnv(gh, l, true))
+	e := testEnv(gh, l, true)
+	gate(context.Background(), items, e)
+	assert.Equal(t, ledger.RetryEnv, w.State)
+	assert.Empty(t, l.launched, "the first env retry waits 1h")
+	e = at(e, e.now.Add(59*time.Minute))
+	gate(context.Background(), items, e)
+	assert.Empty(t, l.launched)
+	e = at(e, e.now.Add(time.Minute))
+	gate(context.Background(), items, e)
 	require.Len(t, l.launched, 1)
 	req := l.launched[0]
 	assert.Equal(t, dodWorkflow, req.Workflow)
@@ -148,20 +156,52 @@ func TestGateEnvRetriesAreCapped(t *testing.T) {
 	}
 }
 
+// testGateEnvRetriesAreCapped: two env retries per head, 1h then 4h after
+// the failure; then infraRetry requeues the item with a
+// back-off, or a PR a person changed escalates.
 func testGateEnvRetriesAreCapped(t *testing.T, reason string) {
-	w, gh, l := bumpGating(t, dod.StatusFail, "", reason)
-	e := testEnv(gh, l, true)
-	gate(context.Background(), ledgerOf(w), e) // d1, retry 1
-	for i := 0; i < 2; i++ {
-		id := w.Claim.LaunchID
-		l.statuses[id] = Status{Phase: PhaseFinished, Job: JobFailed}
-		l.verdicts[id] = l.verdicts[w.Links.ProwJobs[0]]
-		l.sigs[id] = signFor(t, l.verdicts[id])
-		gate(context.Background(), ledgerOf(w), e)
+	for _, pinned := range []bool{false, true} {
+		w, gh, l := bumpGating(t, dod.StatusFail, "", reason)
+		if pinned {
+			w.Review = &ledger.Review{Number: 7, Author: "ack-bot", PinnedHumanMerge: true, WouldMerge: ledger.WouldMergeNo, HumanCommits: 1}
+		}
+		e := testEnv(gh, l, true)
+		items := ledgerOf(w)
+		gate(context.Background(), items, e) // RETRY_ENV
+		for i, wait := range []time.Duration{time.Hour, 4 * time.Hour} {
+			require.Equal(t, ledger.RetryEnv, w.State)
+			e = at(e, e.now.Add(wait-time.Minute))
+			gate(context.Background(), items, e)
+			require.Len(t, l.launched, i, "waits %s", wait)
+			e = at(e, e.now.Add(time.Minute))
+			gate(context.Background(), items, e) // d<i+1>
+			require.Len(t, l.launched, i+1)
+			id := w.Claim.LaunchID
+			l.statuses[id] = Status{Phase: PhaseFinished, Job: JobFailed}
+			l.verdicts[id] = l.verdicts[w.Links.ProwJobs[0]]
+			l.sigs[id] = signFor(t, l.verdicts[id])
+			gate(context.Background(), items, e)
+		}
+		assert.Len(t, l.launched, 2, "two env retries")
+		assert.Nil(t, w.Claim)
+		if pinned {
+			assert.Equal(t, ledger.Escalated, w.State)
+			assert.Equal(t, "GATE_ENV_EXHAUSTED", last(w).Reason)
+		} else {
+			assert.Equal(t, ledger.Queued, w.State, "infraRetry requeues")
+			assert.Equal(t, "RETRY GATE_ENV_EXHAUSTED", last(w).Reason)
+			assert.Equal(t, e.now.Add(time.Hour).Format(time.RFC3339), w.NotBefore)
+			assert.Equal(t, s3PR, w.Links.PR, "the PR stays linked")
+		}
+		assertLints(t, items)
 	}
-	assert.Equal(t, ledger.Escalated, w.State)
-	assert.Equal(t, "GATE_ENV_EXHAUSTED", last(w).Reason)
-	assert.Len(t, l.launched, 2, "two env retries, then escalate")
+}
+
+// at is e at time t.
+func at(e prEnv, t time.Time) prEnv {
+	e.now = t.UTC()
+	e.ts = e.now.Format(time.RFC3339)
+	return e
 }
 
 func TestGateAddFieldLaunchesDodThenPasses(t *testing.T) {
@@ -247,27 +287,27 @@ func TestGateRejectsWhatItCannotTrust(t *testing.T) {
 			p := gh.prs[7]
 			p.Body = "card\n\nGate-Verdict: sha256:0000"
 			gh.prs[7] = p
-		}, ledger.Gating, "GATE_VERIFY_FAILED"},
+		}, ledger.RetryEnv, "GATE_VERIFY_FAILED"},
 		"no trailer": {func(_ *ledger.WorkItem, gh *fakeGH, _ gateLauncher) {
 			p := gh.prs[7]
 			p.Body = "card"
 			gh.prs[7] = p
-		}, ledger.Gating, "GATE_TRAILER_MISSING"},
+		}, ledger.RetryEnv, "GATE_TRAILER_MISSING"},
 		"head has another tree": {func(_ *ledger.WorkItem, gh *fakeGH, _ gateLauncher) {
 			gh.trees[head1] = tree2
-		}, ledger.Gating, "GATE_VERIFY_FAILED"},
+		}, ledger.RetryEnv, "GATE_VERIFY_FAILED"},
 		"no verdict": {func(w *ledger.WorkItem, _ *fakeGH, l gateLauncher) {
 			delete(l.verdicts, w.Claim.LaunchID)
-		}, ledger.Gating, "GATE_NO_VERDICT"},
+		}, ledger.RetryEnv, "GATE_NO_VERDICT"},
 		// A subject that is not 40 lowercase hex.
 		"base is not a SHA": {func(w *ledger.WorkItem, gh *fakeGH, l gateLauncher) {
 			setSubject(t, w, gh, l, "main", tree1)
-		}, ledger.Gating, "GATE_VERDICT_INVALID"},
+		}, ledger.RetryEnv, "GATE_VERDICT_INVALID"},
 		"head tree is not lowercase hex": {func(w *ledger.WorkItem, gh *fakeGH, l gateLauncher) {
 			upper := "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
 			gh.trees[head1] = upper
 			setSubject(t, w, gh, l, base1, upper)
-		}, ledger.Gating, "GATE_VERDICT_INVALID"},
+		}, ledger.RetryEnv, "GATE_VERDICT_INVALID"},
 		// The tree matches, but sdk-bump's verdict is for another
 		// commit; that head gets its own dod gate.
 		"verdict names another head": {func(w *ledger.WorkItem, gh *fakeGH, l gateLauncher) {
@@ -666,10 +706,9 @@ func TestGateDodVerdictForAnotherHead(t *testing.T) {
 	l.verdicts[d1] = reVerdict(t, verdictFor(t, w, dod.StatusPass, ""), func(v *dod.Verdict) { v.Subject.HeadSHA = head2 })
 	l.sigs[d1] = signFor(t, l.verdicts[d1])
 	assert.Empty(t, gate(context.Background(), items, e))
-	assert.Equal(t, ledger.Gating, w.State)
-	assert.Contains(t, reasons(w), "GATE_VERIFY_FAILED")
-	require.Len(t, l.launched, 2)
-	assert.Equal(t, 1, w.Gate.EnvRetries)
+	assert.Equal(t, ledger.RetryEnv, w.State)
+	assert.Equal(t, "GATE_VERIFY_FAILED", last(w).Reason)
+	assert.Len(t, l.launched, 1)
 	assert.Empty(t, gh.ready)
 	assertLints(t, items)
 }
