@@ -75,9 +75,10 @@ func TestTheRealAgentWorkflowsLoad(t *testing.T) {
 	require.NoError(t, err)
 	af := c.workflows["add-field"]
 	assert.Equal(t, []string{"service", "resource", "field"}, af.RequiredArgs)
-	for _, a := range []string{"work-item", "change-class", "detector-work"} {
+	for _, a := range []string{"work-item", "change-class", "detector-work", "server-default"} {
 		assert.Contains(t, af.OptionalArgs, a)
 	}
+	assert.Contains(t, c.workflows["triage"].OptionalArgs, "server-default")
 	assert.True(t, strings.HasPrefix(af.Image, "registry.example/prow:add-resource-"), af.Image)
 	assert.True(t, strings.HasPrefix(c.workflows["sdk-bump"].Image, "registry.example/prow:prow-auto-generate-controllers-"))
 }

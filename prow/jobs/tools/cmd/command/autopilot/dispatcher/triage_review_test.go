@@ -128,6 +128,14 @@ func TestAServerDefaultItemIsNotClosedByTriage(t *testing.T) {
 	require.Len(t, skipped, 1)
 	assert.Contains(t, skipped[0], "server-default")
 	assert.Nil(t, w.Triage.Review)
+
+	// The mark decides, whatever the detector work.
+	marked := needsConfig(fieldKey, "config-only", "create-only")
+	marked.ServerDefault = true
+	marked = proposed(t, marked, ledger.DecisionFieldConfig)
+	skipped = applyTriageCommands(ledgerOf(marked), cmds(reply(marked, 1, "reject", ledger.DecisionNotWorthModelling)), replyTS)
+	require.Len(t, skipped, 1)
+	assert.Nil(t, marked.Triage.Review)
 }
 
 func TestAcceptedResourceIsANewResourceDraft(t *testing.T) {

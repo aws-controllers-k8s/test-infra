@@ -8,7 +8,7 @@ workflows:
         image: registry.example/prow:add-resource-0.0.33
         command: ["/app/prow-job.sh"]
         required_args: ["service", "resource", "field"]
-        optional_args: ["model", "aws-sdk-version", "work-item", "change-class", "detector-work"]
+        optional_args: ["model", "aws-sdk-version", "work-item", "change-class", "detector-work", "server-default"]
         environment:
             GITHUB_ORG: aws-controllers-k8s
             GITHUB_EMAIL_PREFIX: "327606448"

@@ -157,9 +157,14 @@ type TriageEvent struct {
 }
 
 // TriageInput is the digest of what a triage of w is made from. The SDK
-// version is not in it: a newer SDK target alone does not re-triage.
+// version is not in it: a newer SDK target alone does not re-triage. The
+// server-default mark is, since it limits the decisions.
 func TriageInput(w *WorkItem) string {
-	return KeyHash(strings.Join([]string{TriageModeAPI, w.Key, w.Resource, w.FieldPath, w.DetectorWork}, "\x1f"))
+	parts := []string{TriageModeAPI, w.Key, w.Resource, w.FieldPath, w.DetectorWork}
+	if w.ServerDefault {
+		parts = append(parts, "server-default")
+	}
+	return KeyHash(strings.Join(parts, "\x1f"))
 }
 
 // TriageLaunchID names the n-th triage run of w's generation. Like launchID

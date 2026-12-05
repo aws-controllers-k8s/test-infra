@@ -92,7 +92,7 @@ func applyTriageCommands(items map[string]*ledger.WorkItem, cmds []issuefinder.T
 			skip("unknown verb")
 			continue
 		}
-		if decision == ledger.DecisionNotWorthModelling && w.DetectorWork == serverDefaultWork {
+		if decision == ledger.DecisionNotWorthModelling && w.ServerDefault {
 			skip("a server-default item takes field-config, or /autopilot wontfix when there is no server default")
 			continue
 		}
