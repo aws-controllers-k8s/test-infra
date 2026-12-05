@@ -36,13 +36,15 @@ func bumpItem(state ledger.State) *ledger.WorkItem {
 	}
 }
 
+// dependent is a needs-config item that depends on the bump; work
+// server-default carries the server-default mark, as ingest sets it.
 func dependent(kind, field, work string, state ledger.State) *ledger.WorkItem {
 	key := "api-change|s3|" + kind + "|spec:" + field + "|needs-config"
 	return &ledger.WorkItem{
 		Schema: ledger.Schema, Key: key, KeyHash: ledger.KeyHash(key), Generation: 1,
 		Source: "api-change", Service: svc, Repo: "aws-controllers-k8s/s3-controller",
 		Resource: kind, FieldPath: field, GapClass: "needs-config", ChangeClass: "config-only",
-		AutonomyLevel: "human-merge", PriorityBand: 4, DetectorWork: work,
+		AutonomyLevel: "human-merge", PriorityBand: 4, DetectorWork: work, ServerDefault: work == ServerDefaultWork,
 		DependsOn: []string{bumpKey}, State: state,
 		History: []ledger.Transition{{TS: "2026-11-16T00:00:00Z", To: state, By: "issue-finder"}},
 	}
@@ -66,6 +68,9 @@ func TestFindDependents(t *testing.T) {
 		dependent("Bucket", "notification.topic", "server-default", ledger.WontFix),
 		dependent("Bucket", "website.index", "server-default", ledger.Escalated),
 		dependent("Bucket", "tags.extra", "create-only", ledger.Blocked), // not server-default
+		marked(dependent("Bucket", "acl.grants", "create-only", ledger.Blocked)),
+		// The work name alone does not make a dependent: the mark does.
+		unmarked(dependent("Bucket", "cors.rules", "server-default", ledger.Blocked)),
 	)
 	d := FindDependents(items, bumpKey, gen)
 	require.True(t, d.Known)
@@ -75,16 +80,20 @@ func TestFindDependents(t *testing.T) {
 		assert.Equal(t, x.How != "", x.Resolved, x.FieldPath)
 	}
 	assert.Equal(t, map[string]string{
+		"acl.grants":              "",
 		"logging.prefix":          "",
 		"notification.topic":      "closed as won't fix in the ledger",
 		"ownershipControls.rules": "generator.yaml sets late_initialize",
 		"versioning.mfaDelete":    "generator.yaml sets compare.is_ignored",
 		"website.index":           "",
 	}, got)
-	assert.Equal(t, 2, d.Unresolved())
+	assert.Equal(t, 3, d.Unresolved())
 	assert.True(t, d.Blocked())
-	assert.Equal(t, "logging.prefix", d.Items[0].FieldPath, "sorted by resource, then field")
+	assert.Equal(t, "acl.grants", d.Items[0].FieldPath, "sorted by resource, then field")
 }
+
+func marked(w *ledger.WorkItem) *ledger.WorkItem   { w.ServerDefault = true; return w }
+func unmarked(w *ledger.WorkItem) *ledger.WorkItem { w.ServerDefault = false; return w }
 
 func TestDependentsBlockWhenUnknown(t *testing.T) {
 	assert.True(t, Dependents{}.Blocked())
