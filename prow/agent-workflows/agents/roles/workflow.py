@@ -126,9 +126,12 @@ ADD_FIELD = WorkflowDefinition(
         "change detector found the field needs: server-default means the "
         "field is already in the CRD after an SDK bump and the service "
         "returns a value for it the user did not set, so the work is to "
-        "decide late_initialize, compare.is_ignored, or no default, not to "
-        "add the field again; create-only means the field must be "
-        "is_immutable; not-generated means it needs a from: field."
+        "decide compare.is_ignored, late_initialize, or no default, not to "
+        "add the field again. The runtime calls Update before it "
+        "late-initializes, so late_initialize alone only helps when the "
+        "resource's Update is generated and harmless with the field unset; "
+        "create-only means the field must be is_immutable; not-generated "
+        "means it needs a from: field."
     ),
     references=("field-addition",),
     optional_context_env=("ACK_DETECTOR_WORK",),
