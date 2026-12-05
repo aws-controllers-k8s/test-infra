@@ -66,6 +66,8 @@ func triageGitHub(t *testing.T, comments string, posted *[]string) *github.Clien
 	mux.HandleFunc("/orgs/o/teams/ack-admin/members", func(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprint(w, `[{"login":"maintainer"}]`)
 	})
+	// post-status checks the token's login before it writes.
+	mux.HandleFunc("/user", func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, `{"login":"ack-bot"}`) })
 	return newClient(t, mux)
 }
 
