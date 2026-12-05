@@ -14,8 +14,12 @@
 package sdkbump
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
+	"regexp"
+	"sort"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -80,4 +84,54 @@ func TestMarshalResultRejects(t *testing.T) {
 		_, err := marshalResult(c.wi, c.job, c.r)
 		assert.Error(t, err, name)
 	}
+}
+
+// Every failed reason this workflow writes is in the shared reasons fixture,
+// so each one is a deliberate choice between the Dispatcher's back-off
+// (infra) and an immediate retry (the bump's own work).
+func TestFailedReasonsAreClassified(t *testing.T) {
+	b, err := os.ReadFile("../dispatcher/testdata/result-reasons-v1.json")
+	require.NoError(t, err)
+	var fixture struct{ Infra, Work []string }
+	require.NoError(t, json.Unmarshal(b, &fixture))
+	known := map[string]bool{}
+	for _, r := range append(fixture.Infra, fixture.Work...) {
+		known[r] = true
+	}
+
+	written := map[string]bool{}
+	for _, re := range []*regexp.Regexp{
+		regexp.MustCompile(`OutcomeFailed, "([A-Z][A-Z0-9_]*)"`),
+		regexp.MustCompile(`OutcomeFailed, Reason: "([A-Z][A-Z0-9_]*)"`),
+		// regenerate's steps: {dir, why, env, cmd}.
+		regexp.MustCompile(`\{[^{}\n]*, "([A-Z][A-Z0-9_]*_FAILED)", (?:goEnv|mk),`),
+	} {
+		for _, path := range []string{"*.go", "../sdk_bump_command.go"} {
+			files, err := filepath.Glob(path)
+			require.NoError(t, err)
+			for _, f := range files {
+				if strings.HasSuffix(f, "_test.go") {
+					continue
+				}
+				src, err := os.ReadFile(f)
+				require.NoError(t, err)
+				for _, m := range re.FindAllStringSubmatch(string(src), -1) {
+					written[m[1]] = true
+				}
+			}
+		}
+	}
+	for _, r := range []string{"JOB_INCOMPLETE", "GATE_ENV", "BUILD_CONTROLLER_FAILED", "PUSH_FAILED"} {
+		assert.True(t, written[r], "the scan should find %s", r)
+	}
+	var missing []string
+	for r := range written {
+		if !known[r] {
+			missing = append(missing, r)
+		}
+	}
+	sort.Strings(missing)
+	assert.Empty(t, missing, "failed reasons missing from result-reasons-v1.json")
+	assert.True(t, dispatcher.InfraReason("GATE_ENV"))
+	assert.False(t, dispatcher.InfraReason("BUILD_CONTROLLER_FAILED"))
 }

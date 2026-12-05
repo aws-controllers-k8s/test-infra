@@ -466,3 +466,19 @@ func TestApplySDKBumpOutcomes(t *testing.T) {
 		assert.Equal(t, want, w.State, outcome)
 	}
 }
+
+func TestApplySDKBumpFailures(t *testing.T) {
+	at := time.Date(2026, 11, 16, 0, 0, 0, 0, time.UTC)
+	// The gate's environment failing backs off; a regeneration failure is
+	// the bump's own work and is retried at once.
+	w := running(item("sdk-bump|s3|*|service/s3/v1.97.3", "SDK-bump", ledger.Queued), t0, 1, 3)
+	apply(w, RunResult{Outcome: OutcomeFailed, Reason: "GATE_ENV"}, testPolicy(t).Budgets, at)
+	assert.Equal(t, ledger.Queued, w.State)
+	assert.Equal(t, "2026-11-16T01:00:00Z", w.NotBefore)
+
+	w = running(item("sdk-bump|s3|*|service/s3/v1.97.3", "SDK-bump", ledger.Queued), t0, 1, 3)
+	apply(w, RunResult{Outcome: OutcomeFailed, Reason: "BUILD_CONTROLLER_FAILED"}, testPolicy(t).Budgets, at)
+	assert.Equal(t, ledger.Queued, w.State)
+	assert.Equal(t, "", w.NotBefore)
+	assert.Equal(t, "RETRY BUILD_CONTROLLER_FAILED", last(w).Reason)
+}
