@@ -68,6 +68,16 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
+# The work item is recorded as soon as it has the ledger's form, before the
+# input checks, so an input error reaches the Dispatcher as needs_human
+# INVALID_INPUT for its item (which stops triage for it) rather than as a
+# file for no item (RESULT_INVALID, which is retried). The Dispatcher
+# compares it with its claim, so echoing it back grants nothing.
+if [[ "$WORK_ITEM" =~ ^sha256:[0-9a-f]{16}$ ]]; then
+  python "$RESULT_PY" set --work-item "$WORK_ITEM" \
+    || echo "$SCRIPT_NAME][WARN] could not record the work item" >&2
+fi
+
 VALIDATE=(--triage --service "$SERVICE" --resource "$RESOURCE" --field "$FIELD"
   --finding-class "$FINDING_CLASS" --detector-work "$DETECTOR_WORK"
   --change-class "$CHANGE_CLASS" --sdk-to "$SDK_TO" --work-item "$WORK_ITEM")
@@ -77,8 +87,6 @@ if ! python "$WORKFLOW_DIR/workflows/validation.py" "${VALIDATE[@]}"; then
   set_result needs_human INVALID_INPUT
   exit 1
 fi
-python "$RESULT_PY" set --work-item "$WORK_ITEM" \
-  || echo "$SCRIPT_NAME][WARN] could not record the work item" >&2
 
 ORG="${GITHUB_ORG:-aws-controllers-k8s}"
 if ! [[ "$ORG" =~ ^[A-Za-z0-9-]+$ ]]; then

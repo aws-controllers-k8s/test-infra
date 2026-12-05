@@ -1474,6 +1474,8 @@ def test_triage_cli_offline():
         bad = ["operation" if a == "spec-field" else a for a in args]
         code, doc = job_run(bad)
         check("bad input", (code, doc["outcome"], doc["reason"]), (1, "needs_human", "INVALID_INPUT"))
+        # Recorded before the checks, so the Dispatcher reads it for its item.
+        check("bad input keeps the work item", doc["work_item"], "sha256:0123456789abcdef")
 
         env["TRIAGE_SDK_MODEL"] = str(Path(d) / "missing.json")
         code, doc = job_run(args)
