@@ -295,8 +295,7 @@ func TestTickOrphansCountAndAdoptionIsNotAnOrphan(t *testing.T) {
 func TestTickRefreshesBumpWhenDependentsChange(t *testing.T) {
 	bump := item(bumpKey, "SDK-bump", ledger.HumanReview)
 	bump.Links.PR = "https://github.com/aws-controllers-k8s/s3-controller/pull/9"
-	dep := item(fieldKey, "config-only", ledger.Blocked)
-	dep.DetectorWork, dep.DependsOn = "server-default", []string{bumpKey}
+	dep := serverDefaultDep(fieldKey, bumpKey)
 	items := ledgerOf(bump, dep)
 	p := testPolicy(t)
 	f := &fakeLauncher{}
@@ -326,16 +325,45 @@ func TestTickRefreshesBumpWhenDependentsChange(t *testing.T) {
 	assert.NotEqual(t, first.LaunchID, f.launched[1].LaunchID)
 }
 
+// TestTickRefreshFollowsTheServerDefaultMark: a bump's dependents are the
+// items with the server-default mark, whatever their detector work.
+func TestTickRefreshFollowsTheServerDefaultMark(t *testing.T) {
+	bump := item(bumpKey, "SDK-bump", ledger.HumanReview)
+	bump.Links.PR = "https://github.com/aws-controllers-k8s/s3-controller/pull/9"
+	marked := serverDefaultDep(fieldKey, bumpKey)
+	marked.DetectorWork = "create-only"
+	unmarked := item("api-change|s3|Bucket|spec:Other|needs-config", "config-only", ledger.Blocked)
+	unmarked.GapClass, unmarked.DetectorWork, unmarked.DependsOn = "needs-config", "not-generated", []string{bumpKey}
+	items := ledgerOf(bump, marked, unmarked)
+	p := testPolicy(t)
+	f := &fakeLauncher{}
+	Tick(context.Background(), Config{Now: now, Policy: &p, Launcher: f}, items)
+	require.Len(t, f.launched, 1)
+	assertLints(t, items)
+
+	// Only the marked item's state is in the refresh id.
+	unmarked.State = ledger.WontFix
+	unmarked.History = append(unmarked.History, ledger.Transition{TS: "2026-11-12T10:00:00Z", To: ledger.WontFix, By: "issuefinder"})
+	Tick(context.Background(), Config{Now: now.Add(time.Hour), Policy: &p, Launcher: f}, items)
+	assert.Len(t, f.launched, 1)
+
+	// Without the mark its state changes launch nothing either.
+	marked.ServerDefault = false
+	marked.State = ledger.WontFix
+	marked.History = append(marked.History, ledger.Transition{TS: "2026-11-12T11:00:00Z", To: ledger.WontFix, By: "issuefinder"})
+	Tick(context.Background(), Config{Now: now.Add(2 * time.Hour), Policy: &p, Launcher: f}, items)
+	assert.Len(t, f.launched, 1, "no marked dependents: no refresh")
+	assertLints(t, items)
+}
+
 // TestTickSkipsRefreshInFlight: while a bump's refresh is still running, a
 // dependent state change launches nothing. The first tick after it ends
 // launches one refresh, for the states then.
 func TestTickSkipsRefreshInFlight(t *testing.T) {
 	bump := item(bumpKey, "SDK-bump", ledger.HumanReview)
 	bump.Links.PR = "https://github.com/aws-controllers-k8s/s3-controller/pull/9"
-	dep := item(fieldKey, "config-only", ledger.Blocked)
-	dep.DetectorWork, dep.DependsOn = "server-default", []string{bumpKey}
-	dep2 := item("api-change|s3|Bucket|spec:Other|needs-config", "config-only", ledger.Blocked)
-	dep2.DetectorWork, dep2.DependsOn = "server-default", []string{bumpKey}
+	dep := serverDefaultDep(fieldKey, bumpKey)
+	dep2 := serverDefaultDep("api-change|s3|Bucket|spec:Other|needs-config", bumpKey)
 	items := ledgerOf(bump, dep, dep2)
 	p := testPolicy(t)
 	f := &fakeLauncher{}
@@ -367,6 +395,7 @@ func TestTickSkipsRefreshInFlight(t *testing.T) {
 func TestNextLaunch(t *testing.T) {
 	w := item(fieldKey, "config-only", ledger.Queued)
 	w.Resource, w.FieldPath, w.DetectorWork = "Bucket", "Mode", "server-default"
+	w.GapClass, w.ServerDefault = "needs-config", true
 	req, ok := NextLaunch(w, testPolicy(t).Budgets)
 	require.True(t, ok)
 	assert.Equal(t, launchID(w, 1), req.LaunchID)
@@ -385,7 +414,7 @@ func TestTickNeverRelaunchesAGoneJob(t *testing.T) {
 	bump := item(bumpKey, "SDK-bump", ledger.Queued)
 	items := ledgerOf(bump)
 	p := testPolicy(t)
-	f := &fakeLauncher{} // every Status is PhaseUnknown: the job is gone
+	f := &fakeLauncher{}                                                     // every Status is PhaseUnknown: the job is gone
 	ids := []string{launchID(bump, 1), launchID(bump, 2), launchID(bump, 3)} // generation 1
 	at := now
 	for i := 0; i < 48; i++ { // 24 hours of ticks
@@ -414,8 +443,7 @@ func TestTickNeverRelaunchesAGoneJob(t *testing.T) {
 	// relaunched while the dependents' states are the same, job or no job.
 	open := item("sdk-bump|s3|*|v1.2.0", "SDK-bump", ledger.HumanReview)
 	open.Links.PR = "https://github.com/aws-controllers-k8s/s3-controller/pull/9"
-	dep := item(fieldKey, "config-only", ledger.Blocked)
-	dep.DetectorWork, dep.DependsOn = "server-default", []string{open.Key}
+	dep := serverDefaultDep(fieldKey, open.Key)
 	items = ledgerOf(open, dep)
 	f = &fakeLauncher{}
 	for i := 0; i < 10; i++ {

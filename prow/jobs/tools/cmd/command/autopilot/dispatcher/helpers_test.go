@@ -41,6 +41,15 @@ func item(key, class string, state ledger.State) *ledger.WorkItem {
 	}
 }
 
+// serverDefaultDep is a BLOCKED needs-config item with the server-default
+// mark that depends on bump.
+func serverDefaultDep(key, bump string) *ledger.WorkItem {
+	w := item(key, "config-only", ledger.Blocked)
+	w.GapClass, w.DetectorWork, w.ServerDefault = "needs-config", "server-default", true
+	w.DependsOn = []string{bump}
+	return w
+}
+
 // running makes w an active run launched at ts with the given attempts.
 func running(w *ledger.WorkItem, ts string, runs, max int) *ledger.WorkItem {
 	ln, ok := lanes[w.ChangeClass]

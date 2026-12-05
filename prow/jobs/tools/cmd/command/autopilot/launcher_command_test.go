@@ -100,7 +100,7 @@ func TestLaunchPreview(t *testing.T) {
 	w := &ledger.WorkItem{
 		Schema: ledger.Schema, Key: key, KeyHash: ledger.KeyHash(key), Generation: 1, Source: "api-change",
 		Service: "s3", Repo: "aws-controllers-k8s/s3-controller", Resource: "Bucket", FieldPath: "accelerateConfiguration.status",
-		ChangeClass: "config-only", AutonomyLevel: "human-merge", PriorityBand: 4, DetectorWork: "server-default",
+		ChangeClass: "config-only", AutonomyLevel: "human-merge", PriorityBand: 4, GapClass: "needs-config", DetectorWork: "server-default", ServerDefault: true,
 		State: ledger.Queued, History: []ledger.Transition{{TS: "2026-11-17T08:00:00Z", To: ledger.Queued, By: "test"}},
 	}
 	require.NoError(t, ledger.Save(dir, map[string]*ledger.WorkItem{key: w}))

@@ -215,8 +215,8 @@ const refreshTimeout = 30 * time.Minute
 
 // refreshBumps starts an sdk-bump --mode refresh run for every
 // SDK-bump item with an open PR whose server-default dependents (items that
-// depend on it with detector_work server-default) are in states no refresh
-// has seen yet. The launch id is derived from those states, so each set of
+// depend on it and carry the server-default mark, ledger.WorkItem.ServerDefault,
+// whatever their detector work) are in states no refresh has seen yet. The launch id is derived from those states, so each set of
 // states gets one refresh, recorded in the bump's links.prowjobs. Refresh
 // runs take no claim, charge no attempt, and are not reconciled. The first
 // refresh after the PR opens repeats what the bump run already did; that is
@@ -229,7 +229,7 @@ const refreshTimeout = 30 * time.Minute
 func refreshBumps(ctx context.Context, items map[string]*ledger.WorkItem, l Launcher, sw policy.Switches, refreshing []string, res *Result) []string {
 	deps := map[string][]*ledger.WorkItem{}
 	for _, w := range items {
-		if w.DetectorWork != "server-default" {
+		if !w.ServerDefault {
 			continue
 		}
 		for _, d := range w.DependsOn {
