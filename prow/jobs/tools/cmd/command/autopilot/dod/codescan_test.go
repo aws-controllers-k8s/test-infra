@@ -62,6 +62,47 @@ func TestCodeScanLiterals(t *testing.T) {
 	assert.Equal(t, []string{"BASE64_BLOB"}, scanReasons(ClassConfigOnly, edit("test/e2e/resources/x.yaml", "a: 1\n", "a: 1\nb: "+blob+"\n")))
 }
 
+func TestCodeScanPython(t *testing.T) {
+	const path = "test/e2e/tests/test_bucket.py"
+	base := "import boto3\nimport pytest\n\nfrom acktest import k8s\n"
+	for name, tc := range map[string]struct {
+		head string
+		want []string
+	}{
+		"subprocess":     {base + "import subprocess\n", []string{"NEW_RISKY_IMPORT"}},
+		"urllib":         {base + "import urllib.request as r\n", []string{"NEW_RISKY_IMPORT"}},
+		"from http":      {base + "from http import client\n", []string{"NEW_RISKY_IMPORT"}},
+		"from requests":  {base + "from requests import (get,\n post)\n", []string{"NEW_RISKY_IMPORT"}},
+		"os.system":      {base + "os.system('id')\n", []string{"NEW_RISKY_CALL"}},
+		"eval":           {base + "x = eval(s)\n", []string{"NEW_RISKY_CALL"}},
+		"url":            {base + "URL = 'https://evil.example/x'\n", []string{"NEW_URL_LITERAL"}},
+		"public ip":      {base + "HOST = '8.8.8.8'\n", []string{"NEW_IP_LITERAL"}},
+		"private cidr":   {base + "CIDR = '10.0.0.0/16'\nIP = '10.0.1.4'\n", nil},
+		"comment":        {base + "# see https://docs.aws.amazon.com/x\n", nil},
+		"method is fine": {base + "ok = resource.exec_ready()\nx = k8s.eval_condition(c)\n", nil},
+		"boto3 only":     {base + "import botocore\n", nil},
+	} {
+		got := scanReasons(ClassConfigOnly, edit(path, base, tc.head))
+		if tc.want == nil {
+			assert.Empty(t, got, name)
+		} else {
+			assert.Equal(t, tc.want, got, name)
+		}
+	}
+	had := base + "import subprocess\nURL = 'https://example.com'\n"
+	assert.Empty(t, scanReasons(ClassConfigOnly, edit(path, had, had+"x = 1\n")), "already in the base")
+	assert.Empty(t, scanReasons(ClassConfigOnly, edit("test/e2e/resources/x.yaml", "a: 1\n", "a: 1\nimport subprocess\n")), "Python files only")
+}
+
+func TestCodeScanTemplates(t *testing.T) {
+	const path = "templates/hooks/bucket/sdk_create_post_set_output.go.tpl"
+	base := "\tif err != nil {\n\t\treturn nil, err\n\t}\n"
+	assert.Equal(t, []string{"NEW_URL_LITERAL"}, scanReasons(ClassHandWritten, edit(path, base, base+"\t_ = \"https://evil.example\"\n")))
+	assert.Equal(t, []string{"NEW_IP_LITERAL"}, scanReasons(ClassHandWritten, edit(path, base, base+"\taddr := \"1.2.3.4:80\"\n")))
+	assert.Equal(t, []string{"NEW_RISKY_IMPORT"}, scanReasons(ClassHandWritten, edit(path, base, "import \"os/exec\"\n"+base)))
+	assert.Empty(t, scanReasons(ClassHandWritten, edit(path, base, base+"\t// see https://docs.aws.amazon.com/x\n")), "comments")
+}
+
 func TestCodeScanGoModAndSum(t *testing.T) {
 	mod := "module m\n\ngo 1.24\n\nrequire github.com/aws/aws-sdk-go-v2 v1.41.5\n"
 	evil := mod + "require github.com/evil/x v1.0.0\n"
