@@ -128,6 +128,8 @@ func triageEnabled(p policy.Policy) bool {
 
 // triageCandidate reports whether w waits for a triage run: a finder-owned
 // DETECTED triage item with no run in flight, no proposal and runs left.
+// One backing off (Triage.NotBefore) is still a candidate: scheduleTriage
+// shows it as waiting (RETRY_BACKOFF).
 func triageCandidate(w *ledger.WorkItem) bool {
 	if w.State != ledger.Detected || !w.FinderOwned() || !isTriageItem(w) {
 		return false
@@ -213,6 +215,8 @@ func scheduleTriageWith(items map[string]*ledger.WorkItem, p policy.Policy, now 
 			cap = CapServiceNotEnabled
 		case adopt[nextTriageLaunchID(w)]:
 			// Already running: no triage cap applies.
+		case triageBackingOff(w.Triage, now):
+			cap = CapRetryBackoff
 		case running >= tp.MaxConcurrentTriageRuns:
 			cap = CapTriageConcurrent
 		case today >= tp.MaxTriageLaunchesPerDay:
@@ -228,6 +232,16 @@ func scheduleTriageWith(items map[string]*ledger.WorkItem, p policy.Policy, now 
 		today++
 	}
 	return picks, waits
+}
+
+// triageBackingOff reports whether t's not-before time is still ahead. An
+// unreadable one counts as ahead: lint rejects it, and waiting is safe.
+func triageBackingOff(t *ledger.Triage, now time.Time) bool {
+	if t == nil || t.NotBefore == "" {
+		return false
+	}
+	nb, err := time.Parse(time.RFC3339, t.NotBefore)
+	return err != nil || now.Before(nb)
 }
 
 // firstSeen is when the item was first recorded.
@@ -258,6 +272,7 @@ func startTriage(w *ledger.WorkItem, req LaunchRequest, now time.Time) {
 	t := w.Triage
 	t.Runs++
 	t.Launches++
+	t.NotBefore = ""
 	t.Claim = &ledger.Claim{LaunchID: req.LaunchID, Workflow: req.Workflow, TS: ts, Deadline: now.Add(req.Timeout).UTC().Format(time.RFC3339)}
 	t.AppendLog(ledger.TriageEvent{TS: ts, Event: ledger.TriageStarted, LaunchID: req.LaunchID})
 	w.Links.ProwJobs = append(w.Links.ProwJobs, req.LaunchID)

@@ -86,6 +86,9 @@ func Render(items []*ledger.WorkItem) string {
 				line += fmt.Sprintf(" triage `%s` `%s`", code(t.Proposal.Decision), code(t.Review.Outcome))
 			case t.Failed != "":
 				line += fmt.Sprintf(" triage `failed` `%s`", code(t.Failed))
+			case t.NotBefore != "":
+				// Backing off after an infrastructure failure.
+				line += fmt.Sprintf(" triage `retry` `%s`", code(t.NotBefore))
 			}
 		}
 		if v := w.Verdict; v != nil {
