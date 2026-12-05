@@ -11,6 +11,8 @@
 #   --service --resource --field --finding-class --detector-work
 #   --change-class --sdk-to --work-item   required
 #   --model                               optional Bedrock model id
+#   --server-default true                 optional: the item's server-default
+#                                         mark (any detector work)
 # Environment:
 #   GITHUB_ORG   org of the controller repos (default aws-controllers-k8s)
 #   ARTIFACTS    where agent-result.json goes (set by Prow)
@@ -37,10 +39,10 @@ set_result() {
 }
 
 SERVICE="" RESOURCE="" FIELD="" FINDING_CLASS="" DETECTOR_WORK=""
-CHANGE_CLASS="" SDK_TO="" WORK_ITEM="" MODEL=""
+CHANGE_CLASS="" SDK_TO="" WORK_ITEM="" MODEL="" SERVER_DEFAULT=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --service|--resource|--field|--finding-class|--detector-work|--change-class|--sdk-to|--work-item|--model)
+    --service|--resource|--field|--finding-class|--detector-work|--change-class|--sdk-to|--work-item|--model|--server-default)
       if [[ $# -lt 2 ]]; then
         echo "$SCRIPT_NAME][ERROR] $1 needs a value" >&2
         set_result needs_human INVALID_INPUT
@@ -56,6 +58,7 @@ while [[ $# -gt 0 ]]; do
         --sdk-to) SDK_TO="$2" ;;
         --work-item) WORK_ITEM="$2" ;;
         --model) MODEL="$2" ;;
+        --server-default) SERVER_DEFAULT="$2" ;;
       esac
       shift 2
       ;;
@@ -69,6 +72,7 @@ VALIDATE=(--triage --service "$SERVICE" --resource "$RESOURCE" --field "$FIELD"
   --finding-class "$FINDING_CLASS" --detector-work "$DETECTOR_WORK"
   --change-class "$CHANGE_CLASS" --sdk-to "$SDK_TO" --work-item "$WORK_ITEM")
 [ -n "$MODEL" ] && VALIDATE+=(--model "$MODEL")
+[ -n "$SERVER_DEFAULT" ] && VALIDATE+=(--server-default "$SERVER_DEFAULT")
 if ! python "$WORKFLOW_DIR/workflows/validation.py" "${VALIDATE[@]}"; then
   set_result needs_human INVALID_INPUT
   exit 1
@@ -117,6 +121,7 @@ RUN=(run --service "$SERVICE" --resource "$RESOURCE" --field "$FIELD"
   --change-class "$CHANGE_CLASS" --sdk-to "$SDK_TO" --work-item "$WORK_ITEM"
   --controller-dir "$CONTROLLER_DIR" --sdk-model "$SDK_MODEL")
 [ -n "$MODEL" ] && RUN+=(--model "$MODEL")
+[ -n "$SERVER_DEFAULT" ] && RUN+=(--server-default "$SERVER_DEFAULT")
 [ -n "${TRIAGE_MODEL_RESPONSE_FILE:-}" ] && RUN+=(--model-response-file "$TRIAGE_MODEL_RESPONSE_FILE")
 set +e
 python -m workflows.triage "${RUN[@]}"
