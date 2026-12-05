@@ -395,7 +395,12 @@
 {{- end }}
     decorate: true
     # ACK Autopilot ack-dod. Optional and manual (/test {{ $service }}-autopilot-dod);
-    # never required. No secrets or AWS presets: ack-dod needs no credentials.
+    # never required. It mounts no secrets or AWS presets, but its build check
+    # runs the PR's code (go build/vet/test) as pre-submit-service-account, which
+    # can write the Prow logs bucket (staging; prod unconfirmed), in the container
+    # that writes the verdict. So this verdict is advisory: unsandboxed and
+    # unsigned, nothing may trust it. Keep autopilot_dod_services empty until the
+    # build runs sandboxed and the verdict is signed (the Dispatcher's dod job).
     optional: true
     always_run: false
     path_alias: github.com/aws-controllers-k8s/{{ $service }}-controller
