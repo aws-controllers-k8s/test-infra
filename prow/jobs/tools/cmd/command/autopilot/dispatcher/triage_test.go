@@ -102,6 +102,11 @@ func TestTriageArgs(t *testing.T) {
 		"work-item": w.KeyHash,
 	}, args)
 
+	assert.NotContains(t, args, "server-default", "unmarked")
+	w.ServerDefault = true
+	args, _ = triageArgs(w)
+	assert.Equal(t, "true", args["server-default"], "the mark goes with any work")
+
 	status := needsConfig("api-change|s3|Bucket|status:Phase|needs-config", "hand-written-code", "secondary-read")
 	args, why = triageArgs(status)
 	assert.Empty(t, why)

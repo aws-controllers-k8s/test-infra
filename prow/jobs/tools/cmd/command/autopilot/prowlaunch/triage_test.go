@@ -137,6 +137,11 @@ func TestBuildRefusesBadTriageRequests(t *testing.T) {
 	assert.ErrorContains(t, err, `"detector-work" has a value`)
 	_, err = c.Build(testConfig, withArgs(goldenAddField, func(a map[string]string) { a["change-class"] = "hand-written-code" }))
 	assert.ErrorContains(t, err, `"change-class" has a value`)
+	// Both take the server-default mark.
+	_, err = c.Build(testConfig, withArgs(goldenAddField, func(a map[string]string) { a["server-default"] = "true" }))
+	assert.NoError(t, err)
+	_, err = c.Build(testConfig, withArgs(goldenTriage, func(a map[string]string) { a["server-default"] = "true" }))
+	assert.NoError(t, err)
 	_, err = testCatalog(t).Build(testConfig, goldenTriage)
 	assert.ErrorContains(t, err, "not on the allowlist", "without a triage entry in agent-workflows.yaml, triage cannot start")
 }
@@ -173,7 +178,7 @@ func TestTheRealAgentWorkflowsHaveTriage(t *testing.T) {
 	assert.Empty(t, tr.EnvironmentFromSecrets)
 	assert.False(t, tr.E2E)
 	assert.Empty(t, tr.ExtraRefs)
-	assert.Equal(t, []string{"model"}, tr.OptionalArgs)
+	assert.Equal(t, []string{"model", "server-default"}, tr.OptionalArgs)
 	assert.Len(t, tr.RequiredArgs, len(goldenTriage.Args))
 	for _, a := range tr.RequiredArgs {
 		assert.Contains(t, goldenTriage.Args, a)

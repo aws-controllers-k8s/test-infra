@@ -39,7 +39,11 @@ func RenderTriage(w *ledger.WorkItem) string {
 	b.WriteString(TriageMarker(p.LaunchID) + "\n")
 	b.WriteString("**ACK Autopilot triage proposal.** Draft only: nothing changes until a team member replies.\n\n")
 	fmt.Fprintf(&b, "- Item: `%s` `%s`\n", code(w.KeyHash), code(w.Key))
-	fmt.Fprintf(&b, "- Detector: class `%s`, work `%s`\n", code(w.ChangeClass), code(w.DetectorWork))
+	fmt.Fprintf(&b, "- Detector: class `%s`, work `%s`", code(w.ChangeClass), code(w.DetectorWork))
+	if w.ServerDefault {
+		b.WriteString(", server-default (a read returns a value the user did not set)")
+	}
+	b.WriteString("\n")
 	switch {
 	case p.Class != "" && p.Clamped:
 		fmt.Fprintf(&b, "- Proposal: **`%s`** → class `%s` (the detector's class is stricter and is kept)\n", code(p.Decision), code(p.Class))
@@ -69,7 +73,7 @@ func RenderTriage(w *ledger.WorkItem) string {
 	}
 	fmt.Fprintf(&b, "/autopilot triage reject %s\n", p.LaunchID)
 	for _, d := range []string{ledger.DecisionFieldConfig, ledger.DecisionFieldHook, ledger.DecisionResource, ledger.DecisionNotWorthModelling} {
-		serverDefaultOnly := w.DetectorWork == "server-default" && (d == ledger.DecisionResource || d == ledger.DecisionNotWorthModelling)
+		serverDefaultOnly := w.ServerDefault && (d == ledger.DecisionResource || d == ledger.DecisionNotWorthModelling)
 		if d == p.Decision || serverDefaultOnly {
 			continue
 		}

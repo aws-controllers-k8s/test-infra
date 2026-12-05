@@ -42,7 +42,9 @@ var validators = map[string]*regexp.Regexp{
 	"change-class":  regexp.MustCompile(`^(SDK-bump|config-only)$`),
 	"sdk-to":        regexp.MustCompile(`^service/[a-z0-9]{1,63}/v[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4}$`),
 	"detector-work": regexp.MustCompile(`^(create-only|not-generated|server-default)$`),
-	"mode":          regexp.MustCompile(`^(` + ModeBump + `|` + ModeRefresh + `)$`),
+	// The detector's server-default mark (add-field and triage).
+	"server-default": regexp.MustCompile(`^true$`),
+	"mode":           regexp.MustCompile(`^(` + ModeBump + `|` + ModeRefresh + `)$`),
 }
 
 // workflowValidators override validators for one workflow's args. Triage

@@ -74,11 +74,15 @@ func TestRenderTriageVariants(t *testing.T) {
 	assert.NotContains(t, u, "triage accept")
 	assert.Contains(t, u, "- Why undecided: `UNKNOWN_REF op:Nope`\n")
 
+	// The server-default mark, with any detector work, limits the decisions.
 	sd := pendingAt(triageKey, ledger.DecisionFieldConfig, "config-only", false)
-	sd.DetectorWork = "server-default"
+	sd.DetectorWork, sd.ServerDefault = "create-only", true
 	s := RenderTriage(sd)
+	assert.Contains(t, s, "- Detector: class `config-only`, work `create-only`, server-default (")
 	assert.NotContains(t, s, " not-worth-modelling\n")
 	assert.NotContains(t, s, " resource\n")
+	sd.ServerDefault = false
+	assert.Contains(t, RenderTriage(sd), " not-worth-modelling\n", "the work name alone does not limit them")
 
 	assert.Contains(t, RenderTriage(pendingAt(triageKey, ledger.DecisionNotWorthModelling, "", false)), "wont_fix:product_decision")
 }
