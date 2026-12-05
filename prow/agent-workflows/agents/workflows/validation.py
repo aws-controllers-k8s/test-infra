@@ -31,6 +31,10 @@ CHANGE_CLASSES = ("SDK-bump", "config-only", "hand-written-code", "new-resource"
 # Detector work names of config-only items (autopilot/issuefinder classify.go
 # configOnlyWork) the Dispatcher passes to add-field as --detector-work.
 DETECTOR_WORKS = ("create-only", "not-generated", "server-default")
+# --server-default carries the detector's server-default mark
+# (ledger server_default): a read returns a value for the field the user did
+# not set, whatever the detector work is. Its only value is "true".
+SERVER_DEFAULT_VALUES = ("true",)
 # Triage runs for needs-config items only; their finder class is one
 # of these two.
 TRIAGE_CHANGE_CLASSES = ("config-only", "hand-written-code")
@@ -52,6 +56,7 @@ def validate_inputs(
     work_item: str | None = None,
     change_class: str | None = None,
     detector_work: str | None = None,
+    server_default: str | None = None,
 ) -> list[str]:
     """Return validation problems for one workflow invocation.
 
@@ -81,6 +86,8 @@ def validate_inputs(
         problems.append("change-class must be one of " + ", ".join(CHANGE_CLASSES))
     if detector_work is not None and detector_work not in DETECTOR_WORKS:
         problems.append("detector-work must be one of " + ", ".join(DETECTOR_WORKS))
+    if server_default is not None and server_default not in SERVER_DEFAULT_VALUES:
+        problems.append("server-default must be true")
     return problems
 
 
@@ -95,6 +102,7 @@ def validate_triage_inputs(
     sdk_to: str | None,
     work_item: str | None,
     model: str | None = None,
+    server_default: str | None = None,
 ) -> list[str]:
     """Return validation problems for one triage invocation.
 
@@ -103,7 +111,7 @@ def validate_triage_inputs(
     """
     problems = validate_inputs(
         service=service, resource=resource, field=field, require_field=True,
-        work_item=work_item, change_class=change_class,
+        work_item=work_item, change_class=change_class, server_default=server_default,
     )
     if work_item is None:
         problems.append("work-item is required for triage")
@@ -113,6 +121,9 @@ def validate_triage_inputs(
         problems.append("finding-class must be one of " + ", ".join(FINDING_CLASSES))
     if detector_work is None or not DETECTOR_WORK_RE.fullmatch(detector_work):
         problems.append("detector-work must be a detector work name such as create-only")
+    elif detector_work == "server-default" and server_default is None:
+        # The ledger never has one without the other (ledger Lint).
+        problems.append("detector-work server-default needs server-default true")
     if sdk_to is None or not SDK_TO_RE.fullmatch(sdk_to):
         problems.append("sdk-to must be service/<package>/vX.Y.Z")
     if model is not None and not MODEL_ID_RE.fullmatch(model):
@@ -130,6 +141,7 @@ def main() -> int:
     parser.add_argument("--work-item")
     parser.add_argument("--change-class")
     parser.add_argument("--detector-work")
+    parser.add_argument("--server-default")
     parser.add_argument("--triage", action="store_true", help="check a triage invocation")
     parser.add_argument("--finding-class")
     parser.add_argument("--sdk-to")
@@ -147,6 +159,7 @@ def main() -> int:
             sdk_to=args.sdk_to,
             work_item=args.work_item,
             model=args.model,
+            server_default=args.server_default,
         )
     else:
         problems = validate_inputs(
@@ -158,6 +171,7 @@ def main() -> int:
             work_item=args.work_item,
             change_class=args.change_class,
             detector_work=args.detector_work,
+            server_default=args.server_default,
         )
     if problems:
         parser.error("; ".join(problems))

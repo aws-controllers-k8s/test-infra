@@ -6,7 +6,7 @@
         image: {{printf "%s:%s" $.ImageContext.ImageRepo (index $.ImageContext.Images "add-resource") }}
         command: ["/app/triage-job.sh"]
         required_args: ["service", "resource", "field", "finding-class", "detector-work", "change-class", "sdk-to", "work-item"]
-        optional_args: ["model"]
+        optional_args: ["model", "server-default"]
         environment:
             GITHUB_ORG: ${TEST_INFRA_ORG}
         timeout: "30m"

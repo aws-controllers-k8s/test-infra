@@ -108,7 +108,7 @@ def check_answer(doc: dict | None, problem: str, pack: EvidencePack) -> dict:
                 refs.append(ref)
         if decision == "resource" and not any(r.startswith("op:") for r in refs):
             invalid.append("RESOURCE_WITHOUT_OPERATION")
-        if pack.item.detector_work == "server-default" and decision in ("resource", "not-worth-modelling"):
+        if pack.item.server_default and decision in ("resource", "not-worth-modelling"):
             invalid.append("DECISION_NOT_ALLOWED_FOR_SERVER_DEFAULT")
     invalid = sorted(set(invalid))[: result.TRIAGE_MAX_REFS]
     if invalid:
@@ -191,6 +191,7 @@ def main(argv: list[str] | None = None) -> int:
                  "sdk-to", "work-item", "controller-dir", "sdk-model"):
         run.add_argument("--" + name, required=True)
     run.add_argument("--model", default=DEFAULT_MODEL_ID)
+    run.add_argument("--server-default")
     run.add_argument("--model-response-file")
     args = parser.parse_args(argv)
 
@@ -204,11 +205,12 @@ def main(argv: list[str] | None = None) -> int:
 
     item = Item(service=args.service, resource=args.resource, field=args.field,
                 finding_class=args.finding_class, detector_work=args.detector_work,
-                change_class=args.change_class, sdk_to=args.sdk_to, work_item=args.work_item)
+                change_class=args.change_class, sdk_to=args.sdk_to, work_item=args.work_item,
+                server_default=args.server_default == "true")
     problems = validation.validate_triage_inputs(
         service=item.service, resource=item.resource, field=item.field, finding_class=item.finding_class,
         detector_work=item.detector_work, change_class=item.change_class, sdk_to=item.sdk_to,
-        work_item=item.work_item, model=args.model)
+        work_item=item.work_item, model=args.model, server_default=args.server_default)
     if problems:
         print("triage: " + "; ".join(problems), file=sys.stderr)
         return _record("needs_human", "INVALID_INPUT")
