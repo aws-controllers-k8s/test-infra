@@ -109,9 +109,14 @@ func TestCommitsWithSeparatorBytesInTheMessage(t *testing.T) {
 	assert.False(t, bySHA[head].Merge)
 	assert.True(t, bySHA[merge].Merge)
 
+	assert.Equal(t, []addedLine{{N: 1, Text: "b"}}, bySHA[odd].Added["a.txt"])
+	assert.Nil(t, bySHA[merge].Added, "merges have no own lines")
+
 	info, err := g.commitInfo(ctx, odd)
 	require.NoError(t, err)
-	assert.Equal(t, bySHA[odd], info)
+	want := bySHA[odd]
+	want.Added = nil
+	assert.Equal(t, want, info)
 }
 
 func TestScratchCloneIsIndependent(t *testing.T) {

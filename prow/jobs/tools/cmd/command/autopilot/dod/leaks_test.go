@@ -14,10 +14,14 @@
 package dod
 
 import (
+	"context"
 	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/aws-controllers-k8s/test-infra/prow/jobs/tools/cmd/command/autopilot/dod/dodtest"
 )
 
 var (
@@ -71,4 +75,47 @@ func TestLeaksClean(t *testing.T) {
 	c := checkLeaks([]changedFile{addedFile("pkg/a.go", false, "x := 1")}, nil, []byte("Bump the SDK."))
 	assert.Equal(t, StatusPass, c.Status)
 	assert.Empty(t, c.Findings)
+}
+
+// A secret one commit adds and a later one removes is not in the net diff, but
+// it stays in the PR's history, so it fails too. A secret still at head is
+// reported once, from the net diff.
+func TestLeaksPerCommit(t *testing.T) {
+	ctx := context.Background()
+	r := dodtest.NewRepo(t)
+	r.Write("test/e2e/a.yaml", "a: 1\n")
+	base := r.Commit("base")
+	r.Write("test/e2e/a.yaml", "a: 1\nkey: "+fakeKeyID+"\n")
+	r.Write("test/e2e/tmp.yaml", "token: "+fakeGHToken+"\n")
+	added := r.Commit("add")
+	r.Write("test/e2e/a.yaml", "a: 2\n")
+	r.Remove("test/e2e/tmp.yaml")
+	head := r.Commit("remove")
+
+	g := gitRepo{dir: r.Dir}
+	files, err := gather(ctx, g, base, head)
+	require.NoError(t, err)
+	cs, err := g.commits(ctx, base, head)
+	require.NoError(t, err)
+	assert.Equal(t, StatusPass, checkLeaks(files, nil, nil).Status, "the net diff is clean")
+	c := checkLeaks(files, cs, nil)
+	assert.Equal(t, []string{"AWS_ACCESS_KEY_ID", "GITHUB_TOKEN"}, c.Reasons)
+	short := added[:12]
+	assert.ElementsMatch(t, []string{"commit:" + short + ":test/e2e/a.yaml", "commit:" + short + ":test/e2e/tmp.yaml"},
+		[]string{c.Findings[0].File, c.Findings[1].File})
+
+	r.Write("test/e2e/a.yaml", "a: 2\nkey: "+fakeKeyID+"\n")
+	kept := r.Commit("again")
+	files, err = gather(ctx, g, base, kept)
+	require.NoError(t, err)
+	cs, err = g.commits(ctx, base, kept)
+	require.NoError(t, err)
+	c = checkLeaks(files, cs, nil)
+	var keyFiles []string
+	for _, f := range c.Findings {
+		if f.Signature == "AWS_ACCESS_KEY_ID" {
+			keyFiles = append(keyFiles, f.File)
+		}
+	}
+	assert.Equal(t, []string{"test/e2e/a.yaml"}, keyFiles)
 }
