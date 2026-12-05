@@ -29,9 +29,16 @@ import (
 type gitRepo struct{ dir string }
 
 func (g gitRepo) run(ctx context.Context, args ...string) ([]byte, error) {
+	return g.runInput(ctx, nil, args...)
+}
+
+func (g gitRepo) runInput(ctx context.Context, stdin []byte, args ...string) ([]byte, error) {
 	full := append([]string{"-c", "core.quotePath=false", "-c", "color.ui=never", "-C", g.dir}, args...)
 	cmd := exec.CommandContext(ctx, "git", full...)
 	cmd.Env = append(os.Environ(), "LC_ALL=C", "GIT_TERMINAL_PROMPT=0", "GIT_OPTIONAL_LOCKS=0", "GIT_NO_REPLACE_OBJECTS=1")
+	if stdin != nil {
+		cmd.Stdin = bytes.NewReader(stdin)
+	}
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	if err := cmd.Run(); err != nil {
@@ -149,44 +156,106 @@ func diffHeaderPath(h string) string {
 }
 
 type commit struct {
-	SHA, AuthorEmail, Message string
+	SHA, AuthorEmail, CommitterEmail, Message string
 	// Merge is a commit with more than one parent.
 	Merge bool
 }
 
-// commitInfo reads one commit's author email and message.
+// commitInfo reads one commit's author, committer and message.
 func (g gitRepo) commitInfo(ctx context.Context, rev string) (commit, error) {
-	out, err := g.run(ctx, "log", "-1", "--format=%H%x00%ae%x00%B", "--end-of-options", rev, "--")
+	sha, err := g.commitSHA(ctx, rev)
 	if err != nil {
 		return commit{}, err
 	}
-	parts := strings.SplitN(string(out), "\x00", 3)
-	if len(parts) != 3 {
-		return commit{}, fmt.Errorf("git log: malformed record")
+	cs, err := g.readCommits(ctx, []string{sha})
+	if err != nil {
+		return commit{}, err
 	}
-	return commit{SHA: parts[0], AuthorEmail: parts[1], Message: strings.TrimSpace(parts[2])}, nil
+	return cs[0], nil
 }
 
 // commits lists every commit in base..head, merges included, oldest first.
 func (g gitRepo) commits(ctx context.Context, base, head string) ([]commit, error) {
-	out, err := g.run(ctx, "log", "--reverse", "--format=%H%x00%P%x00%ae%x00%B%x1e", base+".."+head, "--")
+	out, err := g.run(ctx, "rev-list", "--reverse", "--end-of-options", base+".."+head, "--")
 	if err != nil {
 		return nil, err
 	}
-	var cs []commit
-	for _, rec := range strings.Split(string(out), "\x1e") {
-		rec = strings.TrimLeft(rec, "\n")
-		if rec == "" {
-			continue
+	return g.readCommits(ctx, strings.Fields(string(out)))
+}
+
+// readCommits reads commit objects with git cat-file --batch, whose records
+// are length-prefixed, so no byte in a message can split or forge one.
+func (g gitRepo) readCommits(ctx context.Context, shas []string) ([]commit, error) {
+	if len(shas) == 0 {
+		return nil, nil
+	}
+	out, err := g.runInput(ctx, []byte(strings.Join(shas, "\n")+"\n"), "cat-file", "--batch")
+	if err != nil {
+		return nil, err
+	}
+	cs := make([]commit, 0, len(shas))
+	for _, want := range shas {
+		nl := bytes.IndexByte(out, '\n')
+		if nl < 0 {
+			return nil, fmt.Errorf("git cat-file: truncated output at %s", want)
 		}
-		parts := strings.SplitN(rec, "\x00", 4)
-		if len(parts) != 4 {
-			return nil, fmt.Errorf("git log: malformed record")
+		hdr := strings.Fields(string(out[:nl]))
+		if len(hdr) != 3 || hdr[0] != want || hdr[1] != "commit" {
+			return nil, fmt.Errorf("git cat-file: unexpected record %q for %s", out[:nl], want)
 		}
-		cs = append(cs, commit{SHA: parts[0], Merge: len(strings.Fields(parts[1])) > 1,
-			AuthorEmail: parts[2], Message: strings.TrimSpace(parts[3])})
+		size, err := strconv.Atoi(hdr[2])
+		if err != nil || size < 0 || nl+1+size+1 > len(out) {
+			return nil, fmt.Errorf("git cat-file: bad size for %s", want)
+		}
+		c, err := parseCommitObject(want, out[nl+1:nl+1+size])
+		if err != nil {
+			return nil, err
+		}
+		cs = append(cs, c)
+		out = out[nl+1+size+1:]
 	}
 	return cs, nil
+}
+
+// parseCommitObject reads the parent, author and committer headers and the
+// message of a raw commit object.
+func parseCommitObject(sha string, obj []byte) (commit, error) {
+	c := commit{SHA: sha}
+	hdrs, msg, ok := bytes.Cut(obj, []byte("\n\n"))
+	if !ok {
+		hdrs, msg = bytes.TrimSuffix(obj, []byte("\n")), nil
+	}
+	parents, author, committer := 0, false, false
+	for _, line := range strings.Split(string(hdrs), "\n") {
+		key, val, _ := strings.Cut(line, " ")
+		switch key {
+		case "parent":
+			parents++
+		case "author":
+			c.AuthorEmail, author = identEmail(val), true
+		case "committer":
+			c.CommitterEmail, committer = identEmail(val), true
+		}
+	}
+	if !author || !committer {
+		return commit{}, fmt.Errorf("git cat-file: commit %s has no author or committer", sha)
+	}
+	c.Merge = parents > 1
+	c.Message = strings.TrimSpace(string(msg))
+	return c, nil
+}
+
+// identEmail is the email in "Name <email> time zone".
+func identEmail(ident string) string {
+	i := strings.LastIndexByte(ident, '<')
+	if i < 0 {
+		return ""
+	}
+	j := strings.IndexByte(ident[i:], '>')
+	if j < 0 {
+		return ""
+	}
+	return ident[i+1 : i+j]
 }
 
 // cloneScratch makes a throwaway checkout of head that shares src's objects,
