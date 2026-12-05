@@ -112,6 +112,18 @@ func TestCodeScanGoModAndSum(t *testing.T) {
 	assert.Equal(t, "NEW_GO_MODULE", c.Findings[0].Signature)
 	assert.Empty(t, scanReasons(ClassSDKBump, edit("go.mod", mod, mod+"require github.com/aws/aws-sdk-go-v2/service/s3 v1.97.3\n")))
 
+	// A mechanical change (CVE, Go version) may move other modules, but an SDK
+	// or runtime move belongs to the SDK-bump lane.
+	s3 := mod + "require github.com/aws/aws-sdk-go-v2/service/s3 v1.97.3\nrequire golang.org/x/net v0.30.0\n"
+	cve := strings.Replace(s3, "golang.org/x/net v0.30.0", "golang.org/x/net v0.33.0", 1)
+	assert.Empty(t, scanReasons(ClassMechanical, edit("go.mod", s3, cve)))
+	moved := checkCodeScan(ClassMechanical, []changedFile{edit("go.mod", s3, strings.Replace(s3, "s3 v1.97.3", "s3 v1.98.0", 1))})
+	assert.Equal(t, []string{"SDK_MODULE_CHANGED"}, moved.Reasons)
+	assert.Equal(t, ClassSDKBump, moved.Reclassify)
+	rt := checkCodeScan(ClassMechanical, []changedFile{edit("go.mod", s3, s3+"require github.com/aws-controllers-k8s/runtime v0.60.0\n")})
+	assert.Equal(t, []string{"NEW_GO_MODULE", "SDK_MODULE_CHANGED"}, rt.Reasons)
+	assert.Empty(t, scanReasons(ClassSDKBump, edit("go.mod", s3, strings.Replace(s3, "s3 v1.97.3", "s3 v1.98.0", 1))))
+
 	rep := checkCodeScan(ClassHandWritten, []changedFile{edit("go.mod", mod, mod+"replace github.com/aws/aws-sdk-go-v2 => ../fork\n")})
 	assert.Equal(t, []string{"GOMOD_REPLACE_ADDED"}, rep.Reasons)
 	assert.Equal(t, []string{LabelSensitivePath}, rep.Labels)

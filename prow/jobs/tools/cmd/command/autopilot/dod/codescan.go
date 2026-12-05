@@ -278,14 +278,17 @@ func scanGoMod(class string, f changedFile) (out []Finding, sensitive bool) {
 	if base == nil || head == nil {
 		return []Finding{{Signature: "GOMOD_UNPARSEABLE", File: f.Path, Fails: true}}, false
 	}
-	had := map[string]bool{}
+	had := map[string]string{}
 	for _, r := range base.Require {
-		had[r.Mod.Path] = true
+		had[r.Mod.Path] = r.Mod.Version
 	}
 	for _, r := range head.Require {
-		if !had[r.Mod.Path] && !sdkModule(r.Mod.Path) {
+		if _, ok := had[r.Mod.Path]; !ok && !sdkModule(r.Mod.Path) {
 			out = append(out, Finding{Signature: "NEW_GO_MODULE", File: f.Path, Detail: r.Mod.Path + " " + r.Mod.Version, Fails: strictModuleClasses[class]})
 		}
+	}
+	if class == ClassMechanical {
+		out = append(out, sdkModuleChanges(f.Path, had, head.Require)...)
 	}
 	replaced := map[string]bool{}
 	for _, r := range base.Replace {
@@ -298,6 +301,30 @@ func scanGoMod(class string, f changedFile) (out []Finding, sensitive bool) {
 		}
 	}
 	return out, sensitive
+}
+
+// runtimeModule is ACK runtime; moving it regenerates the controller too.
+const runtimeModule = "github.com/aws-controllers-k8s/runtime"
+
+// sdkModuleChanges are SDK and runtime module moves in a mechanical change.
+// They belong to the SDK-bump lane, which runs regen-clean and crd-diff and
+// keeps go.mod and ack-generate-metadata.yaml in step.
+func sdkModuleChanges(file string, base map[string]string, head []*modfile.Require) []Finding {
+	var out []Finding
+	seen := map[string]bool{}
+	for _, r := range head {
+		p := r.Mod.Path
+		seen[p] = true
+		if (sdkModule(p) || p == runtimeModule) && base[p] != r.Mod.Version {
+			out = append(out, Finding{Signature: "SDK_MODULE_CHANGED", File: file, Detail: p + " " + base[p] + " -> " + r.Mod.Version, Fails: true})
+		}
+	}
+	for _, p := range sortedKeys(base) {
+		if !seen[p] && (sdkModule(p) || p == runtimeModule) {
+			out = append(out, Finding{Signature: "SDK_MODULE_CHANGED", File: file, Detail: p + " " + base[p] + " removed", Fails: true})
+		}
+	}
+	return out
 }
 
 // stringOrList decodes an IAM Action/Resource value.
@@ -485,6 +512,11 @@ func checkCodeScan(class string, files []changedFile) Check {
 	c := newCheck(CheckCodeScan, findings)
 	if sensitive {
 		c.Labels = []string{LabelSensitivePath}
+	}
+	for _, f := range findings {
+		if f.Signature == "SDK_MODULE_CHANGED" {
+			c.Reclassify = ClassSDKBump
+		}
 	}
 	return c
 }
