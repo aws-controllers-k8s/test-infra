@@ -102,11 +102,36 @@ func setGateStatus(ctx context.Context, o Options, head string, v *dod.Verdict, 
 	return o.Forge.SetStatus(ctx, o.repo(), head, s)
 }
 
+// gateState is what applyMergeBlock knows of the gate at head.
+type gateState int
+
+const (
+	// gateUnknown: head has no autopilot/gate-verdict status from this
+	// workflow (a person pushed; the Dispatcher's dod gate decides that head).
+	gateUnknown gateState = iota
+	gatePassed
+	gateFailed
+)
+
+// gateFrom maps dod's verdict status, or the autopilot/gate-verdict commit
+// status, to a gateState.
+func gateFrom(passed, known bool) gateState {
+	switch {
+	case !known:
+		return gateUnknown
+	case passed:
+		return gatePassed
+	}
+	return gateFailed
+}
+
 // applyMergeBlock sets autopilot/server-default on head, the labels, and the
-// draft state: ready only when the gate passed and nothing blocks. It adds
-// only the labels it owns (plus autopilot/sensitive-path from the verdict)
-// and removes only the block label.
-func applyMergeBlock(ctx context.Context, o Options, pr PR, head string, gatePass bool, deps Dependents, verdictLabels []string) error {
+// draft state: draft while the merge block holds or the gate failed, ready
+// when the gate passed and nothing blocks. With the gate unknown it changes
+// the draft state only for the merge block, so a refresh does not undo what
+// the Dispatcher's dod gate decided. It adds only the labels it owns (plus
+// autopilot/sensitive-path from the verdict) and removes only the block label.
+func applyMergeBlock(ctx context.Context, o Options, pr PR, head string, gate gateState, deps Dependents, verdictLabels []string) error {
 	s := CommitStatus{Context: ContextServerDefault, TargetURL: o.statusURL()}
 	n, u := len(deps.Items), deps.Unresolved()
 	switch {
@@ -147,9 +172,15 @@ func applyMergeBlock(ctx context.Context, o Options, pr PR, head string, gatePas
 		}
 	}
 
-	ready := gatePass && !deps.Blocked()
-	if pr.Draft == ready { // draft but ready, or ready but blocked
-		return o.Forge.SetDraft(ctx, o.repo(), pr.Number, !ready)
+	draft := pr.Draft
+	switch {
+	case deps.Blocked() || gate == gateFailed:
+		draft = true
+	case gate == gatePassed:
+		draft = false
+	}
+	if draft != pr.Draft {
+		return o.Forge.SetDraft(ctx, o.repo(), pr.Number, draft)
 	}
 	return nil
 }
@@ -177,8 +208,10 @@ func loadDependents(o Options, generatorYAML []byte) Dependents {
 
 // refreshGate re-evaluates the merge block of pr at head: the checklist
 // section of its body, autopilot/server-default, the block label and the
-// draft state. It never touches autopilot/gate-verdict; it reads it, so a head
-// dod never saw stays draft.
+// draft state. It never touches autopilot/gate-verdict; it reads it, and
+// marks the PR ready only when this workflow's gate passed at head. A head
+// without that status (a person pushed) is the Dispatcher's dod gate's to
+// judge: the PR goes to draft only while the merge block holds.
 func refreshGate(ctx context.Context, o Options, g gitOps, pr PR, head string) (Dependents, error) {
 	gen, err := g.showIfExists(ctx, head, "generator.yaml")
 	if err != nil {
@@ -197,5 +230,5 @@ func refreshGate(ctx context.Context, o Options, g gitOps, pr PR, head string) (
 	if err != nil {
 		return deps, err
 	}
-	return deps, applyMergeBlock(ctx, o, updated, head, state == "success", deps, nil)
+	return deps, applyMergeBlock(ctx, o, updated, head, gateFrom(state == "success", state == "success" || state == "failure"), deps, nil)
 }

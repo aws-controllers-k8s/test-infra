@@ -58,6 +58,40 @@ func TestRefreshClearsTheBlockWhenADependentCloses(t *testing.T) {
 	assert.Equal(t, sectionOf(first.Body, sectionGate), sectionOf(pr.Body, sectionGate), "the gate section is untouched")
 }
 
+func TestRefreshLeavesTheDispatchersGateAlone(t *testing.T) {
+	// A person pushed a decision; the Dispatcher's dod gate judged that head
+	// and marked the PR ready. The head has no autopilot/gate-verdict status
+	// from this workflow, so refresh changes the draft state only for the
+	// merge block.
+	f, first := refreshFixture(t)
+	f.ctrl.Git("checkout", "--quiet", "--force", first.Head)
+	f.ctrl.Write("generator.yaml", "resources:\n  Bucket:\n    fields:\n      Logging.Prefix:\n        compare:\n          is_ignored: true\n")
+	human := f.ctrl.Commit("Ignore logging.prefix")
+	f.ctrl.Git("push", "--quiet", f.remote, human+":refs/heads/autopilot/s3/sdk-bump")
+	f.fresh()
+	pr := f.forge.PRs[testRepo][0]
+	pr.HeadSHA, pr.Draft = human, false
+	o := f.options()
+	o.Mode, o.CodegenRepo, o.RuntimeRepo = ModeRefresh, "", ""
+
+	rep := Run(context.Background(), o)
+	assert.Equal(t, "REFRESHED", rep.Reason)
+	assert.False(t, pr.Draft)
+	assert.Equal(t, "success", f.status(human, ContextServerDefault))
+	assert.Equal(t, "", f.status(human, ContextGate), "refresh never sets the gate status")
+
+	// The merge block still drafts it when a decision is missing again.
+	f.ctrl.Git("checkout", "--quiet", "--force", human)
+	f.ctrl.Write("generator.yaml", "resources: {}\n")
+	again := f.ctrl.Commit("Undo")
+	f.ctrl.Git("push", "--quiet", f.remote, again+":refs/heads/autopilot/s3/sdk-bump")
+	f.fresh()
+	pr.HeadSHA = again
+	rep = Run(context.Background(), o)
+	assert.Equal(t, "REFRESHED", rep.Reason)
+	assert.True(t, pr.Draft)
+}
+
 func TestRefreshStops(t *testing.T) {
 	for name, c := range map[string]struct {
 		setup  func(f *bumpFixture)
