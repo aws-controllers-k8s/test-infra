@@ -49,9 +49,13 @@ type fakeGH struct {
 	drafter map[int]string
 	// drafterReads counts LastDraftActor calls.
 	drafterReads int
-	err          error
-	ready        []int
-	drafted      []int
+	// statuses is each commit's autopilot/server-default state.
+	statuses map[string]string
+	// statusErr fails CommitStatus.
+	statusErr error
+	err       error
+	ready     []int
+	drafted   []int
 	// readyErr fails MarkReady; afterReady runs after a successful one (a
 	// push racing the write).
 	readyErr   error
@@ -61,7 +65,8 @@ type fakeGH struct {
 
 func newFakeGH() *fakeGH {
 	return &fakeGH{prs: map[int]PR{}, commits: map[int][]PRCommit{}, reviews: map[int][]PRReview{},
-		trees: map[string]string{head1: tree1, head2: tree2}, open: map[string][]PR{}, drafter: map[int]string{}}
+		trees: map[string]string{head1: tree1, head2: tree2}, open: map[string][]PR{}, drafter: map[int]string{},
+		statuses: map[string]string{}}
 }
 
 func (f *fakeGH) PR(_ context.Context, _ string, n int) (PR, error) {
@@ -97,6 +102,16 @@ func (f *fakeGH) LastDraftActor(_ context.Context, _ string, n int) (string, err
 		return "", f.err
 	}
 	return f.drafter[n], nil
+}
+
+func (f *fakeGH) CommitStatus(_ context.Context, _, commit, statusContext string) (string, error) {
+	if f.statusErr != nil {
+		return "", f.statusErr
+	}
+	if statusContext != ContextServerDefault {
+		return "", nil
+	}
+	return f.statuses[commit], nil
 }
 
 func (f *fakeGH) MarkReady(_ context.Context, _ string, n int) error {

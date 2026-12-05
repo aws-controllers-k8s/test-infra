@@ -167,4 +167,5 @@ func TestLoadDependentsFailsClosed(t *testing.T) {
 // label is on it.
 func TestBlockLabelIsTheDispatchers(t *testing.T) {
 	assert.Equal(t, dispatcher.LabelBlockedServerDefault, LabelBlockedServerDefault)
+	assert.Equal(t, dispatcher.ContextServerDefault, ContextServerDefault)
 }

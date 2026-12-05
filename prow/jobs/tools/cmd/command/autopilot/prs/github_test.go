@@ -131,6 +131,28 @@ func TestReaderLastDraftActor(t *testing.T) {
 	assert.ErrorContains(t, err, "no draft event")
 }
 
+func TestReaderCommitStatus(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/repos/o/r/commits/abc/status", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("page") == "2" {
+			fmt.Fprint(w, `{"statuses":[{"context":"autopilot/server-default","state":"failure"}]}`)
+			return
+		}
+		w.Header().Set("Link", `<`+"http://"+r.Host+r.URL.Path+`?page=2>; rel="next"`)
+		fmt.Fprint(w, `{"statuses":[{"context":"autopilot/gate-verdict","state":"success"}]}`)
+	})
+	mux.HandleFunc("/repos/o/r/commits/def/status", func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprint(w, `{"statuses":[]}`)
+	})
+	rd := &Reader{Client: client(t, mux)}
+	got, err := rd.CommitStatus(context.Background(), "o/r", "abc", "autopilot/server-default")
+	require.NoError(t, err)
+	assert.Equal(t, "failure", got)
+	got, err = rd.CommitStatus(context.Background(), "o/r", "def", "autopilot/server-default")
+	require.NoError(t, err)
+	assert.Equal(t, "", got)
+}
+
 func TestReaderReviewsFailClosedPastTheBound(t *testing.T) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/repos/o/r/pulls/1/reviews", func(w http.ResponseWriter, r *http.Request) {

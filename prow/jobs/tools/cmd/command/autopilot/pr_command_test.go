@@ -40,12 +40,13 @@ type noPRs struct{}
 func (noPRs) PR(context.Context, string, int) (dispatcher.PR, error) {
 	return dispatcher.PR{}, errors.New("no PRs in this test")
 }
-func (noPRs) Commits(context.Context, string, int) ([]dispatcher.PRCommit, error) { return nil, nil }
-func (noPRs) Reviews(context.Context, string, int) ([]dispatcher.PRReview, error) { return nil, nil }
-func (noPRs) TreeSHA(context.Context, string, string) (string, error)             { return "", nil }
-func (noPRs) IsAncestor(context.Context, string, string, string) (bool, error)    { return false, nil }
-func (noPRs) OpenPRs(context.Context, string) ([]dispatcher.PR, error)            { return nil, nil }
-func (noPRs) LastDraftActor(context.Context, string, int) (string, error)         { return "", nil }
+func (noPRs) Commits(context.Context, string, int) ([]dispatcher.PRCommit, error)  { return nil, nil }
+func (noPRs) Reviews(context.Context, string, int) ([]dispatcher.PRReview, error)  { return nil, nil }
+func (noPRs) TreeSHA(context.Context, string, string) (string, error)              { return "", nil }
+func (noPRs) IsAncestor(context.Context, string, string, string) (bool, error)     { return false, nil }
+func (noPRs) OpenPRs(context.Context, string) ([]dispatcher.PR, error)             { return nil, nil }
+func (noPRs) LastDraftActor(context.Context, string, int) (string, error)          { return "", nil }
+func (noPRs) CommitStatus(context.Context, string, string, string) (string, error) { return "", nil }
 
 func init() {
 	prReader = func(*github.Client) dispatcher.PRClient { return noPRs{} }

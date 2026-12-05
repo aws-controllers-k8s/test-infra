@@ -309,6 +309,33 @@ func TestTrackReReadiesABotDraft(t *testing.T) {
 	}
 }
 
+// TestTrackBotDraftWaitsForTheServerDefaultStatus (#1232 adaptation): sdk-bump
+// and the Dispatcher may share a bot login, so a PR that bot turned back into
+// a draft for its merge block is marked ready only once the head's
+// autopilot/server-default status is success, even with the label gone.
+func TestTrackBotDraftWaitsForTheServerDefaultStatus(t *testing.T) {
+	w := inReview(item(bumpKey, "SDK-bump", ledger.Queued), "ack-bot")
+	gh := newFakeGH()
+	gh.prs[7] = openPR("ack-bot") // a draft again
+	gh.drafter[7] = "ack-bot"
+	items := ledgerOf(w)
+	for _, state := range []string{"failure", "pending", "error"} {
+		gh.statuses[head1] = state
+		assert.Empty(t, trackPRs(context.Background(), items, trackEnv(gh, &fakeLauncher{})))
+		assert.Empty(t, gh.ready, "the %s status holds it draft", state)
+	}
+	gh.statusErr = errors.New("statuses: 502")
+	problems := trackPRs(context.Background(), items, trackEnv(gh, &fakeLauncher{}))
+	require.Len(t, problems, 1)
+	assert.Contains(t, problems[0], ContextServerDefault)
+	assert.Empty(t, gh.ready, "an unreadable status holds it draft")
+	gh.statusErr = nil
+	gh.statuses[head1] = "success"
+	assert.Empty(t, trackPRs(context.Background(), items, trackEnv(gh, &fakeLauncher{})))
+	assert.Equal(t, []int{7}, gh.ready)
+	assertLints(t, items)
+}
+
 // TestTrackDraftActorErrorIsAProblem: the PR stays draft.
 func TestTrackDraftActorErrorIsAProblem(t *testing.T) {
 	w := inReview(item(bumpKey, "SDK-bump", ledger.Queued), "ack-bot")
