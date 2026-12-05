@@ -110,31 +110,39 @@ func (l *Launcher) Status(ctx context.Context, id string) (dispatcher.Status, er
 		return dispatcher.Status{Phase: dispatcher.PhaseUnknown}, nil
 	}
 	st := dispatcher.Status{Phase: dispatcher.PhaseFinished, Job: job}
+	workItem := pj.Metadata.Annotations[AnnotationWorkItem]
+	if workItem == "" {
+		// Build always sets it; without it no file can be checked.
+		st.Problem = dispatcher.ProblemResultInvalid
+		return st, nil
+	}
 	key, ok := resultKey(pj)
 	if !ok {
-		st.Problem = "RESULT_UNLOCATABLE"
+		st.Problem = dispatcher.ProblemResultUnlocatable
 		return st, nil
 	}
 	data, err := l.art.Get(ctx, key, dispatcher.MaxResultBytes)
 	switch {
 	case errors.Is(err, ErrNotFound):
-		st.Problem = "RESULT_MISSING"
+		st.Problem = dispatcher.ProblemResultMissing
 		return st, nil
 	case errors.Is(err, ErrTooLarge):
-		st.Problem = "RESULT_TOO_LARGE"
+		st.Problem = dispatcher.ProblemResultTooLarge
 		return st, nil
 	case err != nil:
 		// Transient (network, credentials): the next tick reads it again.
 		return dispatcher.Status{}, err
 	}
-	rr, err := dispatcher.ParseResult(data, pj.Metadata.Annotations[AnnotationWorkItem])
+	rr, err := dispatcher.ParseResult(data, workItem)
 	switch {
+	case errors.Is(err, dispatcher.ErrResultSchema):
+		st.Problem = dispatcher.ProblemResultSchema
 	case err != nil:
-		st.Problem = "RESULT_INVALID"
+		st.Problem = dispatcher.ProblemResultInvalid
 	case rr.ProwJobID != pj.Metadata.Name:
-		st.Problem = "RESULT_FOR_OTHER_JOB"
+		st.Problem = dispatcher.ProblemResultForOtherJob
 	case rr.Workflow != pj.Metadata.Labels[LabelWorkflow]:
-		st.Problem = "RESULT_FOR_OTHER_WORKFLOW"
+		st.Problem = dispatcher.ProblemResultForOtherWorkflow
 	default:
 		st.Result = &rr
 	}

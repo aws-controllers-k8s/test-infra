@@ -43,6 +43,14 @@ var (
 	outcomeRE      = regexp.MustCompile(`^[a-z][a-z0-9_:]{0,47}$`)
 )
 
+// runFileProblems are the Status problems about the content of a file the run
+// wrote. They are retried at once, as a "failed" run's own work is; every
+// other problem is the job's environment and backs off.
+var runFileProblems = map[string]bool{
+	ProblemResultTooLarge: true, ProblemResultInvalid: true,
+	ProblemResultForOtherJob: true, ProblemResultForOtherWorkflow: true,
+}
+
 // statusUnreadableGrace is how much longer than the reaper grace a run whose
 // status cannot be read keeps its claim before it is escalated.
 const statusUnreadableGrace = 2 * time.Hour
@@ -75,7 +83,8 @@ func reconcile(ctx context.Context, items map[string]*ledger.WorkItem, l Launche
 			// what happens next, so it is not retried.
 			finish(w, ledger.Escalated, ts, "RUN_ABORTED", &ledger.Verdict{Outcome: OutcomeNeedsHuman, Reason: "RUN_ABORTED"})
 		case st.Phase == PhaseFinished && st.Job == JobErrored:
-			retry(w, "INFRA_JOB_ERROR", ts)
+			// Prow could not run the job (the pod never started, a bad spec).
+			infraRetry(w, "INFRA_JOB_ERROR", b, now)
 		case st.Phase == PhaseFinished && st.Result != nil && !consistent(st.Job, st.Result.Outcome) && llmDecision(w, st.Result.Outcome):
 			// An LLM run asking for a human, or to close its finding, goes to
 			// one even when the exit code disagrees: that is the safe side.
@@ -87,8 +96,14 @@ func reconcile(ctx context.Context, items map[string]*ledger.WorkItem, l Launche
 			retry(w, "RESULT_STATE_MISMATCH", ts)
 		case st.Phase == PhaseFinished && st.Result != nil:
 			apply(w, *st.Result, b, now)
+		case st.Phase == PhaseFinished && st.Problem == ProblemResultSchema:
+			// Retrying cannot help until the Dispatcher can read the schema.
+			finish(w, ledger.Escalated, ts, ProblemResultSchema, &ledger.Verdict{Outcome: OutcomeNeedsHuman, Reason: ProblemResultSchema})
+		case st.Phase == PhaseFinished && runFileProblems[st.Problem]:
+			// The run wrote a file reconcile cannot use: its own failure.
+			retry(w, st.Problem, ts)
 		case st.Phase == PhaseFinished:
-			// The job ended without a verdict: it errored.
+			// The job ended without a verdict: it errored, or its pod died.
 			infraRetry(w, cleanReason(st.Problem, "INFRA_NO_VERDICT"), b, now)
 		case overdue(w.Claim, b.ReaperGrace(), now) && (st.Phase == PhasePending || st.Phase == PhaseRunning):
 			// Requeueing a live run could open a second PR while the first
