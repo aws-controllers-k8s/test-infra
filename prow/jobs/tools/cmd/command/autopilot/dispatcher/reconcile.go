@@ -130,6 +130,10 @@ func apply(w *ledger.WorkItem, r RunResult, b policy.Budgets, now time.Time) {
 	addUsage(w, r)
 	token := outcomeToken(r.Outcome)
 	switch {
+	case noChangeWithPR(w, r):
+		// A rerun (after GATE_FAILED or STALE) found nothing to change, so
+		// the item's PR is redundant, and the Dispatcher cannot close it.
+		finish(w, ledger.Escalated, ts, "NO_CHANGE_PR_OPEN", &ledger.Verdict{Outcome: OutcomeNeedsHuman, Reason: "NO_CHANGE_PR_OPEN"})
 	case llmDecision(w, r.Outcome):
 		escalateDecision(w, r, ts)
 	case r.Outcome == OutcomePROpened || r.Outcome == OutcomePRUpdated ||
@@ -144,12 +148,6 @@ func apply(w *ledger.WorkItem, r RunResult, b policy.Budgets, now time.Time) {
 		w.Links.PR = r.PR
 		w.Verdict = nil
 		transition(w, ledger.Gating, ts, strings.ToUpper(r.Outcome))
-	case r.Outcome == OutcomeNoChange && w.Links.PR != "" && !(laneWorkflow(w) == "sdk-bump" && r.Reason == "NEWER_BUMP_OPEN"):
-		// A rerun (after GATE_FAILED or STALE) found nothing to change, so
-		// the item's PR is redundant, and the Dispatcher cannot close it.
-		// sdk-bump's NEWER_BUMP_OPEN is the exception: its PR now holds
-		// the newer bump.
-		finish(w, ledger.Escalated, ts, "NO_CHANGE_PR_OPEN", &ledger.Verdict{Outcome: OutcomeNeedsHuman, Reason: "NO_CHANGE_PR_OPEN"})
 	case r.Outcome == OutcomeNoChange:
 		// sdk-bump's no-change reasons are deterministic: the item is done.
 		reason := cleanReason(r.Reason, token)
@@ -172,6 +170,23 @@ func apply(w *ledger.WorkItem, r RunResult, b policy.Budgets, now time.Time) {
 		}
 		finish(w, ledger.Escalated, ts, "UNKNOWN_VERDICT", &ledger.Verdict{Outcome: OutcomeNeedsHuman, Reason: reason})
 	}
+}
+
+// noChangeWithPR reports whether a run of an item that already has a PR
+// changed nothing: completed_no_change, or an LLM lane's needs_human
+// NO_CODE_CHANGE. sdk-bump's NEWER_BUMP_OPEN is not: its PR now holds the
+// newer bump, so the item is done.
+func noChangeWithPR(w *ledger.WorkItem, r RunResult) bool {
+	if w.Links.PR == "" {
+		return false
+	}
+	switch {
+	case r.Outcome == OutcomeNoChange:
+		return !(laneWorkflow(w) == "sdk-bump" && r.Reason == "NEWER_BUMP_OPEN")
+	case r.Outcome == OutcomeNeedsHuman && r.Reason == "NO_CODE_CHANGE":
+		return llmDecision(w, r.Outcome)
+	}
+	return false
 }
 
 // humanDecides holds the workflows whose runs may not end a finding on their
