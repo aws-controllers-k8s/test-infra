@@ -766,7 +766,7 @@ func TestPostStatusCapsCreates(t *testing.T) {
 	so := statusOptions{Owner: "o", Repo: "ack-private", CommentLogin: "ack-bot", BotLogin: "ack-bot", LedgerDir: dir}
 	var out strings.Builder
 	err := postStatus(context.Background(), client, so, &out)
-	assert.ErrorContains(t, err, "2 status comment(s) not created: more than 10 new comments in one run")
+	assert.ErrorContains(t, err, "2 comment(s) not created: more than 10 new comments in one run")
 	assert.Len(t, *writes, maxStatusCreates)
 	assert.Contains(t, out.String(), "status #11 create skipped: cap of 10 new comments per run reached\n")
 	assert.Contains(t, out.String(), "status #12 create skipped")

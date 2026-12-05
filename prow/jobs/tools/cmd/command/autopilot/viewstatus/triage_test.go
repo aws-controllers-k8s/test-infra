@@ -102,6 +102,7 @@ func TestPlanTriage(t *testing.T) {
 	assert.Equal(t, 27, acts[0].Issue)
 	assert.Equal(t, RenderTriage(forged), acts[0].Body)
 	assert.Nil(t, PlanTriage(is, "", []*ledger.WorkItem{forged}), "an empty login posts nothing")
+	assert.Empty(t, PlanTriage(is, "ACK-Bot", []*ledger.WorkItem{pending}), "logins match case-insensitively")
 }
 
 func TestRenderShowsTriageState(t *testing.T) {

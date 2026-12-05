@@ -91,14 +91,15 @@ func spans(values []string) string {
 // PlanTriage returns a create action for each pending proposal among items
 // (those whose view issue is is) that has no comment by login yet, sorted by
 // key. Anyone else's comment, even one that copies the marker, does not
-// count. An empty login plans nothing.
+// count; logins match case-insensitively, as GitHub's do. An empty login
+// plans nothing.
 func PlanTriage(is issuefinder.Issue, login string, items []*ledger.WorkItem) []Action {
 	if login == "" {
 		return nil
 	}
 	have := map[string]bool{}
 	for _, c := range is.Comments {
-		if c.Author != login || !strings.HasPrefix(c.Body, issuefinder.TriageMarker) {
+		if !strings.EqualFold(c.Author, login) || !strings.HasPrefix(c.Body, issuefinder.TriageMarker) {
 			continue
 		}
 		first, _, _ := strings.Cut(c.Body, "\n")

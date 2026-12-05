@@ -146,3 +146,55 @@ func TestPostStatusPostsATriageProposalOnce(t *testing.T) {
 	require.NoError(t, postStatus(context.Background(), triageGitHub(t, string(existing), &posted), so, &out))
 	assert.NotContains(t, out.String(), "triage #27", "a proposal is commented once")
 }
+
+// Triage comments share the cap with status comments, and are never posted on
+// a closed issue, whose status comment is still kept current for a day.
+func TestPostStatusTriageCommentsAreCappedAndOpenOnly(t *testing.T) {
+	dir := t.TempDir()
+	copyPolicy(t, dir)
+	var posted []string
+	require.NoError(t, dispatch(context.Background(), triageGitHub(t, `[]`, &posted), opts(dir), tickTime, io.Discard))
+	seedProposal(t, dir)
+	clock = func() time.Time { return tickTime.Add(time.Hour) }
+	t.Cleanup(func() { clock = time.Now })
+
+	// Issues 1..10 each need a new status comment and fill the cap; #27
+	// already has one (by the comment login in another case), so only its triage
+	// comment would be new.
+	items, err := ledger.Load(dir)
+	require.NoError(t, err)
+	js := []string{}
+	comments := map[int]string{27: `[{"id":7,"user":{"login":"ACK-Bot"},"body":"<!-- ack-autopilot-status v1 -->\nstale"}]`}
+	for i := 1; i <= maxStatusCreates; i++ {
+		key := fmt.Sprintf("sdk-bump|s3|*|service/s3/v9.%d.0", i)
+		url := fmt.Sprintf("https://x/%d", i)
+		items[key] = &ledger.WorkItem{Schema: ledger.Schema, Key: key, KeyHash: ledger.KeyHash(key), Generation: 1,
+			Source: "api-change", Service: "s3", Repo: ledger.ControllerRepo("s3"), ChangeClass: "SDK-bump",
+			State: ledger.Detected, Links: ledger.Links{ViewIssue: url},
+			History: []ledger.Transition{{TS: now, To: ledger.Detected, By: "test"}}}
+		js = append(js, fmt.Sprintf(`{"number":%d,"html_url":%q,"state":"open","user":{"login":"ack-bot"},"body":""}`, i, url))
+		comments[i] = `[]`
+	}
+	require.NoError(t, ledger.Save(dir, items))
+	body, err := json.Marshal(issueBody(t))
+	require.NoError(t, err)
+	issue27 := func(state string) string {
+		return fmt.Sprintf(`{"number":27,"html_url":"https://x/27","state":%q,"user":{"login":"ack-bot"},"body":%s}`, state, body)
+	}
+	so := statusOptions{Owner: "o", Repo: "ack-private", CommentLogin: "ack-bot", BotLogin: "ack-bot", LedgerDir: dir}
+
+	client, writes := statusServer(t, "["+strings.Join(append(js, issue27("open")), ",")+"]", comments)
+	var out strings.Builder
+	err = postStatus(context.Background(), client, so, &out)
+	assert.ErrorContains(t, err, "1 comment(s) not created: more than 10 new comments in one run")
+	assert.Contains(t, out.String(), "status #27 update\ntriage #27 create skipped: cap of 10 new comments per run reached\n")
+	assert.Len(t, *writes, maxStatusCreates+1, "ten creates and #27's update")
+	assert.NotContains(t, *writes, "POST /repos/o/ack-private/issues/27/comments")
+
+	// Closed: the status comment is updated, the proposal is not posted.
+	client, writes = statusServer(t, "["+issue27("closed")+"]", comments)
+	out.Reset()
+	require.NoError(t, postStatus(context.Background(), client, so, &out))
+	assert.Equal(t, "status #27 update\n", out.String())
+	assert.Equal(t, []string{"PATCH /repos/o/ack-private/issues/comments/7"}, *writes)
+}

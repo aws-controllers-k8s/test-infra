@@ -362,9 +362,9 @@ comment per pending triage proposal (never edited) with the reply lines a team
 member uses to accept or reject it. Never edits the issue body or anyone else's
 comment. It fails before writing unless the token is --comment-login (checked
 with GET /user; a "[bot]" login is taken as given), and creates at most 10
-comments per run. A failed write on one issue does not stop the others; the
-command exits non-zero with all the errors. --dry-run prints the planned edits.
-The GitHub token is read from GITHUB_TOKEN.`,
+comments per run, status and triage together. A failed write on one issue does
+not stop the others; the command exits non-zero with all the errors. --dry-run
+prints the planned edits. The GitHub token is read from GITHUB_TOKEN.`,
 	RunE: func(cmd *cobra.Command, _ []string) error {
 		client, err := githubClient()
 		if err != nil {
@@ -501,9 +501,9 @@ func dispatch(ctx context.Context, client *github.Client, o ingestOptions, now t
 // policySeeds holds the policy files to bootstrap a ledger with.
 const policySeeds = "prow/jobs/tools/cmd/command/autopilot/policy/testdata/policy/"
 
-// maxStatusCreates caps the new status comments one post-status run makes. A
-// comment login that does not match the token would otherwise add a comment
-// to every issue on every tick.
+// maxStatusCreates caps the new comments (status and triage proposals) one
+// post-status run makes. A comment login that does not match the token would
+// otherwise add a comment to every issue on every tick.
 const maxStatusCreates = 10
 
 // postStatus keeps the status comment on every open issue that some item
@@ -568,13 +568,18 @@ func postStatus(ctx context.Context, client *github.Client, o statusOptions, out
 			// its comment is final.
 			continue
 		}
-		if a.Kind == viewstatus.Create {
+		// capped reports whether a create would pass the cap, and counts it.
+		capped := func(what string) bool {
 			if creates >= maxStatusCreates {
 				overCap++
-				fmt.Fprintf(out, "status #%d create skipped: cap of %d new comments per run reached\n", is.Number, maxStatusCreates)
-				continue
+				fmt.Fprintf(out, "%s #%d create skipped: cap of %d new comments per run reached\n", what, is.Number, maxStatusCreates)
+				return true
 			}
 			creates++
+			return false
+		}
+		if a.Kind == viewstatus.Create && capped("status") {
+			continue
 		}
 		fmt.Fprintf(out, "status #%d %s\n", is.Number, a.Kind)
 		for _, id := range a.Duplicates {
@@ -582,10 +587,16 @@ func postStatus(ctx context.Context, client *github.Client, o statusOptions, out
 		}
 		actions := []viewstatus.Action{a}
 		// One comment per pending triage proposal (draft comments
-		// first). Like the status comment, it needs AUTOPILOT_COMMENT=true.
-		for _, ta := range viewstatus.PlanTriage(is, o.CommentLogin, byIssue[is.URL]) {
-			fmt.Fprintf(out, "triage #%d %s %s\n", is.Number, ta.Kind, ta.LaunchID)
-			actions = append(actions, ta)
+		// first), on open issues only. Like the status comment, it needs
+		// AUTOPILOT_COMMENT=true, and it counts against the same cap.
+		if is.Open {
+			for _, ta := range viewstatus.PlanTriage(is, o.CommentLogin, byIssue[is.URL]) {
+				if capped("triage") {
+					continue
+				}
+				fmt.Fprintf(out, "triage #%d %s %s\n", is.Number, ta.Kind, ta.LaunchID)
+				actions = append(actions, ta)
+			}
 		}
 		if o.DryRun {
 			continue
@@ -606,7 +617,7 @@ func postStatus(ctx context.Context, client *github.Client, o statusOptions, out
 	}
 	if overCap > 0 {
 		// Updates still ran; the rest are created by later runs.
-		errs = append(errs, fmt.Errorf("%d status comment(s) not created: more than %d new comments in one run; check that --comment-login %q is the account the token comments as", overCap, maxStatusCreates, o.CommentLogin))
+		errs = append(errs, fmt.Errorf("%d comment(s) not created: more than %d new comments in one run; check that --comment-login %q is the account the token comments as", overCap, maxStatusCreates, o.CommentLogin))
 	}
 	return errors.Join(errs...)
 }
