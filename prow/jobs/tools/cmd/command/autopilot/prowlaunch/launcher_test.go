@@ -14,6 +14,7 @@
 package prowlaunch
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"os"
@@ -115,6 +116,7 @@ func TestStatusMapsStatesAndCrossChecksTheResult(t *testing.T) {
 		"too large":        {"success", "77", []byte(strings.Repeat(" ", dispatcher.MaxResultBytes+1)), dispatcher.Status{Phase: dispatcher.PhaseFinished, Job: dispatcher.JobSucceeded, Problem: "RESULT_TOO_LARGE"}},
 		"not json":         {"success", "77", []byte("{"), dispatcher.Status{Phase: dispatcher.PhaseFinished, Job: dispatcher.JobSucceeded, Problem: "RESULT_INVALID"}},
 		"other work item":  {"success", "77", resultFor(t, "pr_opened", id, "sha256:ffffffffffffffff"), dispatcher.Status{Phase: dispatcher.PhaseFinished, Job: dispatcher.JobSucceeded, Problem: "RESULT_INVALID"}},
+		"newer schema":     {"success", "77", bytes.Replace(resultFor(t, "pr_opened", id, wi), []byte("result/v1"), []byte("result/v2"), 1), dispatcher.Status{Phase: dispatcher.PhaseFinished, Job: dispatcher.JobSucceeded, Problem: "RESULT_SCHEMA_UNSUPPORTED"}},
 		"other job's file": {"success", "77", resultFor(t, "pr_opened", "autopilot-0123456789abcdef-g1-r2", wi), dispatcher.Status{Phase: dispatcher.PhaseFinished, Job: dispatcher.JobSucceeded, Problem: "RESULT_FOR_OTHER_JOB"}},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -144,6 +146,19 @@ func TestStatusMapsStatesAndCrossChecksTheResult(t *testing.T) {
 	st, err = l.Status(context.Background(), "autopilot-ffffffffffffffff-g1-r1")
 	require.NoError(t, err)
 	assert.Equal(t, dispatcher.PhaseUnknown, st.Phase, "a missing job is unknown")
+}
+
+func TestStatusWithoutAWorkItemReadsNoFile(t *testing.T) {
+	l, api, art := testLauncher(t)
+	require.NoError(t, l.Launch(context.Background(), goldenAddField))
+	id := goldenAddField.LaunchID
+	finish(api, id, "success", "77")
+	art.objects[addFieldKey] = resultFor(t, "pr_opened", id, goldenAddField.Args["work-item"])
+	delete(api.jobs[id]["metadata"].(map[string]any)["annotations"].(map[string]any), AnnotationWorkItem)
+	st, err := l.Status(context.Background(), id)
+	require.NoError(t, err)
+	assert.Equal(t, dispatcher.Status{Phase: dispatcher.PhaseFinished, Job: dispatcher.JobSucceeded, Problem: "RESULT_INVALID"}, st)
+	assert.Empty(t, art.keys)
 }
 
 func TestStatusNeverReadsAForeignJob(t *testing.T) {

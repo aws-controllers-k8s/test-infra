@@ -83,10 +83,32 @@ type Status struct {
 	// Empty skips the check (test fakes).
 	Job JobState
 	// Problem is why a finished run has no Result, as a SCREAMING_SNAKE
-	// token (RESULT_MISSING, RESULT_INVALID, ...). Empty means
-	// INFRA_NO_VERDICT.
+	// token (one of the Problem constants). Empty means INFRA_NO_VERDICT.
 	Problem string
 }
+
+// Problems a launcher reports for a finished run with no Result. reconcile
+// backs off the ones the job's environment caused (infraRetry), retries at
+// once the ones about the file's content, which the run wrote, and escalates
+// ProblemResultSchema.
+const (
+	// The job has no place for its artifacts (no build id): Prow's side.
+	ProblemResultUnlocatable = "RESULT_UNLOCATABLE"
+	// No agent-result.json: the job died before prow-job.sh or sdk-bump
+	// created it, or its artifacts were not uploaded.
+	ProblemResultMissing = "RESULT_MISSING"
+	// The file is there but the run's content is wrong: larger than
+	// MaxResultBytes, not a result ParseResult accepts (or the job has no
+	// work item to check it against), or written for another job or
+	// workflow.
+	ProblemResultTooLarge         = "RESULT_TOO_LARGE"
+	ProblemResultInvalid          = "RESULT_INVALID"
+	ProblemResultForOtherJob      = "RESULT_FOR_OTHER_JOB"
+	ProblemResultForOtherWorkflow = "RESULT_FOR_OTHER_WORKFLOW"
+	// The file's schema is not ResultSchema (ErrResultSchema): an image
+	// newer than this Dispatcher. A rollout error, so a person looks at it.
+	ProblemResultSchema = "RESULT_SCHEMA_UNSUPPORTED"
+)
 
 type LaunchRequest struct {
 	LaunchID string
