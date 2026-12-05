@@ -81,6 +81,12 @@ var infraReasons = map[string]bool{
 	"GATE_ERROR":          true,
 	"GATE_ENV":            true,
 	"REGEN_ENV_FAILED":    true,
+	// triage: the public clone, the SDK model download, or the
+	// Bedrock call. reconcileTriage retries these within max_triage_runs_per_item
+	// like any triage failure; the split is for the metrics.
+	"CONTROLLER_CLONE_FAILED": true,
+	"SDK_MODEL_FETCH_FAILED":  true,
+	"MODEL_CALL_FAILED":       true,
 }
 
 // InfraReason reports whether reason, from a run whose outcome is "failed",
