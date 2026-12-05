@@ -41,9 +41,13 @@ merge base with --head-ref) .. --head-ref of the controller checkout at
 before pushing it to the fork, which is public.
 
 The result is advisory, unsigned and never a verdict: the ack-dod job still
-gates the PR. A leak or a sensitive path blocks; so does any other failing
-binding check, unless it only asks for a higher change class (ack-dod then
-escalates the PR for a person). Prints the report (--output text or json) and
+gates the PR. A leak or a sensitive path blocks; leaks are looked for in the
+net diff, in each commit's own added lines and message (reported as
+commit:<sha12>:<path>), and in --pr-body-file. So does any other failing
+binding check, such as code-scan's new risky imports or calls and URL or
+public IP literals in Go, the Python e2e tests and templates, unless it only
+asks for a higher change class a lane can take (ack-dod then escalates the PR
+for a person); breaking-API blocks. Prints the report (--output text or json) and
 writes the same text to --report-out. Exit 0 = may push, 1 = blocked, 2 = could
 not decide (do not push).`,
 	SilenceUsage: true,
