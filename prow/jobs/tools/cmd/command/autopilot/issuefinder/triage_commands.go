@@ -53,8 +53,8 @@ type TriageCommand struct {
 // TriageCommands returns the /autopilot triage replies team members left on
 // trusted, open api-change issues, in issue-number order and then comment
 // order (oldest first). The same rules as /autopilot wontfix apply: lines
-// inside fenced code blocks, comments starting with the status or triage
-// marker, and authors outside cfg.Team never count. A reply naming an
+// inside fenced code blocks or HTML comments (visibleText), comments starting
+// with the status or triage marker, and authors outside cfg.Team never count. A reply naming an
 // unknown decision is reported in skipped. It reads nothing but issues.
 func TriageCommands(cfg Config, issues []Issue) (cmds []TriageCommand, skipped []string) {
 	for _, is := range byPrecedence(issues) {
@@ -69,7 +69,7 @@ func TriageCommands(cfg Config, issues []Issue) (cmds []TriageCommand, skipped [
 				strings.HasPrefix(c.Body, StatusMarker) || strings.HasPrefix(c.Body, TriageMarker) {
 				continue
 			}
-			for _, m := range triageRE.FindAllStringSubmatch(outsideFences(c.Body), -1) {
+			for _, m := range triageRE.FindAllStringSubmatch(visibleText(c.Body), -1) {
 				if m[3] != "" && !replyDecisions[m[3]] {
 					skipped = append(skipped, fmt.Sprintf("#%d: /autopilot triage %s %s by %s: unknown decision %q", is.Number, m[1], m[2], c.Author, m[3]))
 					continue

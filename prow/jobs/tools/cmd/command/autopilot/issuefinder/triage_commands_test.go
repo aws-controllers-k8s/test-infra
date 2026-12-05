@@ -36,6 +36,8 @@ func TestTriageCommands(t *testing.T) {
 		{ID: 8, Author: "maintainer", Body: "/autopilot triage accept autopilot-XYZ-g1-t1"},
 		{ID: 9, Author: "", Body: "/autopilot triage accept " + proposalID},
 		{ID: 10, Author: "maintainer", Body: "please /autopilot triage accept " + proposalID},
+		{ID: 12, Author: "maintainer", Body: "<!--\n/autopilot triage accept " + proposalID + "\n-->"},
+		{ID: 13, Author: "maintainer", Body: "<!-- /autopilot triage accept " + proposalID + " -->\n/autopilot triage reject " + proposalID},
 	}
 	untrusted := issueWith(t, 28, true, s3Header, modeField)
 	untrusted.Author = "someone"
@@ -45,6 +47,7 @@ func TestTriageCommands(t *testing.T) {
 	assert.Equal(t, []TriageCommand{
 		{Issue: 27, IssueURL: is.URL, CommentID: 1, Author: "maintainer", Verb: "accept", LaunchID: proposalID},
 		{Issue: 27, IssueURL: is.URL, CommentID: 3, Author: "maintainer", Verb: "reject", LaunchID: proposalID, Decision: ledger.DecisionFieldHook},
+		{Issue: 27, IssueURL: is.URL, CommentID: 13, Author: "maintainer", Verb: "reject", LaunchID: proposalID},
 	}, cmds)
 	assert.Equal(t, []string{`#27: /autopilot triage reject ` + proposalID + ` by maintainer: unknown decision "merge-it"`}, skipped)
 }

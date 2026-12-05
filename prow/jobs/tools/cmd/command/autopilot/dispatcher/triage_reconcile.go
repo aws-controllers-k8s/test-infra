@@ -166,13 +166,7 @@ func triageFailed(w *ledger.WorkItem, reason string, retry bool, maxRuns int, ts
 // restale starts the record over for the item's new classification. Launch
 // ids keep counting, so a late result of the old run never matches.
 func restale(w *ledger.WorkItem, ts string) {
-	t := w.Triage
-	id := ""
-	if t.Claim != nil {
-		id = t.Claim.LaunchID
-	}
-	t.Input, t.Runs, t.Claim, t.Failed, t.Proposal, t.Review = ledger.TriageInput(w), 0, nil, "", nil, nil
-	t.AppendLog(ledger.TriageEvent{TS: ts, Event: ledger.TriageStale, LaunchID: id})
+	w.Triage.Restart(ledger.TriageInput(w), ts)
 }
 
 // abortInflightTriage stops every triage run in flight (the policy

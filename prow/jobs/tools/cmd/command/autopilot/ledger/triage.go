@@ -168,6 +168,19 @@ func TriageLaunchID(w *WorkItem, n int) string {
 	return fmt.Sprintf("autopilot-%s-g%d-t%d", strings.TrimPrefix(KeyHash(w.Key), "sha256:"), w.Generation, n)
 }
 
+// Restart starts t over for input: no runs, claim, failure, proposal or
+// review. Launches keeps counting, so a late result of an earlier run never
+// matches, and Log keeps the TriageAcceptRate record; a stale event (with the
+// run in flight, if any) marks the restart.
+func (t *Triage) Restart(input, ts string) {
+	id := ""
+	if t.Claim != nil {
+		id = t.Claim.LaunchID
+	}
+	t.Input, t.Runs, t.Claim, t.Failed, t.Proposal, t.Review = input, 0, nil, "", nil, nil
+	t.AppendLog(TriageEvent{TS: ts, Event: TriageStale, LaunchID: id})
+}
+
 // AppendLog adds e and keeps the last MaxTriageLog events.
 func (t *Triage) AppendLog(e TriageEvent) {
 	t.Log = append(t.Log, e)
