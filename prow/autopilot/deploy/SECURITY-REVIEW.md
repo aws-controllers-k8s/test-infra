@@ -157,7 +157,8 @@ holds the token too); it never writes.
   root-owned and is made 0755. It fails closed: if the pod cannot `setpriv`
   (not root, no `setpriv`), the build check records
   `BUILD_SANDBOX_FAILED`, nothing runs unsandboxed, and the Dispatcher counts
-  it as an environment failure (RETRY_ENV, then ESCALATED); it never passes.
+  it as an environment failure (RETRY_ENV, then the infrastructure back-off);
+  it never passes.
 - **Why the dod verdict is signed** (owner decision
   2026-11-18): the Prow logs bucket is writable by presubmits. In staging
   `pre-submit-service-account`, which the dod job runs as, has Pod Identity

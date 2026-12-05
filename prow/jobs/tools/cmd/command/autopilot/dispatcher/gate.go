@@ -74,7 +74,9 @@ type prEnv struct {
 	dodKey ed25519.PublicKey
 	// sw holds gate launches like any launch: paused, abort_inflight, a
 	// paused repo or a service not enabled.
-	sw    policy.Switches
+	sw policy.Switches
+	// b holds the run budgets infraRetry requeues under.
+	b     policy.Budgets
 	grace time.Duration
 	now   time.Time
 	ts    string
@@ -85,8 +87,9 @@ type prEnv struct {
 // gate runs GATING for every item in GATING or RETRY_ENV:
 // it reads the verdict for the PR head (sdk-bump's own, or an autopilot-dod
 // job's it launches), checks it with dod.VerifyWith against the head through
-// the GitHub API, and moves the item to PR_READY -> HUMAN_REVIEW, RETRY_ENV,
-// back to QUEUED (attempt+1) or ESCALATED. It returns one problem per item it
+// the GitHub API, and moves the item to PR_READY -> HUMAN_REVIEW, RETRY_ENV
+// (which waits out a back-off before the next dod job), back to QUEUED
+// (attempt+1, or infraRetry once the env retries are used up) or ESCALATED. It returns one problem per item it
 // could not read; those items stay as they are.
 func gate(ctx context.Context, items map[string]*ledger.WorkItem, e prEnv) []string {
 	var problems []string
@@ -147,9 +150,17 @@ func gateOne(ctx context.Context, w *ledger.WorkItem, e prEnv) error {
 		finish(w, ledger.Escalated, e.ts, "PR_AUTHOR_MISMATCH", &ledger.Verdict{Outcome: OutcomeNeedsHuman, Reason: "PR_AUTHOR_MISMATCH"})
 		return nil
 	}
-	if w.State == ledger.RetryEnv || w.Claim == nil || (w.Claim.Workflow != dodWorkflow && w.Claim.Workflow != "sdk-bump") {
-		// RETRY_ENV, or an add-field/add-resource run that just opened its
-		// PR: the verdict comes from a dod job on the head.
+	if w.State == ledger.RetryEnv {
+		// The verdict comes from a dod job on the head, once the back-off
+		// after the environment failure has passed.
+		if !envRetryDue(w, e.now) {
+			return nil
+		}
+		return launchGate(ctx, w, pr, e, "")
+	}
+	if w.Claim == nil || (w.Claim.Workflow != dodWorkflow && w.Claim.Workflow != "sdk-bump") {
+		// An add-field/add-resource run that just opened its PR: the
+		// verdict comes from a dod job on the head.
 		return launchGate(ctx, w, pr, e, "")
 	}
 	if w.Claim.Workflow == dodWorkflow {
@@ -272,8 +283,9 @@ func gateOne(ctx context.Context, w *ledger.WorkItem, e prEnv) error {
 
 // gateStalled reports whether the item has been in GATING or RETRY_ENV for
 // longer than GateTimeout, from the last history entry that moved it into
-// either (GATE_RESUMED, after a switch held it, counts as one). An item with no such entry (a hand-edited ledger) or an unparseable
-// time is stalled: it fails closed to a person.
+// either (GATE_RESUMED, after a switch held it, counts as one). An item
+// with no such entry (a hand-edited ledger) or an unparseable time is
+// stalled: it fails closed to a person.
 func gateStalled(w *ledger.WorkItem, now time.Time) bool {
 	for i := len(w.History) - 1; i >= 0; i-- {
 		h := w.History[i]
@@ -344,21 +356,45 @@ func launchGate(ctx context.Context, w *ledger.WorkItem, pr PR, e prEnv, reason 
 }
 
 // envRetry is GATING -> RETRY_ENV: no attempt is charged, at
-// most ledger.MaxEnvRetries per head, then ESCALATED. The next gate pass
-// launches the dod job.
+// most ledger.MaxEnvRetries per head. Like any infrastructure failure
+// elsewhere, the dod job is relaunched only after a back-off (envRetryDue:
+// roundBackoff, 1h then 4h). Once a head's env retries are used up, the item
+// goes to infraRetry: requeued with a back-off (a new generation once its
+// attempts are used up), or escalated after the last one. A PR a person has
+// changed escalates instead: a new run would overwrite it.
 func envRetry(ctx context.Context, w *ledger.WorkItem, pr PR, e prEnv, reason string) error {
 	used := 0
 	if w.Gate != nil && w.Gate.HeadSHA == pr.HeadSHA {
 		used = w.Gate.EnvRetries
 	}
 	if used >= ledger.MaxEnvRetries {
-		finish(w, ledger.Escalated, e.ts, "GATE_ENV_EXHAUSTED", &ledger.Verdict{Outcome: OutcomeFailed, Reason: reason})
+		abortClaim(ctx, w, e)
+		if w.Review != nil && w.Review.PinnedHumanMerge {
+			finish(w, ledger.Escalated, e.ts, "GATE_ENV_EXHAUSTED", &ledger.Verdict{Outcome: OutcomeFailed, Reason: reason})
+			return nil
+		}
+		infraRetry(w, "GATE_ENV_EXHAUSTED", e.b, e.now)
 		return nil
 	}
-	if w.State != ledger.RetryEnv {
-		transition(w, ledger.RetryEnv, e.ts, reason)
+	transition(w, ledger.RetryEnv, e.ts, reason)
+	return nil
+}
+
+// envRetryDue reports whether a RETRY_ENV item's back-off has passed:
+// roundBackoff[n] after its last move into RETRY_ENV, for its n-th env retry
+// on this head (the last entry for later ones). An unreadable time is due.
+func envRetryDue(w *ledger.WorkItem, now time.Time) bool {
+	n := 0
+	if w.Gate != nil {
+		n = w.Gate.EnvRetries
 	}
-	return launchGate(ctx, w, pr, e, "")
+	for i := len(w.History) - 1; i >= 0; i-- {
+		if h := w.History[i]; h.To == ledger.RetryEnv {
+			since, err := time.Parse(time.RFC3339, h.TS)
+			return err != nil || !now.Before(since.Add(roundBackoff[min(n, len(roundBackoff)-1)]))
+		}
+	}
+	return true
 }
 
 // passGate is GATING -> PR_READY -> HUMAN_REVIEW: a human-merge draft is
