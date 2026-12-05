@@ -282,7 +282,7 @@ func TestReconcileLeavesGatingToGate(t *testing.T) {
 	// GATING and RETRY_ENV claims are gate's; reconcile never reads
 	// them, even when the claimed job finished or is overdue.
 	for _, s := range []ledger.State{ledger.Gating, ledger.RetryEnv} {
-		w := running(item(bumpKey, "SDK-bump", ledger.Queued), "2026-11-12T00:30:00Z", 1, 3)
+		w := running(early(item(bumpKey, "SDK-bump", ledger.Queued)), "2026-11-12T00:30:00Z", 1, 3)
 		w.State = s
 		w.History = append(w.History, ledger.Transition{TS: t0, To: s, By: actor})
 		f := &fakeLauncher{statuses: map[string]Status{w.Claim.LaunchID: *finished("completed_no_change", "", "")}}
