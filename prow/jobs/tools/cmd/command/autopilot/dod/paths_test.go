@@ -79,10 +79,14 @@ func TestPathAllowlistPerClass(t *testing.T) {
 	assert.Equal(t, ClassSDKBump, c.Reclassify)
 	assert.Equal(t, StatusPass, checkPathAllowlist(ClassMechanical, []changedFile{mod("go.mod"), mod("go.sum"), mod("Dockerfile")}).Status)
 
-	// A path no class allows still reclassifies to at least hand-written-code.
-	c = checkPathAllowlist(ClassSDKBump, []changedFile{mod("README.md")})
-	assert.Equal(t, []string{"PATH_NOT_ALLOWED"}, c.Reasons)
-	assert.Equal(t, ClassHandWritten, c.Reclassify)
+	// A path no class allows (release inputs, docs) escalates: breaking-API is
+	// the class no lane produces.
+	for _, p := range []string{"README.md", "metadata.yaml", "documentation.yaml", "olm/olmconfig.yaml", "go.local.mod"} {
+		c = checkPathAllowlist(ClassNewResource, []changedFile{mod(p)})
+		assert.Equal(t, []string{"PATH_NOT_ALLOWED"}, c.Reasons, p)
+		assert.Equal(t, ClassBreakingAPI, c.Reclassify, p)
+	}
+	assert.Equal(t, ClassBreakingAPI, checkPathAllowlist(ClassHandWritten, []changedFile{mod("Makefile")}).Reclassify)
 
 	c = checkPathAllowlist(ClassSDKBump, nil)
 	assert.Equal(t, []string{"EMPTY_DIFF"}, c.Reasons)
