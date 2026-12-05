@@ -17,6 +17,8 @@ import (
 	"context"
 	"crypto/ed25519"
 	"fmt"
+	"sort"
+	"strings"
 	"testing"
 	"time"
 
@@ -148,15 +150,42 @@ func openPR(author string) PR {
 		CreatedAt: "2026-11-12T08:40:00Z"}
 }
 
-// verdictFor is a canonical verdict for w at tree1.
+// verdictFor is a canonical verdict for w at head1 (tree1), one dod's
+// decide could have written (dod.Consistent): reasons are
+// "<check>:<signature>" failing findings, and reclassify is asked by the
+// first failing check. status must be what the checks give.
 func verdictFor(t *testing.T, w *ledger.WorkItem, status dod.Status, reclassify string, reasons ...string) []byte {
 	t.Helper()
-	b, err := dod.Marshal(&dod.Verdict{
-		Schema: dod.Schema, Tool: dod.Tool{Name: dod.ToolName, Revision: "test"},
-		Subject: dod.Subject{Repo: w.Repo, Service: w.Service, BaseSHA: base1, HeadTree: tree1},
-		Inputs:  dod.Inputs{ChangeClass: w.ChangeClass, WorkItem: w.KeyHash},
-		Verdict: status, Reasons: reasons, ReclassifyTo: reclassify, NotCovered: []string{"real-aws-e2e"},
-	})
+	fails := map[string][]string{}
+	for _, r := range reasons {
+		id, sig, ok := strings.Cut(r, ":")
+		require.True(t, ok, r)
+		fails[id] = append(fails[id], sig)
+	}
+	var checks []dod.Check
+	for _, id := range dod.CheckOrder {
+		var fs []dod.Finding
+		for _, sig := range fails[id] {
+			fs = append(fs, dod.Finding{Signature: sig, Fails: true})
+		}
+		c := dod.Check{ID: id, Status: dod.StatusPass, Reasons: []string{}, Findings: []dod.Finding{}}
+		if len(fs) > 0 {
+			c.Status, c.Findings = dod.StatusFail, fs
+			for _, f := range fs {
+				c.Reasons = append(c.Reasons, f.Signature)
+			}
+			sort.Strings(c.Reasons)
+			c.Reclassify, reclassify = reclassify, ""
+		}
+		checks = append(checks, c)
+	}
+	v := dod.Decide(w.ChangeClass, true, checks)
+	require.Equal(t, status, v.Verdict, "the checks give another verdict")
+	v.Tool = dod.Tool{Name: dod.ToolName, Revision: "0123456789abcdef0123456789abcdef01234567"}
+	v.Subject = dod.Subject{Repo: w.Repo, Service: w.Service, BaseSHA: base1, HeadSHA: head1, HeadTree: tree1}
+	v.Inputs = dod.Inputs{ChangeClass: w.ChangeClass, WorkItem: w.KeyHash}
+	require.NoError(t, dod.Consistent(&v))
+	b, err := dod.Marshal(&v)
 	require.NoError(t, err)
 	return b
 }

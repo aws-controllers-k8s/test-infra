@@ -28,7 +28,7 @@ import (
 
 // inReview is w in HUMAN_REVIEW on PR 7 after a passing gate at head1.
 func inReview(w *ledger.WorkItem, author string) *ledger.WorkItem {
-	w = running(w, "2026-11-12T07:00:00Z", 1, 3)
+	w = running(early(w), "2026-11-12T07:00:00Z", 1, 3)
 	id := w.Claim.LaunchID
 	w.Claim = nil
 	w.Links.PR = s3PR
