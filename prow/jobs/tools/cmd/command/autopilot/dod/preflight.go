@@ -46,10 +46,14 @@ type PreflightResult struct {
 	Checks      []Check  `json:"checks"`
 }
 
-// preflightBlocks reports whether a check stops the push. A leak or a
-// sensitive path always does. Any other binding failure does too, unless the
-// check only asks for a higher class: ack-dod then escalates the PR for a
-// person, as it would without a preflight.
+// preflightBlocks reports whether a check stops the push. A leak (in the net
+// diff, in any commit's own lines or message, or in the PR body) or a
+// sensitive path always does. Any other binding failure does too (code-scan's
+// risky imports, calls and URL or IP literals in Go, Python e2e tests and
+// templates among them), unless the check only asks for a higher class that
+// a lane can take: ack-dod then escalates the PR for a person, as it would
+// without a preflight. breaking-API, which a path no class allows asks for,
+// is no lane's, so it blocks: the push would only open a PR to close.
 func preflightBlocks(class string, c Check) bool {
 	if c.Status == StatusPass || !binding(class, false, c.ID) {
 		return false
@@ -62,7 +66,7 @@ func preflightBlocks(class string, c Check) bool {
 			return true
 		}
 	}
-	return c.Reclassify == "" || classRank[c.Reclassify] <= classRank[class]
+	return c.Reclassify == "" || c.Reclassify == ClassBreakingAPI || classRank[c.Reclassify] <= classRank[class]
 }
 
 // Preflight runs PreflightChecks on BaseRef (its merge base with HeadRef) ..

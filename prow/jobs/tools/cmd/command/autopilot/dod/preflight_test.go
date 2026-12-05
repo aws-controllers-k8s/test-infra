@@ -16,6 +16,7 @@ package dod
 import (
 	"bytes"
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -134,4 +135,54 @@ func TestPreflightRejectsBadOptions(t *testing.T) {
 			assert.Error(t, err)
 		})
 	}
+}
+
+// TestPreflightBlocksRiskyCode: code-scan's checks of Python e2e tests and
+// hook templates fail without asking for a higher class, so they
+// stop the push even where path-allowlist only reclassifies.
+func TestPreflightBlocksRiskyCode(t *testing.T) {
+	for name, tc := range map[string]struct {
+		path, content, reason string
+	}{
+		"python import": {"test/e2e/tests/test_widget.py", "import subprocess\n", "code-scan:NEW_RISKY_IMPORT"},
+		"python call":   {"test/e2e/tests/test_widget.py", "import os\nos.system('id')\n", "code-scan:NEW_RISKY_CALL"},
+		"python url":    {"test/e2e/tests/test_widget.py", "u = 'https://attacker.example.net/x'\n", "code-scan:NEW_URL_LITERAL"},
+		"python ip":     {"test/e2e/tests/test_widget.py", "host = '8.8.4.4'\n", "code-scan:NEW_IP_LITERAL"},
+		"template path": {"templates/hooks/widget/sdk_create_post.go.tpl", "import \"os/exec\"\n", "code-scan:NEW_RISKY_IMPORT"},
+		"template url":  {"templates/hooks/widget/sdk_create_post.go.tpl", "u := \"https://attacker.example.net/x\"\n", "code-scan:NEW_URL_LITERAL"},
+		"go import":     {"pkg/resource/widget/hook.go", "package widget\n\nimport \"os/exec\"\n\nvar _ = exec.Command\n", "code-scan:NEW_RISKY_IMPORT"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r, base, _ := agentRepo(t, map[string]string{tc.path: tc.content})
+			res := preflight(t, r, base, ClassConfigOnly, "")
+			assert.True(t, res.Blocked, res.Reasons)
+			assert.Contains(t, res.Reasons, tc.reason)
+		})
+	}
+}
+
+// TestPreflightBlocksALeakInAnEarlierCommit: a secret one commit
+// adds and a later one removes is already on the public fork once pushed.
+// The finding names the commit, and the report repeats no secret.
+func TestPreflightBlocksALeakInAnEarlierCommit(t *testing.T) {
+	r, base, _ := agentRepo(t, map[string]string{"test/e2e/resources/widget.yaml": "key: " + fakeKeyID + "\n"})
+	first := r.Git("rev-parse", "HEAD")
+	r.Write("test/e2e/resources/widget.yaml", "key: redacted\n")
+	r.Commit("Remove the key")
+	res := preflight(t, r, base, ClassConfigOnly, "")
+	assert.True(t, res.Blocked)
+	var leak *Finding
+	for _, c := range res.Checks {
+		for i, f := range c.Findings {
+			if c.ID == CheckLeaks && f.Fails {
+				leak = &c.Findings[i]
+			}
+		}
+	}
+	require.NotNil(t, leak)
+	assert.Equal(t, "commit:"+first[:12]+":test/e2e/resources/widget.yaml", leak.File)
+	var out bytes.Buffer
+	require.NoError(t, WritePreflightText(&out, res))
+	assert.Contains(t, out.String(), "commit:"+first[:12]+":")
+	assert.False(t, strings.Contains(out.String(), fakeKeyID), "the report must not repeat a secret")
 }
