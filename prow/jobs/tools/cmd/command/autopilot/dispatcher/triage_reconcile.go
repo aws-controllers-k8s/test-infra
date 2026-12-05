@@ -69,17 +69,17 @@ func reconcileTriage(ctx context.Context, items map[string]*ledger.WorkItem, l L
 		case st.Phase == PhaseFinished && st.Job == JobAborted:
 			// Someone stopped the job (Deck, a person): a person decides
 			// what happens next, as for a workflow run's RUN_ABORTED.
-			triageFailed(w, "RUN_ABORTED", false, maxRuns, ts)
+			triageFailed(w, "RUN_ABORTED", false, maxRuns, now)
 		case st.Phase == PhaseFinished && st.Job == JobErrored:
-			triageFailed(w, "INFRA_JOB_ERROR", true, maxRuns, ts)
+			triageFailed(w, "INFRA_JOB_ERROR", true, maxRuns, now)
 		case st.Phase == PhaseFinished && st.Result != nil && !consistent(st.Job, st.Result.Outcome):
 			// The file and the exit code disagree: the run may have been
 			// tampered with. Nothing it reports (verdict, tokens) is kept.
-			triageFailed(w, "RESULT_STATE_MISMATCH", true, maxRuns, ts)
+			triageFailed(w, "RESULT_STATE_MISMATCH", true, maxRuns, now)
 		case st.Phase == PhaseFinished && st.Result != nil:
-			applyTriage(w, *st.Result, maxRuns, ts)
+			applyTriage(w, *st.Result, maxRuns, now)
 		case st.Phase == PhaseFinished:
-			triageFailed(w, cleanReason(st.Problem, "INFRA_NO_VERDICT"), true, maxRuns, ts)
+			triageFailed(w, cleanReason(st.Problem, "INFRA_NO_VERDICT"), true, maxRuns, now)
 		case overdue(t.Claim, p.Budgets.ReaperGrace(), now):
 			if st.Phase == PhasePending || st.Phase == PhaseRunning {
 				if err := stopTriage(ctx, l, t.Claim.LaunchID); err != nil {
@@ -87,7 +87,7 @@ func reconcileTriage(ctx context.Context, items map[string]*ledger.WorkItem, l L
 					continue
 				}
 			}
-			triageFailed(w, "TRIAGE_OVERDUE", true, maxRuns, ts)
+			triageFailed(w, "TRIAGE_OVERDUE", true, maxRuns, now)
 		}
 	}
 	return problems
@@ -113,7 +113,8 @@ func stopTriage(ctx context.Context, l Launcher, id string) error {
 }
 
 // applyTriage turns one finished run's result into a proposal, or a failure.
-func applyTriage(w *ledger.WorkItem, r RunResult, maxRuns int, ts string) {
+func applyTriage(w *ledger.WorkItem, r RunResult, maxRuns int, now time.Time) {
+	ts := now.UTC().Format(time.RFC3339)
 	t := w.Triage
 	addUsage(w, r)
 	switch r.Outcome {
@@ -135,11 +136,11 @@ func applyTriage(w *ledger.WorkItem, r RunResult, maxRuns int, ts string) {
 		t.AppendLog(ledger.TriageEvent{TS: ts, Event: ledger.TriageProposed, LaunchID: id, Decision: v.Decision, Invalid: len(v.Invalid) > 0})
 		transition(w, ledger.Triaged, ts, "TRIAGE_PROPOSED "+v.Decision)
 	case OutcomeFailed:
-		triageFailed(w, cleanReason(r.Reason, "FAILED"), true, maxRuns, ts)
+		triageFailed(w, cleanReason(r.Reason, "FAILED"), true, maxRuns, now)
 	case OutcomeNeedsHuman:
-		triageFailed(w, cleanReason(r.Reason, "NEEDS_HUMAN"), false, maxRuns, ts)
+		triageFailed(w, cleanReason(r.Reason, "NEEDS_HUMAN"), false, maxRuns, now)
 	default:
-		triageFailed(w, "UNKNOWN_VERDICT", false, maxRuns, ts)
+		triageFailed(w, "UNKNOWN_VERDICT", false, maxRuns, now)
 	}
 }
 
@@ -152,13 +153,47 @@ func discardTriage(w *ledger.WorkItem, ts string) {
 	t.Claim = nil
 }
 
+// triageInfraProblems are reconcileTriage's own reasons for a run the job's
+// environment failed: the job errored, it left no verdict, its file is
+// missing or has no place, or it ran past its deadline. With InfraReason they
+// are triage's infrastructure failures.
+var triageInfraProblems = map[string]bool{
+	"INFRA_JOB_ERROR": true, "INFRA_NO_VERDICT": true,
+	ProblemResultMissing: true, ProblemResultUnlocatable: true,
+	"TRIAGE_OVERDUE": true,
+}
+
+// triageInfra reports whether a triage run failed for an infrastructure
+// reason, which backs off instead of using the runs back to back.
+func triageInfra(reason string) bool { return InfraReason(reason) || triageInfraProblems[reason] }
+
 // triageFailed ends the run in flight. The item may run again while retry is
 // set and runs are left; otherwise Failed holds it for a person.
-func triageFailed(w *ledger.WorkItem, reason string, retry bool, maxRuns int, ts string) {
+//
+// An infrastructure failure (triageInfra) backs off as infraRetry does for a
+// workflow run: the next run waits roundBackoff (1h after the first run, 4h
+// after the second), and once the runs are used up triage opens again with
+// fresh runs after generationBackoff (1d, 3d, 7d), MaxTriageRounds times,
+// before Failed holds the item. Any other failure keeps the immediate retry.
+func triageFailed(w *ledger.WorkItem, reason string, retry bool, maxRuns int, now time.Time) {
+	ts := now.UTC().Format(time.RFC3339)
 	t := w.Triage
 	t.AppendLog(ledger.TriageEvent{TS: ts, Event: ledger.TriageFailed, LaunchID: t.Claim.LaunchID, Reason: reason})
 	t.Claim = nil
-	if !retry || t.Runs >= maxRuns {
+	infra := retry && triageInfra(reason)
+	switch {
+	case !retry:
+		t.Failed = reason
+	case t.Runs < maxRuns:
+		if infra {
+			i := min(t.Runs, len(roundBackoff)) - 1
+			t.NotBefore = now.Add(roundBackoff[max(i, 0)]).UTC().Format(time.RFC3339)
+		}
+	case infra && t.Rounds < min(ledger.MaxTriageRounds, len(generationBackoff)):
+		t.NotBefore = now.Add(generationBackoff[t.Rounds]).UTC().Format(time.RFC3339)
+		t.Rounds++
+		t.Runs = 0
+	default:
 		t.Failed = reason
 	}
 	transition(w, ledger.Detected, ts, "TRIAGE_FAILED "+reason)
@@ -177,7 +212,8 @@ func restale(w *ledger.WorkItem, ts string) {
 // survived a failed abort in reconcileTriage) keeps its state; the run is
 // discarded as reconcileTriage would have. A shadow or dry-run launcher stops nothing and
 // changes no item; one problem line says how many it would stop.
-func abortInflightTriage(ctx context.Context, items map[string]*ledger.WorkItem, l Launcher, p policy.Policy, ts string) []string {
+func abortInflightTriage(ctx context.Context, items map[string]*ledger.WorkItem, l Launcher, p policy.Policy, now time.Time) []string {
+	ts := now.UTC().Format(time.RFC3339)
 	var active []*ledger.WorkItem
 	for _, k := range sortedKeys(items) {
 		if w := items[k]; w.Triage != nil && w.Triage.Claim != nil {
@@ -204,7 +240,7 @@ func abortInflightTriage(ctx context.Context, items map[string]*ledger.WorkItem,
 			discardTriage(w, ts)
 			continue
 		}
-		triageFailed(w, "ABORTED_BY_POLICY", true, maxRuns, ts)
+		triageFailed(w, "ABORTED_BY_POLICY", true, maxRuns, now)
 	}
 	return problems
 }

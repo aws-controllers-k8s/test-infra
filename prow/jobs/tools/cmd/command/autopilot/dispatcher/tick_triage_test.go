@@ -72,6 +72,29 @@ func TestTickTriagesThenAMaintainerDecides(t *testing.T) {
 	assertLints(t, items)
 }
 
+// A triage run that failed for an infrastructure reason shows as a
+// RETRY_BACKOFF waiting line with its time, and launches again after it.
+func TestTickTriageInfraFailureWaits(t *testing.T) {
+	ctx := context.Background()
+	field := needsConfig(fieldKey, "config-only", "create-only")
+	items := ledgerOf(field)
+	p := withTriage(t)
+	f := &fakeLauncher{statuses: map[string]Status{}}
+	Tick(ctx, Config{Now: now, Policy: &p, Launcher: f}, items)
+	f.statuses[ledger.TriageLaunchID(field, 1)] = Status{Phase: PhaseFinished, Job: JobErrored}
+
+	res := Tick(ctx, Config{Now: now.Add(30 * time.Minute), Policy: &p, Launcher: f}, items)
+	until := now.Add(90 * time.Minute).UTC().Format(time.RFC3339)
+	assert.Contains(t, res.Waiting, Wait{Key: fieldKey, KeyHash: field.KeyHash, Cap: CapRetryBackoff, Until: until})
+	assert.Empty(t, res.Launched)
+	assertLints(t, items)
+
+	res = Tick(ctx, Config{Now: now.Add(90 * time.Minute), Policy: &p, Launcher: f}, items)
+	assert.Contains(t, res.Launched, Launch{Key: fieldKey, KeyHash: field.KeyHash, Workflow: triageWorkflow, LaunchID: ledger.TriageLaunchID(field, 2)})
+	assert.Empty(t, field.Triage.NotBefore)
+	assertLints(t, items)
+}
+
 func TestTickTriageShadowAndDryRunChangeNothing(t *testing.T) {
 	ctx := context.Background()
 	field := needsConfig(fieldKey, "config-only", "create-only")

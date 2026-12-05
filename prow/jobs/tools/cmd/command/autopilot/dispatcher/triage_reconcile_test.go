@@ -95,20 +95,92 @@ func TestReconcileTriageServerDefault(t *testing.T) {
 	assert.Equal(t, "undecided", marked.Triage.Proposal.Decision, "the mark, not the work name, limits the decisions")
 }
 
+// A failure that is not the environment's (here an unclassified reason)
+// retries at once and holds the item once the runs are used.
 func TestReconcileTriageRetriesThenFails(t *testing.T) {
 	w := triaging(needsConfig(fieldKey, "config-only", "create-only"))
-	failed := Status{Phase: PhaseFinished, Result: &RunResult{Outcome: OutcomeFailed, Reason: "MODEL_CALL_FAILED"}}
+	failed := Status{Phase: PhaseFinished, Result: &RunResult{Outcome: OutcomeFailed, Reason: "ANSWER_UNUSABLE"}}
 	reconcileTriageWith(t, w, &failed, "2026-11-12T09:00:00Z")
 	assert.Equal(t, ledger.Detected, w.State)
 	assert.Nil(t, w.Triage.Claim)
 	assert.Empty(t, w.Triage.Failed, "one run of two used: it may run again")
-	assert.Equal(t, "TRIAGE_FAILED MODEL_CALL_FAILED", last(w).Reason)
+	assert.Empty(t, w.Triage.NotBefore, "no back-off for the run's own failure")
+	assert.Equal(t, "TRIAGE_FAILED ANSWER_UNUSABLE", last(w).Reason)
 	assert.True(t, triageCandidate(w))
 
 	triagingAt(w, "2026-11-12T09:10:00Z")
 	reconcileTriageWith(t, w, &failed, "2026-11-12T09:20:00Z")
-	assert.Equal(t, "MODEL_CALL_FAILED", w.Triage.Failed, "runs exhausted")
+	assert.Equal(t, "ANSWER_UNUSABLE", w.Triage.Failed, "runs exhausted")
+	assert.Zero(t, w.Triage.Rounds)
 	assert.False(t, triageCandidate(w))
+}
+
+// Decision E for triage: an infrastructure failure waits 1h before the
+// second run; when the runs are used up triage opens again after 1d, 3d and
+// 7d with fresh runs, and only then holds the item for a person.
+func TestReconcileTriageInfraFailuresBackOff(t *testing.T) {
+	w := needsConfig(fieldKey, "config-only", "create-only")
+	failed := Status{Phase: PhaseFinished, Result: &RunResult{Outcome: OutcomeFailed, Reason: "MODEL_CALL_FAILED"}}
+	at := mustTime("2026-11-12T08:50:00Z")
+	run := func() time.Time {
+		t.Helper()
+		triagingAt(w, at.Format(time.RFC3339))
+		end := at.Add(10 * time.Minute)
+		reconcileTriageWith(t, w, &failed, end.Format(time.RFC3339))
+		return end
+	}
+	wait := func(end time.Time, d time.Duration) {
+		t.Helper()
+		assert.Equal(t, end.Add(d).Format(time.RFC3339), w.Triage.NotBefore)
+		assert.True(t, triageCandidate(w))
+		_, waits := scheduleTriage(ledgerOf(w), withTriage(t), end.Add(d-time.Minute))
+		assert.Equal(t, []capped{{w, CapRetryBackoff}}, waits)
+		picks, _ := scheduleTriage(ledgerOf(w), withTriage(t), end.Add(d))
+		assert.Len(t, picks, 1, "runs again once the wait is over")
+		at = end.Add(d)
+	}
+	for round, d := range []time.Duration{24 * time.Hour, 72 * time.Hour, 168 * time.Hour} {
+		wait(run(), time.Hour)
+		assert.Equal(t, 1, w.Triage.Runs)
+		end := run()
+		assert.Equal(t, round+1, w.Triage.Rounds, "runs used up: a new round")
+		assert.Zero(t, w.Triage.Runs)
+		assert.Empty(t, w.Triage.Failed)
+		wait(end, d)
+	}
+	wait(run(), time.Hour)
+	run()
+	assert.Equal(t, "MODEL_CALL_FAILED", w.Triage.Failed, "three rounds used: a person looks")
+	assert.Empty(t, w.Triage.NotBefore)
+	assert.False(t, triageCandidate(w))
+	assert.Equal(t, 8, w.Triage.Launches, "launch ids keep counting across rounds")
+}
+
+func TestReconcileTriageInfraProblemsBackOff(t *testing.T) {
+	for _, st := range []Status{
+		{Phase: PhaseFinished, Job: JobErrored},
+		{Phase: PhaseFinished, Problem: ProblemResultMissing},
+		{Phase: PhaseFinished, Problem: ProblemResultUnlocatable},
+		{Phase: PhaseFinished},
+	} {
+		w := triaging(needsConfig(fieldKey, "config-only", "create-only"))
+		reconcileTriageWith(t, w, &st, "2026-11-12T09:00:00Z")
+		assert.Equal(t, "2026-11-12T10:00:00Z", w.Triage.NotBefore, last(w).Reason)
+	}
+	// With three runs per item, the third waits 4h.
+	w3 := triaging(needsConfig(fieldKey, "config-only", "create-only"))
+	w3.Triage.Runs = 2
+	triageFailed(w3, "SDK_MODEL_FETCH_FAILED", true, 3, mustTime("2026-11-12T09:00:00Z"))
+	assert.Equal(t, "2026-11-12T13:00:00Z", w3.Triage.NotBefore)
+	// A policy abort is not the environment's failure: no back-off.
+	wa := triaging(needsConfig(fieldKey, "config-only", "create-only"))
+	triageFailed(wa, "ABORTED_BY_POLICY", true, 2, mustTime("2026-11-12T09:00:00Z"))
+	assert.Empty(t, wa.Triage.NotBefore)
+	// The run's own file problems retry at once.
+	w := triaging(needsConfig(fieldKey, "config-only", "create-only"))
+	st := Status{Phase: PhaseFinished, Problem: ProblemResultInvalid}
+	reconcileTriageWith(t, w, &st, "2026-11-12T09:00:00Z")
+	assert.Empty(t, w.Triage.NotBefore)
 }
 
 func TestReconcileTriageNeedsHumanStops(t *testing.T) {
@@ -270,7 +342,7 @@ func TestAbortInflightTriageLeavesAClosedItemClosed(t *testing.T) {
 	require.NotNil(t, w.Triage.Claim)
 
 	f.abortErr = nil
-	assert.Empty(t, abortInflightTriage(ctx, items, f, p, now.UTC().Format(time.RFC3339)))
+	assert.Empty(t, abortInflightTriage(ctx, items, f, p, now))
 	assert.Equal(t, []string{id}, f.aborted)
 	assert.Equal(t, ledger.WontFix, w.State)
 	assert.Equal(t, ledger.WontFix, last(w).To)
