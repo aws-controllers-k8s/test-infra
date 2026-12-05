@@ -87,10 +87,14 @@ func scanBlock(findings []Finding, file, text string) []Finding {
 }
 
 // checkLeaks is the leak inventory (owner scope; "account IDs or
-// ARNs in PR text").
+// ARNs in PR text"). It scans the net diff's added lines, each commit's own
+// added lines (a value already found in the net diff is not repeated), the
+// commit messages and the PR body.
 func checkLeaks(files []changedFile, commits []commit, prBody []byte) Check {
 	var findings []Finding
+	generated := map[string]bool{}
 	for _, f := range files {
+		generated[f.Path] = f.Generated
 		if f.Binary {
 			continue
 		}
@@ -101,10 +105,31 @@ func checkLeaks(files []changedFile, commits []commit, prBody []byte) Check {
 			findings = scanText(findings, f.Path, l.N, l.Text, f.Generated)
 		}
 	}
+	seen := map[string]bool{}
+	key := func(f Finding, path string) string { return f.Signature + "\x00" + path + "\x00" + f.Detail }
+	for _, f := range findings {
+		seen[key(f, f.File)] = true
+	}
 	for _, c := range commits {
 		short := c.SHA
 		if len(short) > 12 {
 			short = short[:12]
+		}
+		for _, p := range sortedKeys(c.Added) {
+			var own []Finding
+			for _, l := range c.Added[p] {
+				// A path that is not in the net diff was added and removed
+				// again: no regen-clean vouches for it, so it is not generated.
+				own = scanText(own, p, l.N, l.Text, generated[p])
+			}
+			for _, f := range own {
+				if seen[key(f, p)] {
+					continue
+				}
+				seen[key(f, p)] = true
+				f.File = "commit:" + short + ":" + p
+				findings = append(findings, f)
+			}
 		}
 		findings = scanBlock(findings, "commit:"+short, c.Message)
 	}
