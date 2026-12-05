@@ -74,6 +74,10 @@ INFRA_REASONS = frozenset({
     "FEEDBACK_COLLECTION_FAILED",
     "PUSH_FAILED",
     "PR_CREATE_FAILED",
+    "IDENTITY_LOOKUP_FAILED",      # GET /user for the token's account
+    "PREFLIGHT_UNAVAILABLE",       # the pre-push preflight could not build or
+                                   # decide (PREFLIGHT_FAILED, a blocked
+                                   # commit, is the agent's work)
     "E2E_SETUP_FAILED",            # Docker, the test role, the test config,
     "E2E_NOT_RUN",                 # or an e2e run that timed out or could
     "E2E_ERROR",                   # not start
