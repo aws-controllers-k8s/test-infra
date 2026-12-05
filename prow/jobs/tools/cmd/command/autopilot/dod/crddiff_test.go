@@ -74,10 +74,16 @@ func TestCRDDiffDocsOnly(t *testing.T) {
 }
 
 func TestCRDDiffReview(t *testing.T) {
-	got := checkCRDDiff(ClassConfigOnly, doc(addedOpt, celRule, tightenedCE), mb, mb)
+	got := checkCRDDiff(ClassConfigOnly, doc(addedOpt, celRule), mb, mb)
 	assert.Equal(t, StatusPass, got.Status)
-	assert.Len(t, got.Findings, 2)
+	assert.Len(t, got.Findings, 1)
 	assert.Equal(t, "CRD_NEEDS_JUDGEMENT", got.Findings[0].Signature)
+
+	for _, class := range []string{ClassConfigOnly, ClassHandWritten, ClassNewResource} {
+		got = checkCRDDiff(class, doc(addedOpt, tightenedCE, defaultCh), mb, mb)
+		assert.Equal(t, []string{"CRD_DEFAULT_CHANGED", "CRD_VALIDATION_TIGHTENED"}, got.Reasons, class)
+		assert.Equal(t, ClassBreakingAPI, got.Reclassify, class)
+	}
 
 	got = checkCRDDiff(ClassHandWritten, doc(removed), mb, mb)
 	assert.Equal(t, []string{"CRD_BREAKING"}, got.Reasons)

@@ -138,7 +138,9 @@ func changeDetail(c crdChange) string {
 }
 
 // checkCRDDiff applies the class's CRD rule to a crd-compat
-// document. docBase is the document's base_ref resolved in the repo ("" when
+// document. In the review classes, tightened validation and a changed default
+// fail and escalate (breaking-API); only the "other" bucket and uncompared
+// changes are non-failing CRD_NEEDS_JUDGEMENT inventory. docBase is the document's base_ref resolved in the repo ("" when
 // it does not resolve); it must be the merge base dod diffs against.
 func checkCRDDiff(class string, d *crdCompat, docBase, mergeBase string) Check {
 	var findings []Finding
@@ -185,7 +187,13 @@ func checkCRDDiff(class string, d *crdCompat, docBase, mergeBase string) Check {
 					f.Signature, reclass = "CRD_ADDED", atLeast(reclass, ClassNewResource)
 				case !known[b] || breakingBuckets[b] || (c.Breaking && c.ChangeType != changeUncompared):
 					f.Signature, reclass = "CRD_BREAKING", atLeast(reclass, ClassBreakingAPI)
-				default: // validation_tightened, other, default_changed, uncompared
+				case b == "validation_tightened":
+					// ACK review rejects tighter validation on existing fields.
+					f.Signature, reclass = "CRD_VALIDATION_TIGHTENED", atLeast(reclass, ClassBreakingAPI)
+				case b == "default_changed":
+					// A new default changes existing custom resources.
+					f.Signature, reclass = "CRD_DEFAULT_CHANGED", atLeast(reclass, ClassBreakingAPI)
+				default: // other (is_immutable's CEL rule), uncompared changes
 					f.Signature, f.Fails = "CRD_NEEDS_JUDGEMENT", false
 				}
 			}
