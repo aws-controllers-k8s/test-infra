@@ -83,7 +83,7 @@ func TestFindDependents(t *testing.T) {
 		"acl.grants":              "",
 		"logging.prefix":          "",
 		"notification.topic":      "closed as won't fix in the ledger",
-		"ownershipControls.rules": "generator.yaml sets late_initialize",
+		"ownershipControls.rules": "generator.yaml sets late_initialize (the Update is generated)",
 		"versioning.mfaDelete":    "generator.yaml sets compare.is_ignored",
 		"website.index":           "",
 	}, got)
@@ -94,6 +94,49 @@ func TestFindDependents(t *testing.T) {
 
 func marked(w *ledger.WorkItem) *ledger.WorkItem   { w.ServerDefault = true; return w }
 func unmarked(w *ledger.WorkItem) *ledger.WorkItem { w.ServerDefault = false; return w }
+
+func TestLateInitializeAloneDoesNotResolveAHandWrittenUpdate(t *testing.T) {
+	// The runtime calls Update before it late-initializes: with a hand-written
+	// Update, late_initialize needs an Update hook too; compare.is_ignored is
+	// enough on its own.
+	gen := []byte(`resources:
+  Cluster:
+    update_operation:
+      custom_method_name: customUpdate
+    fields:
+      Logging.Prefix:
+        late_initialize: {}
+      Versioning.MFADelete:
+        compare:
+          is_ignored: true
+  Table:
+    update_operation:
+      custom_method_name: customUpdateTable
+    hooks:
+      sdk_update_pre_build_request:
+        template_path: hooks/table/sdk_update_pre_build_request.go.tpl
+    fields:
+      Logging.Prefix:
+        late_initialize: {}
+`)
+	items := itemsOf(bumpItem(ledger.HumanReview),
+		dependent("Cluster", "logging.prefix", "server-default", ledger.Blocked),
+		dependent("Cluster", "versioning.mfaDelete", "server-default", ledger.Blocked),
+		dependent("Table", "logging.prefix", "server-default", ledger.Blocked),
+	)
+	d := FindDependents(items, bumpKey, gen)
+	got := map[string]string{}
+	for _, x := range d.Items {
+		got[x.Resource+" "+x.FieldPath] = x.How
+	}
+	assert.Equal(t, map[string]string{
+		"Cluster logging.prefix":       "",
+		"Cluster versioning.mfaDelete": "generator.yaml sets compare.is_ignored",
+		"Table logging.prefix": "generator.yaml sets late_initialize and an Update hook " +
+			"(the Update is hand-written: the hook must leave the unset field alone)",
+	}, got)
+	assert.Equal(t, 1, d.Unresolved())
+}
 
 func TestDependentsBlockWhenUnknown(t *testing.T) {
 	assert.True(t, Dependents{}.Blocked())
