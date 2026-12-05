@@ -89,7 +89,7 @@ func TestApplyMergeBlock(t *testing.T) {
 	blocked := Dependents{Known: true, Items: []Dependent{{Resource: "Bucket", FieldPath: "logging.prefix", State: ledger.Blocked}}}
 	key := testRepo + "@" + sha + "@" + ContextServerDefault
 
-	require.NoError(t, applyMergeBlock(ctx, o, pr, sha, true, blocked, []string{dod.LabelSensitivePath, "x/unknown"}))
+	require.NoError(t, applyMergeBlock(ctx, o, pr, sha, gatePassed, blocked, []string{dod.LabelSensitivePath, "x/unknown"}))
 	assert.Equal(t, CommitStatus{Context: ContextServerDefault, State: "failure",
 		Description: "1 of 1 server-default field(s) need a decision"}, f.Statuses[key])
 	got := f.PRs[testRepo][0]
@@ -97,16 +97,28 @@ func TestApplyMergeBlock(t *testing.T) {
 	assert.True(t, got.Draft)
 
 	resolved := Dependents{Known: true, Items: []Dependent{{Resource: "Bucket", FieldPath: "logging.prefix", Resolved: true, How: "h"}}}
-	require.NoError(t, applyMergeBlock(ctx, o, *got, sha, true, resolved, nil))
+	require.NoError(t, applyMergeBlock(ctx, o, *got, sha, gatePassed, resolved, nil))
 	assert.Equal(t, "success", f.Statuses[key].State)
 	assert.NotContains(t, got.Labels, LabelBlockedServerDefault)
 	assert.Contains(t, got.Labels, dod.LabelSensitivePath, "the block never removes other labels")
 	assert.False(t, got.Draft, "gate passed and nothing blocks: ready for review")
 
-	require.NoError(t, applyMergeBlock(ctx, o, *got, sha, false, resolved, nil))
+	require.NoError(t, applyMergeBlock(ctx, o, *got, sha, gateFailed, resolved, nil))
 	assert.True(t, got.Draft, "a failed gate goes back to draft")
 
-	require.NoError(t, applyMergeBlock(ctx, o, *got, sha, true, Dependents{}, nil))
+	// No gate status at head (a person pushed): the Dispatcher's dod gate
+	// decides the draft state; only the merge block changes it.
+	require.NoError(t, applyMergeBlock(ctx, o, *got, sha, gateUnknown, resolved, nil))
+	assert.True(t, got.Draft, "unknown gate leaves a draft a draft")
+	require.NoError(t, f.SetDraft(ctx, testRepo, got.Number, false))
+	calls := len(f.Calls)
+	require.NoError(t, applyMergeBlock(ctx, o, *got, sha, gateUnknown, resolved, nil))
+	assert.False(t, got.Draft, "unknown gate leaves a ready PR ready")
+	assert.NotContains(t, f.Calls[calls:], "SetDraft "+testRepo+" #1 true")
+	require.NoError(t, applyMergeBlock(ctx, o, *got, sha, gateUnknown, blocked, nil))
+	assert.True(t, got.Draft, "the merge block drafts whatever the gate")
+
+	require.NoError(t, applyMergeBlock(ctx, o, *got, sha, gatePassed, Dependents{}, nil))
 	assert.Equal(t, CommitStatus{Context: ContextServerDefault, State: "failure",
 		Description: "server-default dependents unknown: the ledger was not read"}, f.Statuses[key])
 	assert.True(t, got.Draft)

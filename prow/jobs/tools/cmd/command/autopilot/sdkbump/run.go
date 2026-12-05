@@ -222,7 +222,7 @@ func bump(ctx context.Context, o Options, t Target) Report {
 		o.logf("%v", err)
 		return rep.with(OutcomeFailed, "PR_UPDATE_FAILED", pr.URL)
 	}
-	if err := applyMergeBlock(ctx, o, pr, head, v.Verdict == dod.StatusPass, deps, v.Labels); err != nil {
+	if err := applyMergeBlock(ctx, o, pr, head, gateFrom(v.Verdict == dod.StatusPass, true), deps, v.Labels); err != nil {
 		o.logf("%v", err)
 		return rep.with(OutcomeFailed, "PR_UPDATE_FAILED", pr.URL)
 	}

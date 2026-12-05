@@ -250,9 +250,17 @@ func TestBumpNeverForcePushesOverHumans(t *testing.T) {
 	assert.Equal(t, human, head)
 	pr := f.forge.PRs[testRepo][0]
 	assert.Equal(t, "success", f.status(human, ContextServerDefault), "decided in generator.yaml")
-	assert.True(t, pr.Draft, "dod never saw the human's head")
+	assert.True(t, pr.Draft, "a head this workflow's gate never saw is not marked ready here")
 	assert.Contains(t, pr.Body, "- [x] `Bucket` `logging.prefix`")
 	assert.NotContains(t, pr.Labels, LabelBlockedServerDefault)
+
+	// The Dispatcher's dod gate judged the human's head and marked the PR
+	// ready: a later run leaves it ready while nothing blocks.
+	pr.Draft = false
+	f.fresh()
+	rep = Run(context.Background(), f.options())
+	assert.Equal(t, "HUMAN_COMMITS_ON_BRANCH", rep.Reason)
+	assert.False(t, f.forge.PRs[testRepo][0].Draft, "no draft/ready flip on a head the Dispatcher's gate owns")
 }
 
 func TestBumpReadyWhenNothingBlocks(t *testing.T) {
