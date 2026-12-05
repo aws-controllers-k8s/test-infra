@@ -181,6 +181,10 @@ holds the token too); it never writes.
   Residual: a dod job's PR code runs as uid 65532 in the same pod as the key,
   so a sandbox escape to root (a kernel bug) would expose it; the key signs
   only dod verdicts, which still pass `dod.VerifyWith` against the PR head.
+  A verdict also counts only when it names the head being gated
+  (`subject.head_sha`; sdk-bump's for another commit gets its own dod gate,
+  a dod job's is a verify failure) and a tool built from a clean commit
+  (`tool.revision` not `unknown` or `-dirty`: `GATE_TOOL_UNPINNED`, escalated).
 - **Args**: every arg must be in the workflow's `required_args`/`optional_args`
   and match a fixed shape (`prowlaunch` `validators`); `work-item` must be the
   launch id's key hash; `change-class` must be the workflow's class. Triage has

@@ -362,7 +362,7 @@ func TestTrackMarksReadyAgainAfterANewGate(t *testing.T) {
 	require.Equal(t, ledger.Gating, w.State)
 	id := w.Claim.LaunchID
 	l.statuses[id] = Status{Phase: PhaseFinished, Job: JobSucceeded}
-	l.verdicts[id] = verdictFor(t, w, dod.StatusPass, "")
+	l.verdicts[id] = reVerdict(t, verdictFor(t, w, dod.StatusPass, ""), func(v *dod.Verdict) { v.Subject.HeadSHA = head2 })
 	l.sigs[id] = signFor(t, l.verdicts[id])
 	assert.Empty(t, gate(context.Background(), items, e))
 	assert.Equal(t, ledger.HumanReview, w.State)
