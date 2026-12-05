@@ -89,14 +89,15 @@ var gateSets = map[string][]string{
 }
 
 // notCovered names the gates for a class that dod does not run, so a
-// pass is never read as "all gates green".
+// pass is never read as "all gates green". Every class allows ATTRIBUTION.md,
+// which dod does not regenerate (verify-attribution).
 var notCovered = map[string][]string{
-	ClassMechanical:  {"real-aws-e2e", "rescan"},
-	ClassDocsOnly:    {},
-	ClassSDKBump:     {"real-aws-e2e", "behavior-probe", "upgrade-probe", "detector-rerun", "aws-resource-leak-check"},
-	ClassConfigOnly:  {"real-aws-e2e", "behavior-probe", "new-e2e-test", "emulator-e2e", "aws-resource-leak-check"},
-	ClassHandWritten: {"real-aws-e2e", "behavior-probe", "new-e2e-test", "emulator-e2e", "aws-resource-leak-check", "red-green-proof"},
-	ClassNewResource: {"real-aws-e2e", "behavior-probe", "plan-schema-hash", "crud-tags-adoption-e2e", "iam-recommended-policy", "aws-resource-leak-check"},
+	ClassMechanical:  {"real-aws-e2e", "rescan", "verify-attribution"},
+	ClassDocsOnly:    {"verify-attribution"},
+	ClassSDKBump:     {"real-aws-e2e", "behavior-probe", "upgrade-probe", "detector-rerun", "aws-resource-leak-check", "verify-attribution"},
+	ClassConfigOnly:  {"real-aws-e2e", "behavior-probe", "new-e2e-test", "emulator-e2e", "aws-resource-leak-check", "verify-attribution"},
+	ClassHandWritten: {"real-aws-e2e", "behavior-probe", "new-e2e-test", "emulator-e2e", "aws-resource-leak-check", "red-green-proof", "verify-attribution"},
+	ClassNewResource: {"real-aws-e2e", "behavior-probe", "plan-schema-hash", "crud-tags-adoption-e2e", "iam-recommended-policy", "aws-resource-leak-check", "verify-attribution"},
 }
 
 func binding(class string, provenanceBinds bool, id string) bool {
