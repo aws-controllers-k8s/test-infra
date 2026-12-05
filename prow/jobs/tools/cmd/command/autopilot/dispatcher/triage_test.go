@@ -39,6 +39,8 @@ func needsConfig(key, class, work string) *ledger.WorkItem {
 	seg := strings.Split(key, "|")
 	_, subject, _ := strings.Cut(seg[3], ":")
 	w.GapClass, w.Resource, w.FieldPath, w.DetectorWork, w.PriorityBand = "needs-config", seg[2], subject, work, 4
+	// The detector always marks server-default work (ledger Lint checks it).
+	w.ServerDefault = work == serverDefaultWork
 	w.DependsOn = []string{bumpKey}
 	w.Links.ViewIssue = viewIssue
 	return w
@@ -56,8 +58,13 @@ func withTriage(t *testing.T) policy.Policy {
 
 // triaging starts a triage run on w at 08:50 (deadline 09:20).
 func triaging(w *ledger.WorkItem) *ledger.WorkItem {
+	return triagingAt(w, "2026-11-12T08:50:00Z")
+}
+
+// triagingAt starts a triage run on w at ts (deadline ts+30m).
+func triagingAt(w *ledger.WorkItem, ts string) *ledger.WorkItem {
 	startTriage(w, LaunchRequest{LaunchID: nextTriageLaunchID(w), Workflow: triageWorkflow, Timeout: 30 * time.Minute},
-		mustTime("2026-11-12T08:50:00Z"))
+		mustTime(ts))
 	return w
 }
 
