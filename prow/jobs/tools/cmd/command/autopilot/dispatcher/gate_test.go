@@ -209,11 +209,13 @@ func TestGateNewResourceStaysDraft(t *testing.T) {
 // points the PR body's trailer at it.
 func setSubject(t *testing.T, w *ledger.WorkItem, gh *fakeGH, l gateLauncher, base, tree string) {
 	t.Helper()
-	v, err := dod.ParseVerdict(l.verdicts[w.Claim.LaunchID])
-	require.NoError(t, err)
-	v.Subject.BaseSHA, v.Subject.HeadTree = base, tree
-	b, err := dod.Marshal(v)
-	require.NoError(t, err)
+	editVerdict(t, w, gh, l, func(v *dod.Verdict) { v.Subject.BaseSHA, v.Subject.HeadTree = base, tree })
+}
+
+// editVerdict edits w's sdk-bump verdict and its Gate-Verdict trailer.
+func editVerdict(t *testing.T, w *ledger.WorkItem, gh *fakeGH, l gateLauncher, edit func(v *dod.Verdict)) {
+	t.Helper()
+	b := reVerdict(t, l.verdicts[w.Claim.LaunchID], edit)
 	l.verdicts[w.Claim.LaunchID] = b
 	p := gh.prs[7]
 	p.Body = "card\n\n" + dod.Trailer(b)
@@ -256,6 +258,21 @@ func TestGateRejectsWhatItCannotTrust(t *testing.T) {
 			gh.trees[head1] = upper
 			setSubject(t, w, gh, l, base1, upper)
 		}, ledger.Gating, "GATE_VERDICT_INVALID"},
+		// The tree matches, but sdk-bump's verdict is for another
+		// commit; that head gets its own dod gate.
+		"verdict names another head": {func(w *ledger.WorkItem, gh *fakeGH, l gateLauncher) {
+			editVerdict(t, w, gh, l, func(v *dod.Verdict) { v.Subject.HeadSHA = head2 })
+		}, ledger.Gating, "GATE_HEAD_MOVED"},
+		// A tool built from no commit or a modified checkout.
+		"tool revision unknown": {func(w *ledger.WorkItem, gh *fakeGH, l gateLauncher) {
+			editVerdict(t, w, gh, l, func(v *dod.Verdict) { v.Tool.Revision = "unknown" })
+		}, ledger.Escalated, "GATE_TOOL_UNPINNED"},
+		"tool revision dirty": {func(w *ledger.WorkItem, gh *fakeGH, l gateLauncher) {
+			editVerdict(t, w, gh, l, func(v *dod.Verdict) { v.Tool.Revision += "-dirty" })
+		}, ledger.Escalated, "GATE_TOOL_UNPINNED"},
+		"tool revision empty": {func(w *ledger.WorkItem, gh *fakeGH, l gateLauncher) {
+			editVerdict(t, w, gh, l, func(v *dod.Verdict) { v.Tool.Revision = "" })
+		}, ledger.Escalated, "GATE_TOOL_UNPINNED"},
 		"verdict for another item": {func(w *ledger.WorkItem, gh *fakeGH, l gateLauncher) {
 			other := item(fieldKey, "SDK-bump", ledger.Queued)
 			v := verdictFor(t, other, dod.StatusPass, "")
@@ -621,4 +638,61 @@ func TestGateSDKBumpNeedsNoSignature(t *testing.T) {
 	assert.Empty(t, gate(context.Background(), ledgerOf(w), e))
 	assert.Equal(t, ledger.HumanReview, w.State)
 	assert.Equal(t, []int{7}, gh.ready)
+}
+
+// TestGateDodVerdictForAnotherHead: a dod job checks out the head
+// it was given, so a signed verdict naming another commit is a verify
+// failure, retried as an environment one.
+func TestGateDodVerdictForAnotherHead(t *testing.T) {
+	w := gating(running(item(fieldKey, "config-only", ledger.Queued), "2026-11-12T08:30:00Z", 1, 3))
+	gh := newFakeGH()
+	gh.prs[7] = openPR("ack-agent")
+	l := gateLauncher{fakeLauncher: &fakeLauncher{statuses: map[string]Status{}}, verdicts: map[string][]byte{}, sigs: map[string][]byte{}}
+	e := testEnv(gh, l, true)
+	items := ledgerOf(w)
+	gate(context.Background(), items, e)
+	d1 := w.Claim.LaunchID
+	l.statuses[d1] = Status{Phase: PhaseFinished, Job: JobSucceeded}
+	l.verdicts[d1] = reVerdict(t, verdictFor(t, w, dod.StatusPass, ""), func(v *dod.Verdict) { v.Subject.HeadSHA = head2 })
+	l.sigs[d1] = signFor(t, l.verdicts[d1])
+	assert.Empty(t, gate(context.Background(), items, e))
+	assert.Equal(t, ledger.Gating, w.State)
+	assert.Contains(t, reasons(w), "GATE_VERIFY_FAILED")
+	require.Len(t, l.launched, 2)
+	assert.Equal(t, 1, w.Gate.EnvRetries)
+	assert.Empty(t, gh.ready)
+	assertLints(t, items)
+}
+
+// TestGatePassNeedingJudgementIsNotWouldMerge: a pass whose
+// verdict leaves a CRD change for a person to judge is marked ready, but is
+// not one Autopilot would have merged.
+func TestGatePassNeedingJudgementIsNotWouldMerge(t *testing.T) {
+	for name, tc := range map[string]struct {
+		judgement bool
+		want      string
+	}{
+		"clean pass":      {false, ledger.WouldMergeYes},
+		"needs judgement": {true, ledger.WouldMergeNo},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w, gh, l := bumpGating(t, dod.StatusPass, "")
+			if tc.judgement {
+				editVerdict(t, w, gh, l, func(v *dod.Verdict) {
+					for i := range v.Checks {
+						if v.Checks[i].ID == dod.CheckCRDDiff {
+							v.Checks[i].Findings = append(v.Checks[i].Findings,
+								dod.Finding{Signature: "CRD_NEEDS_JUDGEMENT", File: "config/crd/bases/s3.yaml"})
+						}
+					}
+				})
+			}
+			items := ledgerOf(w)
+			assert.Empty(t, gate(context.Background(), items, testEnv(gh, l, true)))
+			assert.Equal(t, ledger.HumanReview, w.State)
+			assert.Equal(t, "MARKED_READY", last(w).Reason)
+			assert.Equal(t, tc.want, w.Review.WouldMerge)
+			assertLints(t, items)
+		})
+	}
 }

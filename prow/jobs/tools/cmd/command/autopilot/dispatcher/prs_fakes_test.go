@@ -190,6 +190,17 @@ func verdictFor(t *testing.T, w *ledger.WorkItem, status dod.Status, reclassify 
 	return b
 }
 
+// reVerdict returns verdict b with edit applied, re-marshalled.
+func reVerdict(t *testing.T, b []byte, edit func(v *dod.Verdict)) []byte {
+	t.Helper()
+	v, err := dod.ParseVerdict(b)
+	require.NoError(t, err)
+	edit(v)
+	out, err := dod.Marshal(v)
+	require.NoError(t, err)
+	return out
+}
+
 // gating puts w in GATING on PR 7, holding its run's claim (as reconcile
 // leaves it after pr_opened).
 func gating(w *ledger.WorkItem) *ledger.WorkItem {

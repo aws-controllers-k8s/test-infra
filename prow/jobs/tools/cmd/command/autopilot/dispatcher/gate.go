@@ -230,10 +230,28 @@ func gateOne(ctx context.Context, w *ledger.WorkItem, e prEnv) error {
 		finish(w, ledger.Escalated, e.ts, "GATE_VERDICT_FOR_OTHER_ITEM", &ledger.Verdict{Outcome: OutcomeNeedsHuman, Reason: "GATE_VERDICT_FOR_OTHER_ITEM"})
 		return nil
 	}
+	if v.Subject.HeadSHA != head {
+		// The tree matches, but the verdict names another commit.
+		// sdk-bump's is for the commit it pushed: a same-tree push
+		// since then gets its own dod gate. A dod job checks out exactly
+		// the head it was given, so its own mismatch is a verify failure.
+		if w.Claim.Workflow == "sdk-bump" {
+			return launchGate(ctx, w, pr, e, "GATE_HEAD_MOVED")
+		}
+		return envRetry(ctx, w, pr, e, "GATE_VERIFY_FAILED")
+	}
+	if !pinnedRevision(v.Tool.Revision) {
+		// A verdict from a tool built from no commit, or from a modified
+		// checkout, says nothing about which checks ran. A
+		// rerun would build it the same way: a person fixes the job.
+		abortClaim(ctx, w, e)
+		finish(w, ledger.Escalated, e.ts, "GATE_TOOL_UNPINNED", &ledger.Verdict{Outcome: OutcomeNeedsHuman, Reason: "GATE_TOOL_UNPINNED"})
+		return nil
+	}
 	recordGate(w, pr, v, want, e.ts)
 	switch {
 	case v.Verdict == dod.StatusPass:
-		return passGate(ctx, w, pr, e)
+		return passGate(ctx, w, pr, e, needsJudgement(v))
 	case v.ReclassifyTo != "":
 		reason := "GATE_RECLASSIFY_" + strings.ToUpper(strings.ReplaceAll(v.ReclassifyTo, "-", "_"))
 		finish(w, ledger.Escalated, e.ts, cleanReason(reason, "GATE_RECLASSIFY"), &ledger.Verdict{Outcome: OutcomeNeedsHuman, Reason: cleanReason(reason, "GATE_RECLASSIFY")})
@@ -341,13 +359,18 @@ func envRetry(ctx context.Context, w *ledger.WorkItem, pr PR, e prEnv, reason st
 
 // passGate is GATING -> PR_READY -> HUMAN_REVIEW: a human-merge draft is
 // marked ready (when PR writes are on and nothing blocks it); a draft-level
-// item (new-resource) stays draft for its API review. A write error is
-// returned; the item moves anyway.
-func passGate(ctx context.Context, w *ledger.WorkItem, pr PR, e prEnv) error {
+// item (new-resource) stays draft for its API review. A pass that left a
+// change for a person to judge (judgement) is not one Autopilot would have
+// merged. A write error is returned; the item moves anyway.
+func passGate(ctx context.Context, w *ledger.WorkItem, pr PR, e prEnv, judgement bool) error {
 	if w.Review == nil {
 		w.Review = &ledger.Review{Number: pr.Number, Author: pr.Author}
 	}
-	if !w.Review.PinnedHumanMerge {
+	switch {
+	case w.Review.PinnedHumanMerge:
+	case judgement:
+		w.Review.WouldMerge = ledger.WouldMergeNo
+	default:
 		w.Review.WouldMerge = ledger.WouldMergeYes
 	}
 	w.Review.LastActivity = latest(w.Review.LastActivity, e.ts)
@@ -452,6 +475,30 @@ func abortClaim(ctx context.Context, w *ledger.WorkItem, e prEnv) {
 	if w.Claim != nil && w.Claim.Workflow == dodWorkflow && !e.l.Shadow() {
 		_ = e.l.Abort(ctx, w.Claim.LaunchID)
 	}
+}
+
+// judgementSignatures are non-failing findings that leave a person a
+// decision dod could not make (dod/crddiff.go: is_immutable's CEL rule and
+// uncompared CRD changes).
+var judgementSignatures = map[string]bool{"CRD_NEEDS_JUDGEMENT": true}
+
+// needsJudgement reports whether any check of v has a judgement finding.
+func needsJudgement(v *dod.Verdict) bool {
+	for _, c := range v.Checks {
+		for _, f := range c.Findings {
+			if judgementSignatures[f.Signature] {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// pinnedRevision reports whether a verdict's tool.revision names a clean
+// commit: not empty, not "unknown" (no VCS stamp and no checkout) and not
+// "<sha>-dirty" (a modified checkout; dod.BuildRevision).
+func pinnedRevision(rev string) bool {
+	return rev != "" && rev != "unknown" && !strings.HasSuffix(rev, "-dirty")
 }
 
 // allEnvReasons: every reason ("<check>:<signature>") is an environment one.
