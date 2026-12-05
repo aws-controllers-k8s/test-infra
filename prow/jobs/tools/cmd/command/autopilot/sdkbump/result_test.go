@@ -54,6 +54,16 @@ func TestWriteResultReplacesTheFile(t *testing.T) {
 	assert.Equal(t, os.FileMode(0o644), fi.Mode().Perm())
 }
 
+func TestResultWithoutAWorkItemIsReadByParseResultAny(t *testing.T) {
+	b, err := marshalResult("", "", Result{Outcome: OutcomeNoChange, Reason: "NO_BUMP_ITEM"})
+	require.NoError(t, err)
+	_, err = dispatcher.ParseResult(b, goldenWI)
+	assert.ErrorContains(t, err, "work item")
+	rr, err := dispatcher.ParseResultAny(b)
+	require.NoError(t, err)
+	assert.Equal(t, dispatcher.RunResult{Outcome: OutcomeNoChange, Reason: "NO_BUMP_ITEM"}, rr)
+}
+
 func TestMarshalResultRejects(t *testing.T) {
 	for name, c := range map[string]struct {
 		wi, job string

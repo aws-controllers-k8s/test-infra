@@ -43,7 +43,8 @@ func env(m map[string]string) func(string) string { return func(k string) string
 func readRecorded(t *testing.T, f sdkBumpFlags) dispatcher.RunResult {
 	b, err := os.ReadFile(filepath.Join(f.artifactsDir, "agent-result.json"))
 	require.NoError(t, err)
-	rr, err := dispatcher.ParseResult(b, "")
+	// These runs have no work item, like a hand-started one.
+	rr, err := dispatcher.ParseResultAny(b)
 	require.NoError(t, err)
 	return rr
 }
