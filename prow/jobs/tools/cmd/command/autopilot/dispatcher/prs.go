@@ -79,6 +79,10 @@ type PRClient interface {
 	// LastDraftActor is the login that last converted the PR to a draft,
 	// from its issue events, or empty if nobody did.
 	LastDraftActor(ctx context.Context, repo string, number int) (string, error)
+	// CommitStatus is the state (success, failure, error, pending) of the
+	// newest commit status named statusContext on commit, or empty if it
+	// has none.
+	CommitStatus(ctx context.Context, repo, commit, statusContext string) (string, error)
 }
 
 // PRWriter is the Dispatcher's only write to controller repos: marking a
