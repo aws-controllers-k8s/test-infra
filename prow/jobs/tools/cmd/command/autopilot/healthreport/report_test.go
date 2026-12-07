@@ -119,8 +119,39 @@ func fixture() map[string]*ledger.WorkItem {
 	hostile := fixtureItem("api-change|iam|Role|spec:`x`\n# heading|needs-config", "2026-11-18T13:00:00Z DETECTED")
 	hostile.Links.ViewIssue = "javascript:alert(1)"
 	hostile.Links.PR = "https://example.com/pull/1"
+	// Closed as completed with its issue: not a dismissal.
+	closed := fixtureItem("api-change|s3|Bucket|spec:Tags|needs-config",
+		"2026-11-17T08:00:00Z DETECTED", "2026-11-18T14:00:00Z WONT_FIX ISSUE_CLOSED:completed")
+	closed.Verdict = &ledger.Verdict{Outcome: "wont_fix:issue_closed_completed", Reason: "ISSUE_CLOSED:completed"}
+	// Its finding came back, then a triage run hit a model outage and the
+	// item waits in its second triage round.
+	revived := fixtureItem("api-change|iam|User|spec:Mode|needs-config",
+		"2026-11-16T08:00:00Z DETECTED", "2026-11-17T08:00:00Z SUPERSEDED FINDING_GONE",
+		"2026-11-18T15:00:00Z DETECTED FINDING_RETURNED", "2026-11-18T15:30:00Z DETECTED TRIAGE_FAILED MODEL_CALL_FAILED")
+	revived.Triage = &ledger.Triage{Mode: "propose", Rounds: 1, NotBefore: "2026-11-19T15:30:00Z"}
+	// An LLM lane's wont_fix goes to a person: a WONT_FIX run, escalated.
+	llmWontFix := fixtureItem("api-change|ec2|Subnet|spec:Ipv6|needs-config",
+		"2026-11-17T08:00:00Z DETECTED", "2026-11-17T08:00:00Z QUEUED TRIAGE_ACCEPTED",
+		"2026-11-18T16:00:00Z RUNNING autopilot-j-g1-r1", "2026-11-18T17:00:00Z ESCALATED NOT_IN_SDK")
+	llmWontFix.ChangeClass = "config-only"
+	llmWontFix.Verdict = &ledger.Verdict{Outcome: "wont_fix:aws_api_blocker", Reason: "NOT_IN_SDK"}
+	// Infrastructure failures used up a generation: generation 2 waits a day.
+	backoff := fixtureItem("sdk-bump|eks|*|service/eks/v1.10.0",
+		"2026-11-17T08:00:00Z DETECTED", "2026-11-17T08:00:00Z QUEUED NO_TRIAGE_NEEDED",
+		"2026-11-18T18:00:00Z RUNNING autopilot-k-g1-r3", "2026-11-18T19:00:00Z QUEUED NEW_GENERATION 2 INFRA_JOB_ERROR")
+	backoff.Generation, backoff.NotBefore = 2, "2026-11-19T19:00:00Z"
+	// The gate's environment keeps failing: two short retries, then a long one.
+	envRetry := pr(fixtureItem("api-change|rds|DBCluster|spec:Mode|needs-config",
+		"2026-11-16T08:00:00Z DETECTED", "2026-11-16T08:00:00Z QUEUED TRIAGE_ACCEPTED",
+		"2026-11-17T08:00:00Z RUNNING autopilot-l-g1-r1", "2026-11-17T10:00:00Z GATING PR_OPENED",
+		"2026-11-17T10:00:00Z GATING autopilot-l-g1-d1", "2026-11-18T01:00:00Z RETRY_ENV GATE_ENV",
+		"2026-11-18T02:00:00Z GATING autopilot-l-g1-d2", "2026-11-18T03:00:00Z RETRY_ENV GATE_NO_VERDICT",
+		"2026-11-18T07:00:00Z GATING autopilot-l-g1-d3", "2026-11-18T20:00:00Z RETRY_ENV GATE_NO_VERDICT GATE_ENV_BACKOFF"), "41")
+	envRetry.ChangeClass = "config-only"
+	envRetry.Gate = &ledger.Gate{Source: ledger.GateSourceDod, LaunchID: "autopilot-l-g1-d3", EnvRetries: 2, EnvRounds: 1, Gates: 3}
 	out := map[string]*ledger.WorkItem{}
-	for _, w := range []*ledger.WorkItem{gated, noChange, escalated, gateFailed, wontFix, stalled, blocked, queued, fresh, later, exhausted, reaped, hostile} {
+	for _, w := range []*ledger.WorkItem{gated, noChange, escalated, gateFailed, wontFix, stalled, blocked, queued, fresh, later, exhausted, reaped, hostile,
+		closed, revived, llmWontFix, backoff, envRetry} {
 		out[w.Key] = w
 	}
 	return out
@@ -144,7 +175,7 @@ func TestRenderGolden(t *testing.T) {
 	want, err := os.ReadFile(golden)
 	require.NoError(t, err)
 	assert.Equal(t, string(want), got)
-	assert.Equal(t, Summary{Date: "2026-11-18", Items: 13, RunsCompleted: 2, RunsFailed: 3, Escalated: 3, GateFirstPass: 1, GateFirstFail: 1}, sum)
+	assert.Equal(t, Summary{Date: "2026-11-18", Items: 18, RunsCompleted: 2, RunsFailed: 4, Escalated: 4, GateFirstPass: 1, GateFirstFail: 1}, sum)
 }
 
 // TestRenderIsDeterministic: map order, later history and the wall clock
@@ -204,4 +235,27 @@ func TestSignature(t *testing.T) {
 	assert.Equal(t, "DEPENDENCY_DEAD", signature(w, 2))
 	assert.Equal(t, "INVALID_REASON", signature(w, 3))
 	assert.Equal(t, "NO_REASON", token(""))
+
+	w = fixtureItem("sdk-bump|s3|*|v", "2026-11-10T00:00:00Z RUNNING",
+		"2026-11-10T01:00:00Z QUEUED NEW_GENERATION 2 INFRA_JOB_ERROR",
+		"2026-11-10T02:00:00Z DETECTED TRIAGE_FAILED MODEL_CALL_FAILED",
+		"2026-11-10T03:00:00Z RETRY_ENV GATE_NO_VERDICT GATE_ENV_BACKOFF",
+		"2026-11-10T04:00:00Z ESCALATED GATE_ENV_EXHAUSTED")
+	w.Verdict = &ledger.Verdict{Outcome: "failed", Reason: "GATE_NO_VERDICT"}
+	assert.Equal(t, "INFRA_JOB_ERROR", signature(w, 1))
+	assert.Equal(t, "TRIAGE:MODEL_CALL_FAILED", signature(w, 2), "triage apart from the runs")
+	assert.Equal(t, "GATE_NO_VERDICT", signature(w, 3))
+	assert.Equal(t, "GATE_NO_VERDICT", signature(w, 4), "what failed last")
+}
+
+// TestClosedCompletedIsNotADismissal: an issue closed as completed has its
+// own row; one closed as not planned is a won't fix.
+func TestClosedCompletedIsNotADismissal(t *testing.T) {
+	completed := fixtureItem("api-change|s3|Bucket|spec:A|needs-config",
+		"2026-11-17T08:00:00Z DETECTED", "2026-11-18T14:00:00Z WONT_FIX ISSUE_CLOSED:completed")
+	dismissed := fixtureItem("api-change|s3|Bucket|spec:B|needs-config",
+		"2026-11-17T08:00:00Z DETECTED", "2026-11-18T15:00:00Z WONT_FIX ISSUE_CLOSED:not_planned")
+	got, _ := Render(map[string]*ledger.WorkItem{completed.Key: completed, dismissed.Key: dismissed}, nil, nil, reportDate)
+	assert.Contains(t, got, "| Won't fix | 1 | 1 |")
+	assert.Contains(t, got, "| Closed as completed (issue closed, wont_fix:issue_closed_completed) | 1 | 1 |")
 }
