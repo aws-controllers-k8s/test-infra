@@ -97,12 +97,12 @@ func newReport(items map[string]*ledger.WorkItem, date time.Time) *report {
 }
 
 // events lists every history entry in w that keep accepts.
-func (r *report) events(w window, keep func(h []ledger.Transition, i int) bool) []event {
+func (r *report) events(w window, keep func(it *ledger.WorkItem, i int) bool) []event {
 	var out []event
 	for _, it := range r.items {
 		for i, h := range it.History {
 			t, err := time.Parse(time.RFC3339, h.TS)
-			if err != nil || !w.has(t) || !keep(it.History, i) {
+			if err != nil || !w.has(t) || !keep(it, i) {
 				continue
 			}
 			out = append(out, event{it, i, t})
@@ -117,8 +117,8 @@ type runCounts struct{ completed, failed, wontFix int }
 func (r *report) runs(w window) (runCounts, []event) {
 	var c runCounts
 	var noChange []event
-	for _, e := range r.events(w, func(h []ledger.Transition, i int) bool { return dispatcher.RunEnd(h, i) != dispatcher.RunNone }) {
-		switch dispatcher.RunEnd(e.w.History, e.i) {
+	for _, e := range r.events(w, func(it *ledger.WorkItem, i int) bool { return dispatcher.RunEnd(it, i) != dispatcher.RunNone }) {
+		switch dispatcher.RunEnd(e.w, e.i) {
 		case dispatcher.RunCompleted:
 			c.completed++
 			if e.h().To == ledger.Done {
@@ -293,7 +293,7 @@ func Render(items map[string]*ledger.WorkItem, pol *policy.Policy, polErr error,
 	weekRuns, _ := r.runs(r.week)
 	dayPass, dayFail := r.firstVerdicts(r.day)
 	weekPass, weekFail := r.firstVerdicts(r.week)
-	isEscalation := func(h []ledger.Transition, i int) bool { return h[i].To == ledger.Escalated }
+	isEscalation := func(it *ledger.WorkItem, i int) bool { return it.History[i].To == ledger.Escalated }
 	dayEsc, weekEsc := r.events(r.day, isEscalation), r.events(r.week, isEscalation)
 	dayReaped, weekReaped := r.reaped(r.day), r.reaped(r.week)
 	sum.RunsCompleted, sum.RunsFailed, sum.Escalated = dayRuns.completed, dayRuns.failed, len(dayEsc)
@@ -344,13 +344,13 @@ func Render(items map[string]*ledger.WorkItem, pol *policy.Policy, polErr error,
 	p("## Activity in the window\n\n")
 	activity := []struct {
 		name string
-		keep func(h []ledger.Transition, i int) bool
+		keep func(it *ledger.WorkItem, i int) bool
 	}{
-		{"Detected", func(_ []ledger.Transition, i int) bool { return i == 0 }},
-		{"Started (moved to RUNNING)", func(h []ledger.Transition, i int) bool { return h[i].To == ledger.Running }},
-		{"Done", func(h []ledger.Transition, i int) bool { return h[i].To == ledger.Done }},
+		{"Detected", func(_ *ledger.WorkItem, i int) bool { return i == 0 }},
+		{"Started (moved to RUNNING)", func(it *ledger.WorkItem, i int) bool { return it.History[i].To == ledger.Running }},
+		{"Done", func(it *ledger.WorkItem, i int) bool { return it.History[i].To == ledger.Done }},
 		{"Escalated", isEscalation},
-		{"Won't fix", func(h []ledger.Transition, i int) bool { return h[i].To == ledger.WontFix }},
+		{"Won't fix", func(it *ledger.WorkItem, i int) bool { return it.History[i].To == ledger.WontFix }},
 	}
 	p("| Event | Moves | Items |\n|---|---|---|\n")
 	lists := make([][]event, len(activity))
@@ -382,7 +382,8 @@ func Render(items map[string]*ledger.WorkItem, pol *policy.Policy, polErr error,
 
 	p("## Top %d failure reasons (24 h)\n\n", maxFailureReasons)
 	p("Every move into ESCALATED and every RETRY requeue, by signature.\n\n")
-	failures := r.events(r.day, func(h []ledger.Transition, i int) bool {
+	failures := r.events(r.day, func(it *ledger.WorkItem, i int) bool {
+		h := it.History
 		return h[i].To == ledger.Escalated || (h[i].To == ledger.Queued && strings.HasPrefix(h[i].Reason, "RETRY "))
 	})
 	bySig := map[string][]event{}
@@ -459,7 +460,7 @@ func Render(items map[string]*ledger.WorkItem, pol *policy.Policy, polErr error,
 	p("## Tokens and AWS e2e runs\n\n")
 	var tokDay, e2eDay, tokAll, e2eAll int64
 	ended := map[*ledger.WorkItem]bool{}
-	for _, e := range r.events(r.day, func(h []ledger.Transition, i int) bool { return dispatcher.RunEnd(h, i) != dispatcher.RunNone }) {
+	for _, e := range r.events(r.day, func(it *ledger.WorkItem, i int) bool { return dispatcher.RunEnd(it, i) != dispatcher.RunNone }) {
 		ended[e.w] = true
 	}
 	for _, it := range r.items {
