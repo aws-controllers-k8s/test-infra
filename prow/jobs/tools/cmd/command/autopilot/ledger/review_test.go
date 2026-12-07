@@ -58,13 +58,15 @@ func TestLintReviewRules(t *testing.T) {
 		edit func(w *WorkItem)
 		want string
 	}{
-		"bad source":       {func(w *WorkItem) { w.Gate.Source = "agent" }, `gate source "agent"`},
-		"unknown launch":   {func(w *WorkItem) { w.Gate.LaunchID = "autopilot-0000000000000000-g1-d1" }, "gate launch_id"},
-		"short head":       {func(w *WorkItem) { w.Gate.HeadSHA = "abc" }, "full commit SHAs"},
-		"bad verdict":      {func(w *WorkItem) { w.Gate.Verdict = "maybe" }, `gate verdict "maybe"`},
-		"too many retries": {func(w *WorkItem) { w.Gate.EnvRetries = 3 }, "env_retries=3"},
-		"no gates":         {func(w *WorkItem) { w.Gate.Gates = 0 }, "gates=0"},
-		"gate ts":          {func(w *WorkItem) { w.Gate.TS = "now" }, `gate ts "now"`},
+		"bad source":            {func(w *WorkItem) { w.Gate.Source = "agent" }, `gate source "agent"`},
+		"unknown launch":        {func(w *WorkItem) { w.Gate.LaunchID = "autopilot-0000000000000000-g1-d1" }, "gate launch_id"},
+		"short head":            {func(w *WorkItem) { w.Gate.HeadSHA = "abc" }, "full commit SHAs"},
+		"bad verdict":           {func(w *WorkItem) { w.Gate.Verdict = "maybe" }, `gate verdict "maybe"`},
+		"too many retries":      {func(w *WorkItem) { w.Gate.EnvRetries = 3 }, "env_retries=3"},
+		"too many rounds":       {func(w *WorkItem) { w.Gate.EnvRetries, w.Gate.EnvRounds = MaxEnvRetries, 4 }, "env_rounds=4"},
+		"rounds before retries": {func(w *WorkItem) { w.Gate.EnvRetries, w.Gate.EnvRounds = 1, 1 }, "env_rounds=1"},
+		"no gates":              {func(w *WorkItem) { w.Gate.Gates = 0 }, "gates=0"},
+		"gate ts":               {func(w *WorkItem) { w.Gate.TS = "now" }, `gate ts "now"`},
 		"gate without pr": {func(w *WorkItem) {
 			w.Links.PR = ""
 			w.Review = nil

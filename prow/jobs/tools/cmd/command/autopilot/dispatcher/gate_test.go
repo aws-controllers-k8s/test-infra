@@ -157,8 +157,10 @@ func TestGateEnvRetriesAreCapped(t *testing.T) {
 }
 
 // testGateEnvRetriesAreCapped: two env retries per head, 1h then 4h after
-// the failure; then infraRetry requeues the item with a
-// back-off, or a PR a person changed escalates.
+// the failure, then three long back-offs (1d, 3d, 7d) with one dod job
+// after each, and only then GATE_ENV_EXHAUSTED (the back-off, applied to the
+// gate: the agent never runs again). The 24h stall clock does not run
+// during a wait. A PR a person changed escalates after the short retries.
 func testGateEnvRetriesAreCapped(t *testing.T, reason string) {
 	for _, pinned := range []bool{false, true} {
 		w, gh, l := bumpGating(t, dod.StatusFail, "", reason)
@@ -168,31 +170,34 @@ func testGateEnvRetriesAreCapped(t *testing.T, reason string) {
 		e := testEnv(gh, l, true)
 		items := ledgerOf(w)
 		gate(context.Background(), items, e) // RETRY_ENV
-		for i, wait := range []time.Duration{time.Hour, 4 * time.Hour} {
-			require.Equal(t, ledger.RetryEnv, w.State)
+		waits := []time.Duration{time.Hour, 4 * time.Hour, 24 * time.Hour, 72 * time.Hour, 168 * time.Hour}
+		if pinned {
+			waits = waits[:2]
+		}
+		for i, wait := range waits {
+			require.Equal(t, ledger.RetryEnv, w.State, "before dod job %d", i+1)
 			e = at(e, e.now.Add(wait-time.Minute))
-			gate(context.Background(), items, e)
+			assert.Empty(t, gate(context.Background(), items, e))
+			require.Equal(t, ledger.RetryEnv, w.State, "waits %s, not stalled", wait)
 			require.Len(t, l.launched, i, "waits %s", wait)
 			e = at(e, e.now.Add(time.Minute))
 			gate(context.Background(), items, e) // d<i+1>
 			require.Len(t, l.launched, i+1)
+			assertLints(t, items)
 			id := w.Claim.LaunchID
 			l.statuses[id] = Status{Phase: PhaseFinished, Job: JobFailed}
 			l.verdicts[id] = l.verdicts[w.Links.ProwJobs[0]]
 			l.sigs[id] = signFor(t, l.verdicts[id])
 			gate(context.Background(), items, e)
+			if i >= 1 && !pinned && i < len(waits)-1 {
+				assert.Contains(t, last(w).Reason, "GATE_ENV_BACKOFF")
+				assert.Equal(t, i, w.Gate.EnvRounds)
+			}
 		}
-		assert.Len(t, l.launched, 2, "two env retries")
+		assert.Equal(t, ledger.Escalated, w.State)
+		assert.Equal(t, "GATE_ENV_EXHAUSTED", last(w).Reason)
 		assert.Nil(t, w.Claim)
-		if pinned {
-			assert.Equal(t, ledger.Escalated, w.State)
-			assert.Equal(t, "GATE_ENV_EXHAUSTED", last(w).Reason)
-		} else {
-			assert.Equal(t, ledger.Queued, w.State, "infraRetry requeues")
-			assert.Equal(t, "RETRY GATE_ENV_EXHAUSTED", last(w).Reason)
-			assert.Equal(t, e.now.Add(time.Hour).Format(time.RFC3339), w.NotBefore)
-			assert.Equal(t, s3PR, w.Links.PR, "the PR stays linked")
-		}
+		assert.Equal(t, 1, w.Attempts.Runs, "the agent never ran again")
 		assertLints(t, items)
 	}
 }
