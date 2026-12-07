@@ -429,7 +429,9 @@ func Render(items map[string]*ledger.WorkItem, pol *policy.Policy, polErr error,
 		{"Started (moved to RUNNING)", func(it *ledger.WorkItem, i int) bool { return it.History[i].To == ledger.Running }},
 		{"Done", func(it *ledger.WorkItem, i int) bool { return it.History[i].To == ledger.Done }},
 		{"Escalated", isEscalation},
-		{"Won't fix", func(it *ledger.WorkItem, i int) bool { return it.History[i].To == ledger.WontFix && !closedCompleted(it, i) }},
+		{"Won't fix", func(it *ledger.WorkItem, i int) bool {
+			return it.History[i].To == ledger.WontFix && !closedCompleted(it, i)
+		}},
 		{"Closed as completed (issue closed, wont_fix:issue_closed_completed)", closedCompleted},
 		{"Revived (FINDING_RETURNED, ISSUE_REOPENED, DEPENDENCY_REVIVED)", revived},
 	}
