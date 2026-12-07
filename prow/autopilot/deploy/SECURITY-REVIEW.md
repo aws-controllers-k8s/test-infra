@@ -133,8 +133,8 @@ holds the token too); it never writes.
   `agent-workflows.yaml`, add-field's pod shape: the admission policy's
   `agentJob` rules) and `dod` -> `autopilot-dod` (defined in code: no secret
   but its verdict signing key, no other volume, no privilege, its own
-  `autopilot-dod` ServiceAccount on the default cluster (no Pod Identity, no
-  RBAC, no API token),
+  `autopilot-dod` ServiceAccount on the default cluster (a Pod Identity that
+  can only write `logs/autopilot-dod/*`, no RBAC, no API token),
   the controller repo at `main` as its only extra ref beyond add-field's).
   `address-feedback` is refused.
 - **Why a separate dod job**: the authoring pod
@@ -165,9 +165,18 @@ holds the token too); it never writes.
   `pre-submit-service-account` has Pod Identity with `s3:Put*` and
   `s3:DeleteObject` on the whole bucket, and so does every presubmit that runs
   PR code; any of them can replace an `autopilot-dod` job's `verdict.json`
-  after upload. (The dod job itself no longer runs as that ServiceAccount:
-  `autopilot-dod` has no Pod Identity, so the PR code it builds gets no AWS
-  role of its own either.) sdk-bump verdicts are bound to the PR
+  after upload. (The dod job itself no longer runs as that ServiceAccount.
+  Prow's initupload and sidecar upload with the pod's credentials, so
+  `autopilot-dod-role` grants `s3:PutObject` and `s3:AbortMultipartUpload` on
+  `logs/autopilot-dod/*` and nothing else: no read, no delete, no other
+  prefix, no secret, no test account. The PR code the dod job builds runs in
+  the same pod and can reach those credentials, so at most it writes under
+  dod's own prefix; it cannot forge a verdict there, because a dod verdict
+  counts only with the signature below, and the Dispatcher reads only the
+  keys of its own launches, `logs/autopilot-dod/<build id of its launch
+  id>/artifacts/verdict.json` and `verdict.sig`. Triage's
+  `autopilot-triage-role` has the same write grant on
+  `logs/agent-workflow-triage/*` beside Bedrock invoke.) sdk-bump verdicts are bound to the PR
   body's `Gate-Verdict` trailer, which the bucket cannot change. A dod verdict
   is therefore trusted only with a valid Ed25519 signature over its exact
   bytes (`verdict.sig`, `dod.VerifySignature`) from the key in the secret
@@ -321,9 +330,9 @@ apart, so the time to stop everything is one tick after the switch merges.
 | SDK-bump | 1 per repo | 5 (`max_sdk_bump_launches_per_day`) | 3 h on 8 CPU / 8 Gi, not evicted by Karpenter (`do-not-disrupt`); with `AUTOPILOT_SDK_BUMP_WRITE_ENABLED`, push `autopilot/<svc>/sdk-bump` with ack-bot's token and open a draft PR |
 | sdk-bump refresh | 1 per bump (none while one is in flight); outside the caps | one per change of a bump's dependents, plus at most 2 retries of a failed one | 30 min on 2 CPU / 4 Gi; with `AUTOPILOT_SDK_BUMP_WRITE_ENABLED`, edit the bump PR's body, labels, status and draft state |
 | new-resource (add-resource) | 1 (lane `MaxRunning`) | 1 (`policy/new-resource.yaml`, ceiling 1); off unless that file says `enabled: true`; 1 open PR per repo | as add-field: 5 h privileged e2e pod; push to the ack-agent fork; open a **draft** PR that stays draft (draft level) |
-| dod gate | 1 per item in GATING; holds the repo like a run | at most `ledger.MaxEnvRetries` (2) env retries per head, plus one per head move | 2 h unprivileged pod as `autopilot-dod` (no Pod Identity, no API token), no credentials but its verdict signing key (root-only, 0400); reads public GitHub and the controller at `main`; writes only `verdict.json`, `verdict.sig` and `gate-verdict.txt`. With the key, any dod job could sign a verdict for its own head: the key's only power is making a dod verdict count, which still passes `dod.VerifyWith` |
+| dod gate | 1 per item in GATING; holds the repo like a run | at most `ledger.MaxEnvRetries` (2) env retries per head, plus one per head move | 2 h unprivileged pod as `autopilot-dod` (AWS: write `logs/autopilot-dod/*` only; no API token), no credentials but its verdict signing key (root-only, 0400); reads public GitHub and the controller at `main`; writes only `verdict.json`, `verdict.sig` and `gate-verdict.txt`. With the key, any dod job could sign a verdict for its own head: the key's only power is making a dod verdict count, which still passes `dod.VerifyWith` |
 | PR ready | one GraphQL call per gated PR | once per gate pass | `markPullRequestReadyForReview` on a PR `links.pr` names, by the bot the lane names, after a passing verdict for its current head; never while `autopilot/blocked-server-default` is on or the head's `autopilot/server-default` status is anything but success; never in a dry run |
-| triage | 1 (max_concurrent_triage_runs) | 10 (max_triage_launches_per_day) | 30-min unprivileged pod on the build cluster as `autopilot-triage` (no API token); no GitHub token or secrets volume; reads public GitHub; one tool-less Bedrock Converse call through `autopilot-triage-role`, whose only grant is Bedrock invoke on Anthropic models (`pod-identity.yaml`); writes only agent-result.json |
+| triage | 1 (max_concurrent_triage_runs) | 10 (max_triage_launches_per_day) | 30-min unprivileged pod on the build cluster as `autopilot-triage` (no API token); no GitHub token or secrets volume; reads public GitHub; one tool-less Bedrock Converse call through `autopilot-triage-role`, whose only grants are Bedrock invoke on Anthropic models and writes to `logs/agent-workflow-triage/*` (`pod-identity.yaml`); writes only agent-result.json |
 
 A triage run's model cost is bounded by `max_triage_launches_per_day` times the
 evidence pack's size caps and the call's 1024 output tokens. The call sends
@@ -346,8 +355,8 @@ All PRs stay human-merge (Phases 1-4); the org rulesets make that a control.
 - [ ] Run `prowlaunch`'s `TestKindRBACAndAdmissionPolicy` (`-tags kindintegration`, a throwaway kind cluster with the ProwJob CRD and these manifests) and attach its output, with the list of denied cases, to the enabling PR. CI does not evaluate the policy's CEL.
 - [ ] Apply `serviceaccount.yaml`, `rbac.yaml`, then `admission-policy.yaml` (values resolved; `kubectl apply --server-side`), and `serviceaccount-build.yaml` on the build cluster.
 - [ ] Verify the policy before anything else: as the ServiceAccount (`kubectl create token autopilot-dispatcher -n test-pods`), a create of a job with another image is denied, and `kubectl auth can-i --as=system:serviceaccount:test-pods:autopilot-dispatcher delete prowjobs -n prow` says no.
-- [ ] Apply `pod-identity.yaml` (values resolved) and wait for the ACK Roles and PodIdentityAssociations (the Dispatcher's, and triage's on the build cluster) to be synced.
-- [ ] Prow's initupload and sidecar upload a job's artifacts with the pod's AWS credentials. `autopilot-dod` has no Pod Identity and `autopilot-triage-role` has no S3 grant (owner decision 2026-12-04), so confirm with one staging run of each that `verdict.json`/`verdict.sig` and triage's `agent-result.json` reach the logs bucket (through the node role). If they do not, decide between a PutObject-only statement on `logs/autopilot-dod/*` and `logs/agent-workflow-triage/*` for each and keeping them off the bucket.
+- [ ] Apply `pod-identity.yaml` (values resolved) and wait for the ACK Roles and PodIdentityAssociations (the Dispatcher's, dod's, and triage's on the build cluster) to be synced.
+- [ ] Staging check: one `autopilot-dod` run and one `agent-workflow-triage` run each upload their logs and artifacts (`verdict.json`, `verdict.sig`, `gate-verdict.txt`; triage's `agent-result.json`) to the logs bucket with their write-only roles, and the sidecar logs no `AccessDenied`.
 - [ ] Land the policy change (ack-private) before or with enabling: merging adds the `autopilot-dispatch` periodic, which reads the policy every 30 minutes; with no lane enabled it launches nothing.
 - [ ] test-infra PR: `serviceAccountName: autopilot-dispatcher` and `AUTOPILOT_LAUNCHER_ENABLED: "true"` in `autopilot-dispatch.tpl`; `make prow-gen`.
 - [ ] Watch one dry tick on the new ServiceAccount (`AUTOPILOT_LEDGER_WRITE` unchanged): no `problem inventory:` line, Status reads work.
@@ -357,7 +366,7 @@ All PRs stay human-merge (Phases 1-4); the org rulesets make that a control.
 - [ ] Before `AUTOPILOT_SDK_BUMP_WRITE_ENABLED: "true"`: sdk-bump has its own fine-grained token (Contents and Pull requests on the controller repos only; org admin), so a stolen token is bounded by GitHub, not by the binary.
 - [ ] After the first finished run: the next tick reads its `agent-result.json` with the new role (no `problem` line for it), and a GET of a key that does not exist under `logs/autopilot-sdk-bump/` answers 404, not 403 (the `s3:prefix` condition on `s3:ListBucket`). If staging shows 403, drop the condition (ListBucket on the bucket shows only key names Deck already serves).
 - [ ] Before any lane gates for real: create the dod signing key with `ack-build-tools autopilot dod-keygen --private-out <path>` on a trusted machine, store the seed as the secret `autopilot-dod-signing-key` (data key `key`) in `test-pods`, delete the local file, and set `AUTOPILOT_DOD_PUBLIC_KEY` in `autopilot-dispatch.tpl` to the printed public key (`make prow-gen`). Until then no dod verdict is trusted and dod gates escalate `GATE_STALLED`.
-- [ ] Before any lane gates for real: verify the `autopilot-dod` rule too (a dod job with a secret env, a volume other than its signing key, the signing key with another secret name, a writable mount, `defaultMode` other than 0400 or `items`, another controller repo, an env var Build does not set such as `BASH_ENV`, `automountServiceAccountToken: true`, another ServiceAccount than `autopilot-dod` or a `SERVICE` that is not a service alias is denied), the same for triage (another ServiceAccount than `autopilot-triage`, `automountServiceAccountToken: true`), and that no PodIdentityAssociation binds `autopilot-dod`.
+- [ ] Before any lane gates for real: verify the `autopilot-dod` rule too (a dod job with a secret env, a volume other than its signing key, the signing key with another secret name, a writable mount, `defaultMode` other than 0400 or `items`, another controller repo, an env var Build does not set such as `BASH_ENV`, `automountServiceAccountToken: true`, another ServiceAccount than `autopilot-dod` or a `SERVICE` that is not a service alias is denied), the same for triage (another ServiceAccount than `autopilot-triage`, `automountServiceAccountToken: true`), and that `autopilot-dod`'s credentials can neither read nor delete in the logs bucket nor write outside `logs/autopilot-dod/`.
 - [ ] Before any lane gates for real: one staging `autopilot-dod` run shows the `build` check passing under the sandbox (its log has no `build sandbox probe` failure and the verdict has no `build:BUILD_SANDBOX_FAILED`), so the pod can `setpriv` to uid 65532.
 - [ ] To mark drafts ready: a test-infra PR adds `AUTOPILOT_PR_GITHUB_TOKEN` (a controller-repo token with Pull requests: write; ack-bot's PAT in Phase 1) to `autopilot-dispatch.tpl` and sets `AUTOPILOT_PR_WRITE: "true"`. Until then every gated draft stays draft and a person marks it ready.
 - [ ] Infra: narrow the presubmit role's bucket-wide `s3:Put*` and `s3:DeleteObject` on the Prow logs bucket to the prefixes Prow's uploads need.
