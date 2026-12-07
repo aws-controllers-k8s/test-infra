@@ -148,6 +148,12 @@ var agentPod = podShape{
 	DoNotDisrupt: true,
 }
 
+// triagePod is the triage job's pod: on the build cluster like
+// agent-plugin's, but as its own ServiceAccount, autopilot-triage, whose Pod
+// Identity grants only Bedrock invoke (prow/autopilot/deploy), with no
+// Kubernetes API token and no secrets volume.
+var triagePod = podShape{Cluster: "build", ServiceAccount: "autopilot-triage", NoServiceAccountToken: true, DoNotDisrupt: true}
+
 // Vars resolve the ${TOKEN}s in agent-workflows.yaml and images_config.yaml.
 // The agent-workflow-config Helm chart resolves the same two for agent-plugin.
 type Vars struct {
@@ -320,9 +326,12 @@ const (
 // DOD is the Dispatcher's gate job: scripts/autopilot-dod.sh in
 // dispatched mode on one PR head, in the auto-generate-controllers image like
 // the <service>-autopilot-dod presubmit. It holds no secret but its verdict
-// signing key (root-only, 0400) and no AWS identity, runs as the presubmits'
-// ServiceAccount, and writes verdict.json, verdict.sig and gate-verdict.txt. The script fetches pull/<pr>/head into the
-// controller checkout and refuses any other head than head-sha.
+// signing key (root-only, 0400). It runs as its own ServiceAccount,
+// autopilot-dod, which has no Pod Identity (so no AWS role of its own, unlike
+// the presubmits' pre-submit-service-account, whose role can write the logs
+// bucket) and no Kubernetes API token, and writes verdict.json, verdict.sig
+// and gate-verdict.txt. The script fetches pull/<pr>/head into the controller
+// checkout and refuses any other head than head-sha.
 func DOD(image, org string) Workflow {
 	return Workflow{
 		Description:  "ACK Autopilot ack-dod gate, started by the Dispatcher",
@@ -339,7 +348,7 @@ func DOD(image, org string) Workflow {
 			{Org: org, Repo: "test-infra", BaseRef: "main", PathAlias: "github.com/aws-controllers-k8s/test-infra", WorkDir: true},
 		},
 		pod: podShape{
-			Cluster: "default", ServiceAccount: "pre-submit-service-account",
+			Cluster: "default", ServiceAccount: "autopilot-dod",
 			ArgEnv: map[string]string{
 				"service": "SERVICE", "pr": "AUTOPILOT_DOD_PR", "head-sha": "AUTOPILOT_DOD_HEAD_SHA",
 				"base-sha": "AUTOPILOT_DOD_BASE_SHA", "pr-author": "AUTOPILOT_DOD_PR_AUTHOR",
@@ -381,7 +390,8 @@ func NewCatalog(agentWorkflows map[string]Workflow, sdkBump, dod Workflow) (*Cat
 	// file has it. It must hold no secret, run no e2e and clone nothing:
 	// Build then mounts no secrets volume, and the admission policy denies
 	// any other triage pod. It must be dispatcher_only, so that agent-plugin
-	// (which mounts agent-secrets on every pod) refuses `/agent triage`.
+	// (which mounts agent-secrets on every pod) refuses `/agent triage`. It
+	// runs as triagePod, not agent-plugin's pod.
 	if tr, ok := agentWorkflows["triage"]; ok {
 		if len(tr.EnvironmentFromSecrets) > 0 || tr.E2E || len(tr.ExtraRefs) > 0 {
 			return nil, errors.New("workflow triage must have no environmentFromSecrets, e2e or extra_refs")
@@ -389,6 +399,7 @@ func NewCatalog(agentWorkflows map[string]Workflow, sdkBump, dod Workflow) (*Cat
 		if !tr.DispatcherOnly {
 			return nil, errors.New("workflow triage must be dispatcher_only")
 		}
+		tr.pod = triagePod
 		c.workflows["triage"] = tr
 	}
 	for name, w := range c.workflows {

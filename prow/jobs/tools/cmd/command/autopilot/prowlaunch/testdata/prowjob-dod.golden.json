@@ -161,7 +161,7 @@
         }
       ],
       "restartPolicy": "Never",
-      "serviceAccountName": "pre-submit-service-account",
+      "serviceAccountName": "autopilot-dod",
       "volumes": [
         {
           "name": "autopilot-dod-signing",
