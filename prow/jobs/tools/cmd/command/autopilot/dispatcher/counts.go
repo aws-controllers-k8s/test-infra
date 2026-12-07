@@ -24,10 +24,13 @@ type Counts struct {
 	// verdict (FirstGateVerdict) was recorded this tick.
 	GateFirstPass, GateFirstFail int
 	// RunsCompleted and RunsFailed count workflow runs reconciled this tick
-	// (RunEnd); triage and dod runs are not workflow runs.
-	RunsCompleted, RunsFailed int
-	// ItemsEscalated counts moves into ESCALATED this tick.
-	ItemsEscalated int
+	// (RunEnd); triage and dod runs are not workflow runs. RunsFailedInfra
+	// is the part of RunsFailed the infrastructure caused (InfraFailure).
+	RunsCompleted, RunsFailed, RunsFailedInfra int
+	// ItemsEscalated counts moves into ESCALATED this tick, and
+	// ItemsEscalatedInfra the part of them InfraFailure counts (an
+	// exhausted back-off, GATE_ENV_EXHAUSTED, STATUS_UNREADABLE, ...).
+	ItemsEscalated, ItemsEscalatedInfra int
 }
 
 // historyLens records each item's history length before a tick.
@@ -50,14 +53,20 @@ func countTick(before map[string]int, items map[string]*ledger.WorkItem) Counts 
 			continue
 		}
 		for i := n; i < len(w.History); i++ {
-			switch RunEnd(w.History, i) {
+			switch RunEnd(w, i) {
 			case RunCompleted:
 				c.RunsCompleted++
 			case RunFailed:
 				c.RunsFailed++
+				if InfraFailure(w, i) {
+					c.RunsFailedInfra++
+				}
 			}
 			if w.History[i].To == ledger.Escalated {
 				c.ItemsEscalated++
+				if InfraFailure(w, i) {
+					c.ItemsEscalatedInfra++
+				}
 			}
 		}
 		if f := FirstGateVerdict(w.History); f >= n {
