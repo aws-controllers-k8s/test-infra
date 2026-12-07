@@ -969,3 +969,18 @@ func TestReadResultAcceptsTheSDKBumpGolden(t *testing.T) {
 	require.NoError(t, readResult("sdkbump/testdata/agent-result-sdk-bump-v1.json", "sha256:0123456789abcdef", &out))
 	assert.Contains(t, out.String(), "pr_opened")
 }
+
+func TestTeamClientForUsesTheTeamToken(t *testing.T) {
+	base := github.NewClient(nil)
+	if got := teamClientFor(func(string) string { return "" }, base); got != base {
+		t.Fatal("without AUTOPILOT_TEAM_GITHUB_TOKEN the tick's client must be used")
+	}
+	env := map[string]string{"AUTOPILOT_TEAM_GITHUB_TOKEN": "team-token"}
+	got := teamClientFor(func(k string) string { return env[k] }, base)
+	if got == base {
+		t.Fatal("with AUTOPILOT_TEAM_GITHUB_TOKEN a separate client must be used")
+	}
+	if got.BaseURL.String() != base.BaseURL.String() {
+		t.Fatalf("BaseURL %s, want %s", got.BaseURL, base.BaseURL)
+	}
+}

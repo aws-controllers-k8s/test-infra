@@ -323,6 +323,22 @@ var (
 	statusOpts      statusOptions
 )
 
+// teamClientFor is the client that lists the team whose members' commands
+// count. The ledger token is a fine-grained token of an outside collaborator on
+// ack-private and cannot see the org's teams, so in write mode
+// autopilot-dispatch.sh passes the shared token here as
+// AUTOPILOT_TEAM_GITHUB_TOKEN; it is only used for that read. Unset, the tick's
+// own client is used.
+func teamClientFor(getenv func(string) string, client *github.Client) *github.Client {
+	token := getenv("AUTOPILOT_TEAM_GITHUB_TOKEN")
+	if token == "" {
+		return client
+	}
+	c := github.NewClient(&http.Client{Timeout: requestTimeout}).WithAuthToken(token)
+	c.BaseURL = client.BaseURL
+	return c
+}
+
 func githubClient() (*github.Client, error) {
 	token := os.Getenv("GITHUB_TOKEN")
 	if token == "" {
@@ -431,7 +447,7 @@ func runDispatch(ctx context.Context, client *github.Client, o ingestOptions, no
 	if err != nil {
 		return nil, err
 	}
-	team, err := issuefinder.FetchTeam(ctx, client, o.teamOwner(), o.TeamSlug)
+	team, err := issuefinder.FetchTeam(ctx, teamClientFor(getenv, client), o.teamOwner(), o.TeamSlug)
 	if err != nil {
 		return nil, err
 	}
