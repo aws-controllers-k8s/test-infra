@@ -122,6 +122,11 @@ if [ "${AUTOPILOT_LEDGER_WRITE:-false}" = "true" ]; then
     || fail "AUTOPILOT_LEDGER_WRITE=true needs AUTOPILOT_LEDGER_TOKEN (secret autopilot-ledger-github-token)"
   [ "$AUTOPILOT_LEDGER_TOKEN" != "$GITHUB_TOKEN" ] \
     || fail "AUTOPILOT_LEDGER_TOKEN must not be the shared GITHUB_TOKEN"
+  # The ledger token cannot see the org's teams (its account is an outside
+  # collaborator on ack-private), so the team-membership read keeps the shared
+  # token. Nothing else uses it in write mode.
+  AUTOPILOT_TEAM_GITHUB_TOKEN="$GITHUB_TOKEN"
+  export AUTOPILOT_TEAM_GITHUB_TOKEN
   # From here on, git (through askpass) and ack-build-tools use the ledger token.
   GITHUB_TOKEN="$AUTOPILOT_LEDGER_TOKEN"
   export GITHUB_TOKEN
