@@ -329,6 +329,69 @@ func TestPodIdentityMetricsAreScoped(t *testing.T) {
 	assert.Equal(t, 1, found)
 }
 
+// TestLedgerTokenIsDispatcherOnly: the ledger token (ack-autopilot's PAT)
+// has its own SecretProviderClass in test-pods, apart from the shared
+// prow-secrets one; only autopilot-dispatcher-role may read it, and only
+// the autopilot-dispatch periodic names the class or the secret.
+func TestLedgerTokenIsDispatcherOnly(t *testing.T) {
+	const object, class, secret = "ack/prow/autopilot-ledger-token", "autopilot-ledger-token", "autopilot-ledger-github-token"
+	spc := docs(t, "secret-provider.yaml")
+	require.Len(t, spc, 1)
+	assert.Equal(t, "SecretProviderClass", spc[0]["kind"])
+	meta := spc[0]["metadata"].(map[string]any)
+	assert.Equal(t, class, meta["name"])
+	assert.Equal(t, "test-pods", meta["namespace"])
+	spec := spc[0]["spec"].(map[string]any)
+	params := spec["parameters"].(map[string]any)
+	assert.Equal(t, "true", params["usePodIdentity"])
+	var objects []map[string]any
+	require.NoError(t, yaml.Unmarshal([]byte(params["objects"].(string)), &objects))
+	assert.Equal(t, []map[string]any{{"objectName": object, "objectType": "secretsmanager", "objectAlias": "token"}}, objects)
+	assert.Equal(t, []any{map[string]any{"secretName": secret, "type": "Opaque",
+		"data": []any{map[string]any{"objectName": "token", "key": "token"}}}}, spec["secretObjects"])
+
+	// Only the Dispatcher's role reads it.
+	readers := map[string]string{}
+	for _, d := range docs(t, "pod-identity.yaml") {
+		if d["kind"] != "Role" {
+			continue
+		}
+		for k, v := range d["spec"].(map[string]any)["inlinePolicies"].(map[string]any) {
+			if strings.Contains(v.(string), object) {
+				readers[d["metadata"].(map[string]any)["name"].(string)] = k
+				assert.Contains(t, v, `"Resource": "arn:aws:secretsmanager:${REGION}:${ACCOUNT_ID}:secret:`+object+`-*"`)
+				assert.Contains(t, v, `"Action": ["secretsmanager:GetSecretValue", "secretsmanager:DescribeSecret"]`)
+			}
+		}
+	}
+	assert.Equal(t, map[string]string{"autopilot-dispatcher-role": "LedgerToken"}, readers)
+
+	root := filepath.Join("..", "..", "..", "..", "..", "..", "..")
+	for _, f := range []string{"flux/secrets/secrets-provider.yaml", "flux/ack/charts/ack-pod-identity-roles/templates/prow-iam-roles.yaml"} {
+		b, err := os.ReadFile(filepath.Join(root, f))
+		require.NoError(t, err)
+		assert.NotContains(t, string(b), "autopilot-ledger", "%s: the shared class and roles never see it", f)
+	}
+	templates := filepath.Join(root, "prow", "jobs", "templates")
+	require.NoError(t, filepath.WalkDir(templates, func(path string, d os.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		b, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		if filepath.Base(path) != "autopilot-dispatch.tpl" {
+			assert.NotContains(t, string(b), "autopilot-ledger", path)
+		}
+		return nil
+	}))
+	b, err := os.ReadFile(filepath.Join(templates, "periodics", "autopilot-dispatch.tpl"))
+	require.NoError(t, err)
+	assert.Contains(t, string(b), "secretProviderClass: "+class)
+	assert.Contains(t, string(b), "name: "+secret)
+}
+
 // TestNothingDeploysThisDirectory: the manifests are applied by a human, so
 // no Argo CD Application may point at them.
 func TestNothingDeploysThisDirectory(t *testing.T) {
