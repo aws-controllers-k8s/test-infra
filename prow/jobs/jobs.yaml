@@ -168,9 +168,14 @@ periodics:
           # bootstrapped.
           - name: AUTOPILOT_LEDGER_WRITE
             value: "false"
-          # The least-privilege ledger token (ack-private contents write, issue
-          # and team read), used for every git and GitHub call in write mode.
-          # Optional, so the dry run starts before the secret exists.
+          # The least-privilege ledger token (the GitHub user ack-autopilot's
+          # fine-grained PAT: ack-private only, Contents and Issues read and
+          # write), used for every git and GitHub call in write mode. Synced
+          # from Secrets Manager ack/prow/autopilot-ledger-token by the
+          # autopilot-ledger-token SecretProviderClass
+          # (prow/autopilot/deploy/secret-provider.yaml) once the ledger-token
+          # volume below is mounted. Optional, so the dry run starts before
+          # the secret exists.
           - name: AUTOPILOT_LEDGER_TOKEN
             valueFrom:
               secretKeyRef:
@@ -244,6 +249,14 @@ periodics:
           - name: ledger-token-censor
             mountPath: /etc/autopilot-ledger-censor
             readOnly: true
+          # Uncomment with the volume below in the go-live step that creates
+          # the token (SECURITY-REVIEW.md "Going live"), after
+          # serviceAccountName is autopilot-dispatcher: a CSI mount cannot be
+          # optional, and before then the class or the grant is missing and
+          # the pod would not start.
+          # - name: ledger-token
+          #   mountPath: /etc/autopilot-ledger-token
+          #   readOnly: true
     # Mounted only so the sidecar censors the tokens in logs (same as detect-api-changes).
     volumes:
       - name: github-token-censor
@@ -253,6 +266,13 @@ periodics:
         secret:
           secretName: autopilot-ledger-github-token
           optional: true
+      # The Dispatcher-only class that syncs the ledger token (above).
+      # - name: ledger-token
+      #   csi:
+      #     driver: secrets-store.csi.k8s.io
+      #     readOnly: true
+      #     volumeAttributes:
+      #       secretProviderClass: autopilot-ledger-token
 
 
 - name: bump-prow-patch-revision

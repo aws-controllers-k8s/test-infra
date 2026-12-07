@@ -33,8 +33,13 @@ Ingress, and no new public storage.
 | Credential | Where it lives | Who can read it | Lifetime |
 |---|---|---|---|
 | `autopilot-dispatcher` ServiceAccount token | projected into every container of the Dispatcher pod (test container, clonerefs, initupload, sidecar) | code running in that pod | bound token, rotated by the kubelet (about 1 h); the client re-reads it on every request |
-| Pod Identity credentials of `<stack>-autopilot-dispatcher-role` | EKS Pod Identity agent, per pod | code running in that pod | short-lived STS credentials; can read the ack-bot token, read the run result files, write `logs/autopilot-dispatch/*`, and `cloudwatch:PutMetricData` in namespace `ACK/Autopilot` only. PutMetricData has no resource-level permissions, so that statement is `"Resource": "*"` scoped by the `cloudwatch:namespace` condition; the worst a stolen credential does with it is write misleading Autopilot metrics (false or silenced alarms), nothing else |
-| ack-bot PAT (`ack/prow/github-pat-token`) | `prow-secrets` CSI mount, as today through `preset-github-secrets` | code running in that pod | long-lived (the `ack-autopilot` App replaces it before the Dispatcher writes the ledger) |
+| Pod Identity credentials of `<stack>-autopilot-dispatcher-role` | EKS Pod Identity agent, per pod | code running in that pod | short-lived STS credentials; can read the ack-bot token and the ledger token, read the run result files, write `logs/autopilot-dispatch/*`, and `cloudwatch:PutMetricData` in namespace `ACK/Autopilot` only. PutMetricData has no resource-level permissions, so that statement is `"Resource": "*"` scoped by the `cloudwatch:namespace` condition; the worst a stolen credential does with it is write misleading Autopilot metrics (false or silenced alarms), nothing else |
+| ack-bot PAT (`ack/prow/github-pat-token`) | `prow-secrets` CSI mount, as today through `preset-github-secrets` | code running in that pod | long-lived; a dry run reads issues and PRs with it, and write mode never uses it |
+| Ledger token (`ack/prow/autopilot-ledger-token`): a fine-grained PAT of the GitHub user `ack-autopilot`, ack-private only, Contents and Issues read and write (plus organization Members: read for the team lookup) | `autopilot-ledger-token` SecretProviderClass (`secret-provider.yaml`, test-pods, the Dispatcher's alone, not `prow-secrets`), synced to the secret `autopilot-ledger-github-token` (key `token`) while the Dispatcher pod mounts it; `AUTOPILOT_LEDGER_TOKEN` in `autopilot-dispatch.tpl`. Only `autopilot-dispatcher-role` may read it (`pod-identity.yaml` `LedgerToken`; `prowlaunch.TestLedgerTokenIsDispatcherOnly`) | code running in that pod; while it runs, the synced secret is readable by any pod spec in test-pods that names it (job specs come from test-infra `main`; the admission policy denies it in every job the Dispatcher creates) | 90 days, rotated by hand (runbook below) |
+
+`ack-agent` (the fork account whose token the LLM agent pods hold) must never
+get access to ack-private: an agent could then rewrite the ledger or the
+policy. Only `ack-autopilot` writes ack-private `main`.
 
 Code in the Dispatcher pod is test-infra `main`, built in the pod at every tick
 (`go build -mod=mod`): whoever can merge to test-infra `main`, or publish a Go
@@ -396,6 +401,12 @@ mounts.
 - `autopilot-dod` mounts its verdict signing key `autopilot-dod-signing-key`
   as a secret volume, so its value is censored too. `autopilot-dod-exec` has
   no secret to censor.
+- `autopilot-dispatch` mounts `autopilot-ledger-github-token` (optional) at
+  `/etc/autopilot-ledger-censor` for the same reason. The CSI driver creates
+  that secret when the pod mounts `autopilot-ledger-token` and deletes it
+  with the pod, so the censor volume may still be empty when the sidecar
+  starts. The script never prints the token (askpass, no `set -x`, git
+  tracing unset); the staging check below confirms what the sidecar sees.
 - `agent-workflow-add-field` is agent-plugin's job byte for byte (golden):
   its `agent-github-pat-token` reaches the pod as an env var and through the
   `agent-secrets` CSI mount only, so the sidecar does not censor it. That is
@@ -524,15 +535,21 @@ All PRs stay human-merge (Phases 1-4); the org rulesets make that a control.
 
 - [ ] Org rulesets on `main` of every controller repo (bypass: Tide only), ack-bot not admin.
 - [ ] This review signed off by the builder-security reviewer.
-- [ ] Ledger writes on, with the dedicated token.
 - [ ] Run `prowlaunch`'s kind tests (`go test -tags kindintegration -run Kind`, a throwaway kind cluster with the ProwJob CRD and these manifests: `TestKindRBACAndAdmissionPolicy`, `TestKindAdmitsOnlyTheTriageJobBuildMakes`, `TestKindAdmitsTheAddResourceAndDodJobs`, `TestKindAdmitsOnlyTheDodExecJobBuildMakes` (the dod-exec denials: the signing key or any volume, a token, another ServiceAccount or cluster, privilege, the static checks or a delegated ref, an x id on another job) and `TestKindDeniesWhatBuildNeverSets`, the env, args, pod, container and decoration allowlists) and attach the output, with the list of denied cases, to the enabling PR. CI does not evaluate the policy's CEL (owner decision: a manual run, not a CI job).
 - [ ] Apply `serviceaccount.yaml`, `rbac.yaml`, then `admission-policy.yaml` (values resolved; `kubectl apply --server-side`), and `serviceaccount-build.yaml` on the build cluster.
 - [ ] Verify the policy before anything else: as the ServiceAccount (`kubectl create token autopilot-dispatcher -n test-pods`), a create of a job with another image is denied, and `kubectl auth can-i --as=system:serviceaccount:test-pods:autopilot-dispatcher delete prowjobs -n prow` says no.
 - [ ] Apply `pod-identity.yaml` (values resolved) and wait for the ACK Roles and PodIdentityAssociations (the Dispatcher's, dod's, and dod-exec's and triage's on the build cluster) to be synced.
+- [ ] test-infra PR: `serviceAccountName: autopilot-dispatcher` in `autopilot-dispatch.tpl` (`AUTOPILOT_LAUNCHER_ENABLED` stays `"false"`); `make prow-gen`. Watch one dry tick on the new ServiceAccount: no `problem inventory:` line, Status reads work, and the `metrics` line says `published to ACK/Autopilot`.
+- [ ] Ledger token: create `ack-autopilot`'s fine-grained PAT and the secret `ack/prow/autopilot-ledger-token` (`bootstrap/README.md` step 2), apply `secret-provider.yaml`, then a test-infra PR uncomments the `ledger-token` volume and mount in `autopilot-dispatch.tpl` (`make prow-gen`). The next dry tick starts (the CSI mount works) and `AUTOPILOT_LEDGER_TOKEN` is set.
+- [ ] ack-private `main` ruleset: pull requests required, no force-push, no deletion; the only bypass is `ack-autopilot` (the Dispatcher pushes the ledger straight to `main`). `ack-agent` has no access to ack-private.
 - [ ] Staging check: one `autopilot-dod` run, one `autopilot-dod-exec` run and one `agent-workflow-triage` run each upload their logs and artifacts (`verdict.json`, `verdict.sig`, `gate-verdict.txt`; `exec-result.json`; triage's `agent-result.json`) to the logs bucket with their write-only roles, and the sidecar logs no `AccessDenied`.
+- [ ] Staging check: a tick with `AUTOPILOT_LEDGER_WRITE: "true"` clones and pushes the ledger with the ledger token (`ledger pushed`, through the ruleset bypass), the team lookup works, a push by anyone else to `main` is refused, and the job log shows no token.
+- [ ] ack-private `autopilot/` bootstrapped (`workitems/` and `policy/`), then `AUTOPILOT_LEDGER_WRITE: "true"` (and later `AUTOPILOT_COMMENT: "true"`) in `autopilot-dispatch.tpl`.
+- [ ] Problems alarm: an alarm on `TickProblems` (and on missing `RunSucceeded` data). Problems never fail the tick, so this alarm is the only signal that one lasts. A dry run before the bootstrap always has one problem (no policy).
+- [ ] Confirm the production `pre-submit-service-account` permissions on the Prow logs bucket (staging has `s3:Put*` and `s3:DeleteObject` on the whole bucket; see "Why the dod verdict is signed"). Narrowing them is the infra item below.
+- [ ] Ledger token rotation runbook, every 90 days (the PAT's expiry): as `ack-autopilot`, create a new PAT with the same scope; `aws secretsmanager put-secret-value --secret-id ack/prow/autopilot-ledger-token`; check that the next tick (which mounts the new value) pushes or reports `ledger unchanged`; revoke the old PAT. Set a reminder 2 weeks before expiry: an expired token turns every write tick red.
 - [ ] Land the policy change (ack-private) before or with enabling: merging adds the `autopilot-dispatch` periodic, which reads the policy every 30 minutes; with no lane enabled it launches nothing.
-- [ ] test-infra PR: `serviceAccountName: autopilot-dispatcher` and `AUTOPILOT_LAUNCHER_ENABLED: "true"` in `autopilot-dispatch.tpl`; `make prow-gen`.
-- [ ] Watch one dry tick on the new ServiceAccount (`AUTOPILOT_LEDGER_WRITE` unchanged): no `problem inventory:` line, Status reads work.
+- [ ] test-infra PR: `AUTOPILOT_LAUNCHER_ENABLED: "true"` in `autopilot-dispatch.tpl`; `make prow-gen`.
 - [ ] The image bot has updated `prow/agent-workflows/agent-workflows.yaml` to the stack's add-resource tag (the one in `prow/agent-workflows/images_config.yaml`) before any lane is enabled in the policy. The committed file keeps the older tag until the image is built.
 - [ ] ack-private PR: `launcher: prow`, `services:` reduced to one low-risk service first.
 - [x] Code: sdk-bump's build steps (attribution-gen's install, crd-compat's ack-generate, regeneration, `go get`, `go mod tidy`, attribution-gen, crd-compat-check, the gate's regen-clean and build check) run as the sandbox user with a clean environment, and only the root process holds the token (autopilot-lifecycle).
