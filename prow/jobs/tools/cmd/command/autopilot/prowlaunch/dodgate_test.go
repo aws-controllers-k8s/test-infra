@@ -76,7 +76,7 @@ func TestDodJobHoldsOnlyItsSigningKey(t *testing.T) {
 	pod := pj.Spec.PodSpec
 	assert.Equal(t, "autopilot-dod", pj.Spec.Job)
 	assert.Equal(t, "default", pj.Spec.Cluster)
-	assert.Equal(t, "pre-submit-service-account", pod.ServiceAccountName)
+	assert.Equal(t, "autopilot-dod", pod.ServiceAccountName, "its own ServiceAccount, no Pod Identity")
 	require.Len(t, pod.Volumes, 1, "no secrets volume, no CSI, no host path: only the signing key")
 	v := pod.Volumes[0]
 	assert.Equal(t, "autopilot-dod-signing", v.Name)

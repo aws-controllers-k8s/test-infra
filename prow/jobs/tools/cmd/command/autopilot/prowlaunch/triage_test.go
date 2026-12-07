@@ -83,7 +83,9 @@ func TestTriageJobHasNoSecretAndNoPrivilege(t *testing.T) {
 	assert.Empty(t, pj.Spec.ExtraRefs)
 	assert.Equal(t, "30m0s", pj.Spec.DecorationConfig.Timeout)
 	pod := pj.Spec.PodSpec
-	assert.Equal(t, "workflow-runner", pod.ServiceAccountName)
+	assert.Equal(t, "autopilot-triage", pod.ServiceAccountName)
+	require.NotNil(t, pod.AutomountServiceAccountToken)
+	assert.False(t, *pod.AutomountServiceAccountToken, "no Kubernetes API token")
 	assert.Empty(t, pod.Volumes, "no agent-secrets volume without environmentFromSecrets")
 	require.Len(t, pod.Containers, 1)
 	ctr := pod.Containers[0]

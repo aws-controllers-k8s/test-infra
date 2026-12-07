@@ -11,6 +11,10 @@
 #   - write its own Prow logs (Prow's initupload and sidecar use the pod's
 #     credentials).
 # Nothing else: no other secret, no other bucket prefix, no AWS test account.
+#
+# Below it, autopilot-triage-role for the triage job's ServiceAccount on the
+# build cluster (serviceaccount-build.yaml): Bedrock invoke on Anthropic
+# models only. The autopilot-dod ServiceAccount gets no Pod Identity at all.
 # Apply (a human, after SECURITY-REVIEW.md) with the three values resolved:
 #   envsubst '${STACK_NAME} ${ACCOUNT_ID} ${REGION}' < pod-identity.yaml | kubectl apply -f -
 # (ack-system is where the ack-pod-identity-roles and ack-pod-identities charts
@@ -107,3 +111,64 @@ spec:
   namespace: test-pods
   serviceAccount: autopilot-dispatcher
   roleARN: arn:aws:iam::${ACCOUNT_ID}:role/${STACK_NAME}-autopilot-dispatcher-role
+---
+# The triage job's AWS identity: Bedrock invoke only, the same
+# statement as agent-plugin's build-cluster workflow-runner role
+# (flux/ack/charts/ack-pod-identity-roles, BedrockInvoke), and nothing else.
+apiVersion: iam.services.k8s.aws/v1alpha1
+kind: Role
+metadata:
+  name: autopilot-triage-role
+  namespace: ack-system
+  labels:
+    app.kubernetes.io/part-of: ack-autopilot
+spec:
+  name: ${STACK_NAME}-autopilot-triage-role
+  assumeRolePolicyDocument: |
+    {
+      "Version": "2012-10-17",
+      "Statement": [
+        {
+          "Effect": "Allow",
+          "Principal": {"Service": "pods.eks.amazonaws.com"},
+          "Action": ["sts:AssumeRole", "sts:TagSession"]
+        }
+      ]
+    }
+  inlinePolicies:
+    BedrockInvoke: |
+      {
+        "Version": "2012-10-17",
+        "Statement": [
+          {
+            "Effect": "Allow",
+            "Action": [
+              "bedrock:InvokeModel",
+              "bedrock:InvokeModelWithResponseStream",
+              "bedrock:Converse",
+              "bedrock:ConverseStream"
+            ],
+            "Resource": [
+              "arn:aws:bedrock:*::foundation-model/anthropic.*",
+              "arn:aws:bedrock:*:${ACCOUNT_ID}:inference-profile/*.anthropic.*"
+            ]
+          }
+        ]
+      }
+---
+# Bound on the build cluster, through the same build-cluster Cluster resource
+# (ack-system/build-cluster) ack-build-infra's PodIdentityAssociations use.
+apiVersion: eks.services.k8s.aws/v1alpha1
+kind: PodIdentityAssociation
+metadata:
+  name: autopilot-triage-pod-identity
+  namespace: ack-system
+  labels:
+    app.kubernetes.io/part-of: ack-autopilot
+spec:
+  clusterRef:
+    from:
+      name: build-cluster
+  namespace: test-pods
+  serviceAccount: autopilot-triage
+  roleARN: arn:aws:iam::${ACCOUNT_ID}:role/${STACK_NAME}-autopilot-triage-role

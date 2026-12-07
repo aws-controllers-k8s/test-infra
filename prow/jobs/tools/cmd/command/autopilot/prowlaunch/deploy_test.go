@@ -71,7 +71,7 @@ func TestRoleIsProwJobsOnly(t *testing.T) {
 	assert.Equal(t, []any{map[string]any{"kind": "ServiceAccount", "name": "autopilot-dispatcher", "namespace": "test-pods"}}, binding["subjects"])
 
 	sa := docs(t, "serviceaccount.yaml")
-	require.Len(t, sa, 1)
+	require.Len(t, sa, 2, "the Dispatcher's and autopilot-dod's")
 	assert.Equal(t, map[string]any{"name": "autopilot-dispatcher", "namespace": "test-pods",
 		"labels": map[string]any{"app.kubernetes.io/part-of": "ack-autopilot"}}, sa[0]["metadata"])
 }
@@ -180,6 +180,57 @@ func TestAdmissionPolicyAbortIsOnlyAnAbort(t *testing.T) {
 		}
 		assert.Contains(t, s, "(!has(object.status."+f+") || object.status."+f+" == oldObject.status."+f+")", "status field %s is pinned on abort", f)
 	}
+}
+
+// TestDodAndTriageServiceAccounts (#1234 review): both jobs run as
+// their own ServiceAccount with no API token, and their pods name them. Only
+// the Dispatcher and triage have a Pod Identity; triage's role is Bedrock
+// invoke and nothing else; autopilot-dod has none and no Role binds either.
+func TestDodAndTriageServiceAccounts(t *testing.T) {
+	sas := map[string]map[string]any{}
+	for _, f := range []string{"serviceaccount.yaml", "serviceaccount-build.yaml"} {
+		for _, d := range docs(t, f) {
+			sas[d["metadata"].(map[string]any)["name"].(string)] = d
+		}
+	}
+	for _, name := range []string{"autopilot-dod", "autopilot-triage"} {
+		require.Contains(t, sas, name)
+		assert.Equal(t, false, sas[name]["automountServiceAccountToken"], name)
+	}
+	assert.Equal(t, "autopilot-dod", DOD("img", "aws-controllers-k8s").pod.ServiceAccount)
+	assert.True(t, DOD("img", "aws-controllers-k8s").pod.NoServiceAccountToken)
+	assert.Equal(t, "autopilot-triage", triagePod.ServiceAccount)
+	assert.True(t, triagePod.NoServiceAccountToken)
+
+	var bound []string
+	for _, d := range docs(t, "pod-identity.yaml") {
+		spec := d["spec"].(map[string]any)
+		switch d["kind"] {
+		case "PodIdentityAssociation":
+			bound = append(bound, spec["serviceAccount"].(string))
+		case "Role":
+			if d["metadata"].(map[string]any)["name"] != "autopilot-triage-role" {
+				continue
+			}
+			policies := spec["inlinePolicies"].(map[string]any)
+			require.Len(t, policies, 1)
+			p := policies["BedrockInvoke"].(string)
+			assert.NotContains(t, p, "s3:")
+			assert.NotContains(t, p, "secretsmanager:")
+			assert.Contains(t, p, "bedrock:InvokeModel")
+		}
+	}
+	assert.ElementsMatch(t, []string{"autopilot-dispatcher", "autopilot-triage"}, bound)
+	rbac, err := os.ReadFile(filepath.Join(deployDir, "rbac.yaml"))
+	require.NoError(t, err)
+	assert.NotContains(t, string(rbac), "name: autopilot-dod\n")
+	assert.NotContains(t, string(rbac), "name: autopilot-triage\n")
+
+	policy, err := os.ReadFile(filepath.Join(deployDir, "admission-policy.yaml"))
+	require.NoError(t, err)
+	assert.Contains(t, string(policy), "variables.pod.serviceAccountName == 'autopilot-dod'")
+	assert.Contains(t, string(policy), "variables.pod.serviceAccountName == 'autopilot-triage'")
+	assert.NotContains(t, string(policy), "'pre-submit-service-account'")
 }
 
 // TestNothingDeploysThisDirectory: the manifests are applied by a human, so

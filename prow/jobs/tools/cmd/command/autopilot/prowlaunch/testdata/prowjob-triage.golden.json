@@ -50,6 +50,7 @@
     },
     "job": "agent-workflow-triage",
     "pod_spec": {
+      "automountServiceAccountToken": false,
       "containers": [
         {
           "args": [
@@ -114,7 +115,7 @@
         }
       ],
       "restartPolicy": "Never",
-      "serviceAccountName": "workflow-runner"
+      "serviceAccountName": "autopilot-triage"
     },
     "type": "periodic"
   },
