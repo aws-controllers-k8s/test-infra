@@ -469,13 +469,18 @@ func fromIssue(items map[string]*ledger.WorkItem, url string) []*ledger.WorkItem
 // closedPrefix starts the history reason of every item an issue close dismissed.
 const closedPrefix = "ISSUE_CLOSED"
 
+// ClosedCompletedReason is the history reason of an item whose issue was
+// closed as completed (wont_fix:issue_closed_completed). The health report
+// keeps these apart from dismissals.
+const ClosedCompletedReason = closedPrefix + ":completed"
+
 // closeVerdict is the verdict for the items of an issue closed with GitHub
 // state_reason r. Closed as completed is kept apart from a dismissal, so it is
 // not counted as a product decision. Any other reason (not_planned,
 // duplicate, or none) dismisses the items.
 func closeVerdict(r string) (outcome, reason string) {
 	if r == "completed" {
-		return "wont_fix:issue_closed_completed", closedPrefix + ":completed"
+		return "wont_fix:issue_closed_completed", ClosedCompletedReason
 	}
 	if r == "" {
 		return "wont_fix:product_decision", closedPrefix

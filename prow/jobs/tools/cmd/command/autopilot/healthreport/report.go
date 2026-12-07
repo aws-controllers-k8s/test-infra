@@ -26,6 +26,7 @@ import (
 	"time"
 
 	"github.com/aws-controllers-k8s/test-infra/prow/jobs/tools/cmd/command/autopilot/dispatcher"
+	"github.com/aws-controllers-k8s/test-infra/prow/jobs/tools/cmd/command/autopilot/issuefinder"
 	"github.com/aws-controllers-k8s/test-infra/prow/jobs/tools/cmd/command/autopilot/ledger"
 	"github.com/aws-controllers-k8s/test-infra/prow/jobs/tools/cmd/command/autopilot/policy"
 )
@@ -112,8 +113,11 @@ func (r *report) events(w window, keep func(it *ledger.WorkItem, i int) bool) []
 	return out
 }
 
-type runCounts struct{ completed, failed, wontFix int }
+type runCounts struct{ completed, failed, failedInfra, wontFix int }
 
+// runs counts the runs that ended in w, and lists the ones that found
+// nothing to change: DONE, or ESCALATED to a person (an LLM lane's
+// completed_no_change, NO_CHANGE_PR_OPEN).
 func (r *report) runs(w window) (runCounts, []event) {
 	var c runCounts
 	var noChange []event
@@ -121,16 +125,82 @@ func (r *report) runs(w window) (runCounts, []event) {
 		switch dispatcher.RunEnd(e.w, e.i) {
 		case dispatcher.RunCompleted:
 			c.completed++
-			if e.h().To == ledger.Done {
+			if e.h().To != ledger.Gating {
 				noChange = append(noChange, e)
 			}
 		case dispatcher.RunFailed:
 			c.failed++
+			if dispatcher.InfraFailure(e.w, e.i) {
+				c.failedInfra++
+			}
 		case dispatcher.RunWontFix:
 			c.wontFix++
 		}
 	}
 	return c, noChange
+}
+
+// isFailure keeps every entry the failure sections read: a move into
+// ESCALATED, a RETRY or NEW_GENERATION requeue, a move into RETRY_ENV (the
+// gate's environment), and a triage failure.
+func isFailure(it *ledger.WorkItem, i int) bool {
+	h := it.History[i]
+	return h.To == ledger.Escalated || h.To == ledger.RetryEnv ||
+		(h.To == ledger.Queued && (strings.HasPrefix(h.Reason, "RETRY ") || strings.HasPrefix(h.Reason, "NEW_GENERATION "))) ||
+		strings.HasPrefix(h.Reason, "TRIAGE_FAILED ")
+}
+
+// closedCompleted keeps a move into WONT_FIX because the issue was closed
+// as completed: not a dismissal, so not counted as one.
+func closedCompleted(it *ledger.WorkItem, i int) bool {
+	h := it.History[i]
+	return h.To == ledger.WontFix && h.Reason == issuefinder.ClosedCompletedReason
+}
+
+// revived keeps a terminal item's return to work: the issue finder's
+// FINDING_RETURNED and ISSUE_REOPENED, route's DEPENDENCY_REVIVED.
+func revived(it *ledger.WorkItem, i int) bool {
+	switch it.History[i].Reason {
+	case "FINDING_RETURNED", "ISSUE_REOPENED", "DEPENDENCY_REVIVED":
+		return true
+	}
+	return false
+}
+
+// envRetries counts the moves into RETRY_ENV in w, and how many of them
+// started a long back-off (GATE_ENV_BACKOFF).
+func (r *report) envRetries(w window) (all, long int) {
+	for _, e := range r.events(w, func(it *ledger.WorkItem, i int) bool { return it.History[i].To == ledger.RetryEnv }) {
+		all++
+		if strings.HasSuffix(e.h().Reason, " GATE_ENV_BACKOFF") {
+			long++
+		}
+	}
+	return all, long
+}
+
+// triageFailures counts the triage failures in w, and how many of them were
+// the infrastructure's (backed off, not retried at once).
+func (r *report) triageFailures(w window) (all, infra int) {
+	for _, e := range r.events(w, func(it *ledger.WorkItem, i int) bool {
+		return strings.HasPrefix(it.History[i].Reason, "TRIAGE_FAILED ")
+	}) {
+		all++
+		if dispatcher.InfraFailure(e.w, e.i) {
+			infra++
+		}
+	}
+	return all, infra
+}
+
+func countInfra(es []event) int {
+	n := 0
+	for _, e := range es {
+		if dispatcher.InfraFailure(e.w, e.i) {
+			n++
+		}
+	}
+	return n
 }
 
 // firstVerdicts counts items whose first valid gate verdict fell in w.
@@ -192,18 +262,19 @@ var (
 	urlRE   = regexp.MustCompile(`^https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/(issues|pull)/[0-9]{1,10}$`)
 )
 
-// signature is an entry's failure signature: the reason's first token,
-// without RETRY. ATTEMPTS_EXHAUSTED names what failed last when it can.
+// signature is an entry's failure signature: dispatcher.FailureReason (the
+// reason without RETRY, NEW_GENERATION <n> or TRIAGE_FAILED; for
+// ATTEMPTS_EXHAUSTED and GATE_ENV_EXHAUSTED what failed last, when the
+// verdict tells). A triage failure's is TRIAGE:<reason>, apart from the
+// workflow runs'.
 func signature(it *ledger.WorkItem, i int) string {
 	h := it.History
-	reason := strings.TrimPrefix(h[i].Reason, "RETRY ")
-	if reason == "ATTEMPTS_EXHAUSTED" {
-		switch {
-		case i == len(h)-1 && it.Verdict != nil && it.Verdict.Reason != "":
-			reason = it.Verdict.Reason
-		case i > 0 && (h[i-1].To == ledger.Gating || h[i-1].To == ledger.RetryEnv):
-			reason = "GATE_FAILED"
-		}
+	reason := dispatcher.FailureReason(it, i)
+	if reason == "ATTEMPTS_EXHAUSTED" && i > 0 && (h[i-1].To == ledger.Gating || h[i-1].To == ledger.RetryEnv) {
+		reason = "GATE_FAILED"
+	}
+	if strings.HasPrefix(h[i].Reason, "TRIAGE_FAILED ") {
+		return token("TRIAGE:" + token(reason))
 	}
 	return token(reason)
 }
@@ -296,6 +367,10 @@ func Render(items map[string]*ledger.WorkItem, pol *policy.Policy, polErr error,
 	isEscalation := func(it *ledger.WorkItem, i int) bool { return it.History[i].To == ledger.Escalated }
 	dayEsc, weekEsc := r.events(r.day, isEscalation), r.events(r.week, isEscalation)
 	dayReaped, weekReaped := r.reaped(r.day), r.reaped(r.week)
+	dayEnv, dayEnvLong := r.envRetries(r.day)
+	weekEnv, weekEnvLong := r.envRetries(r.week)
+	dayTriage, dayTriageInfra := r.triageFailures(r.day)
+	weekTriage, weekTriageInfra := r.triageFailures(r.week)
 	sum.RunsCompleted, sum.RunsFailed, sum.Escalated = dayRuns.completed, dayRuns.failed, len(dayEsc)
 	sum.GateFirstPass, sum.GateFirstFail = dayPass, dayFail
 
@@ -303,6 +378,7 @@ func Render(items map[string]*ledger.WorkItem, pol *policy.Policy, polErr error,
 	p("| | 24 h | 7 d |\n|---|---|---|\n")
 	p("| Runs completed (pr_opened, pr_updated, completed_no_change) | %d | %d |\n", dayRuns.completed, weekRuns.completed)
 	p("| Runs failed (failed, needs_human, reaped) | %d | %d |\n", dayRuns.failed, weekRuns.failed)
+	p("| of which the infrastructure's (job errors, no verdict, back-off generations, ...) | %d | %d |\n", dayRuns.failedInfra, weekRuns.failedInfra)
 	p("| Runs WONT_FIX (excluded below) | %d | %d |\n", dayRuns.wontFix, weekRuns.wontFix)
 	p("| Failure rate: failed / (completed + failed) | %s | %s |\n",
 		rate(dayRuns.failed, dayRuns.completed+dayRuns.failed), rate(weekRuns.failed, weekRuns.completed+weekRuns.failed))
@@ -311,7 +387,10 @@ func Render(items map[string]*ledger.WorkItem, pol *policy.Policy, polErr error,
 	p("| Gate first pass / first fail | %d / %d | %d / %d |\n", dayPass, dayFail, weekPass, weekFail)
 	p("| GateFirstPassRate | %s | %s |\n", rate(dayPass, dayPass+dayFail), rate(weekPass, weekPass+weekFail))
 	p("| Reaped runs (INFRA_NO_VERDICT) | %d | %d |\n", len(dayReaped), len(weekReaped))
-	p("| Moves into ESCALATED | %d | %d |\n\n", len(dayEsc), len(weekEsc))
+	p("| Moves into ESCALATED | %d | %d |\n", len(dayEsc), len(weekEsc))
+	p("| of which the infrastructure's (exhausted back-offs, GATE_ENV_EXHAUSTED, STATUS_UNREADABLE, ...) | %d | %d |\n", countInfra(dayEsc), countInfra(weekEsc))
+	p("| Gate environment retries (RETRY_ENV) / of which long back-offs (GATE_ENV_BACKOFF) | %d / %d | %d / %d |\n", dayEnv, dayEnvLong, weekEnv, weekEnvLong)
+	p("| Triage runs failed (TRIAGE_FAILED) / of which the infrastructure's | %d / %d | %d / %d |\n\n", dayTriage, dayTriageInfra, weekTriage, weekTriageInfra)
 
 	p("## Items by state at %s\n\n", ts(r.day.To))
 	byState := map[ledger.State]int{}
@@ -350,7 +429,9 @@ func Render(items map[string]*ledger.WorkItem, pol *policy.Policy, polErr error,
 		{"Started (moved to RUNNING)", func(it *ledger.WorkItem, i int) bool { return it.History[i].To == ledger.Running }},
 		{"Done", func(it *ledger.WorkItem, i int) bool { return it.History[i].To == ledger.Done }},
 		{"Escalated", isEscalation},
-		{"Won't fix", func(it *ledger.WorkItem, i int) bool { return it.History[i].To == ledger.WontFix }},
+		{"Won't fix", func(it *ledger.WorkItem, i int) bool { return it.History[i].To == ledger.WontFix && !closedCompleted(it, i) }},
+		{"Closed as completed (issue closed, wont_fix:issue_closed_completed)", closedCompleted},
+		{"Revived (FINDING_RETURNED, ISSUE_REOPENED, DEPENDENCY_REVIVED)", revived},
 	}
 	p("| Event | Moves | Items |\n|---|---|---|\n")
 	lists := make([][]event, len(activity))
@@ -381,11 +462,8 @@ func Render(items map[string]*ledger.WorkItem, pol *policy.Policy, polErr error,
 	}
 
 	p("## Top %d failure reasons (24 h)\n\n", maxFailureReasons)
-	p("Every move into ESCALATED and every RETRY requeue, by signature.\n\n")
-	failures := r.events(r.day, func(it *ledger.WorkItem, i int) bool {
-		h := it.History
-		return h[i].To == ledger.Escalated || (h[i].To == ledger.Queued && strings.HasPrefix(h[i].Reason, "RETRY "))
-	})
+	p("Every move into ESCALATED or RETRY_ENV, every RETRY or NEW_GENERATION requeue and every triage failure, by signature.\n\n")
+	failures := r.events(r.day, isFailure)
 	bySig := map[string][]event{}
 	for _, e := range failures {
 		s := signature(e.w, e.i)
@@ -403,7 +481,11 @@ func Render(items map[string]*ledger.WorkItem, pol *policy.Policy, polErr error,
 		if n == maxFailureReasons {
 			break
 		}
-		p("%d. %s: %d\n", n+1, code(s), len(bySig[s]))
+		kind := ""
+		if countInfra(bySig[s]) == len(bySig[s]) {
+			kind = " (infrastructure)"
+		}
+		p("%d. %s%s: %d\n", n+1, code(s), kind, len(bySig[s]))
 		for k, e := range bySig[s] {
 			if k == maxExamples {
 				break
@@ -416,7 +498,7 @@ func Render(items map[string]*ledger.WorkItem, pol *policy.Policy, polErr error,
 	}
 
 	p("## Trivial successes (24 h)\n\n")
-	p("Runs that ended completed_no_change (RUNNING -> DONE).\n\n")
+	p("Runs that found nothing to change: RUNNING -> DONE, or ESCALATED for a person (an LLM lane's completed_no_change, NO_CHANGE_PR_OPEN).\n\n")
 	if len(noChange) == 0 {
 		p("None.\n\n")
 	} else {
@@ -453,6 +535,41 @@ func Render(items map[string]*ledger.WorkItem, pol *policy.Policy, polErr error,
 				break
 			}
 			p("- %s since %s %s\n", age(r.day.To.Sub(x.since)), ts(x.since), cite(x.it))
+		}
+		p("\n")
+	}
+
+	p("## Back-offs in the ledger now\n\n")
+	p("From the items' current fields (not_before, triage.not_before and triage.rounds, gate.env_retries and gate.env_rounds), not their history: the ledger as read, whatever the date.\n\n")
+	var backoffs []string
+	for _, it := range r.items {
+		var parts []string
+		if it.NotBefore != "" {
+			parts = append(parts, fmt.Sprintf("run not before %s (generation %d)", code(it.NotBefore), it.Generation))
+		}
+		if t := it.Triage; t != nil && (t.NotBefore != "" || t.Rounds > 0) {
+			s := fmt.Sprintf("triage round %d", t.Rounds)
+			if t.NotBefore != "" {
+				s += " not before " + code(t.NotBefore)
+			}
+			parts = append(parts, s)
+		}
+		if g := it.Gate; g != nil && it.State == ledger.RetryEnv {
+			parts = append(parts, fmt.Sprintf("gate env retries %d, long back-offs %d", g.EnvRetries, g.EnvRounds))
+		}
+		if len(parts) > 0 {
+			backoffs = append(backoffs, fmt.Sprintf("- %s %s: %s\n", code(string(it.State)), cite(it), strings.Join(parts, "; ")))
+		}
+	}
+	if len(backoffs) == 0 {
+		p("None.\n\n")
+	} else {
+		for n, l := range backoffs {
+			if n == maxListed {
+				p("- and %d more\n", len(backoffs)-maxListed)
+				break
+			}
+			p("%s", l)
 		}
 		p("\n")
 	}
