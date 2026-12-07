@@ -355,8 +355,9 @@ anything. Tick problems (unreadable run status, launch errors) are printed and
 counted but do not fail the command. The GitHub token is read from GITHUB_TOKEN.
 With --metrics-namespace and --metrics-region it publishes the tick's metrics
 (RunSucceeded, WorkItemsReapedToday, GateFirstPass, GateFirstFail,
-RunsCompleted, RunsFailed, ItemsEscalated) to CloudWatch, dry run or not; it
-always prints them on a "metrics" line.`,
+RunsCompleted, RunsFailed, ItemsEscalated, RunsFailedInfra,
+ItemsEscalatedInfra, TickProblems) to CloudWatch, dry run or not; it always
+prints them on a "metrics" line.`,
 	RunE: func(cmd *cobra.Command, _ []string) error {
 		client, err := githubClient()
 		if err != nil {
