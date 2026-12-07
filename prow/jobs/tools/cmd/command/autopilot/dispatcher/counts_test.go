@@ -130,14 +130,14 @@ func TestInfraFailure(t *testing.T) {
 		"gate verify failed": {gating, to(ledger.RetryEnv, "GATE_VERIFY_FAILED"), nil, "GATE_VERIFY_FAILED", true},
 		"gate env exhausted": {gating, to(ledger.Escalated, "GATE_ENV_EXHAUSTED"),
 			&ledger.Verdict{Outcome: OutcomeFailed, Reason: "GATE_NO_VERDICT"}, "GATE_NO_VERDICT", true},
-		"gate stalled":      {gating, to(ledger.Escalated, "GATE_STALLED"), nil, "GATE_STALLED", true},
-		"gate failed":       {gating, to(ledger.Queued, "RETRY GATE_FAILED"), nil, "GATE_FAILED", false},
-		"gate tool":         {gating, to(ledger.Escalated, "GATE_TOOL_UNPINNED"), nil, "GATE_TOOL_UNPINNED", false},
-		"gate unsigned":     {gating, to(ledger.Escalated, "GATE_VERDICT_UNSIGNED"), nil, "GATE_VERDICT_UNSIGNED", false},
-		"triage infra":      {to(ledger.Detected, ""), to(ledger.Detected, "TRIAGE_FAILED MODEL_CALL_FAILED"), nil, "MODEL_CALL_FAILED", true},
-		"triage overdue":    {to(ledger.Detected, ""), to(ledger.Detected, "TRIAGE_FAILED TRIAGE_OVERDUE"), nil, "TRIAGE_OVERDUE", true},
-		"triage own":        {to(ledger.Detected, ""), to(ledger.Detected, "TRIAGE_FAILED RESULT_INVALID"), nil, "RESULT_INVALID", false},
-		"triage by policy":  {to(ledger.Detected, ""), to(ledger.Detected, "TRIAGE_FAILED ABORTED_BY_POLICY"), nil, "ABORTED_BY_POLICY", false},
+		"gate stalled":     {gating, to(ledger.Escalated, "GATE_STALLED"), nil, "GATE_STALLED", true},
+		"gate failed":      {gating, to(ledger.Queued, "RETRY GATE_FAILED"), nil, "GATE_FAILED", false},
+		"gate tool":        {gating, to(ledger.Escalated, "GATE_TOOL_UNPINNED"), nil, "GATE_TOOL_UNPINNED", false},
+		"gate unsigned":    {gating, to(ledger.Escalated, "GATE_VERDICT_UNSIGNED"), nil, "GATE_VERDICT_UNSIGNED", false},
+		"triage infra":     {to(ledger.Detected, ""), to(ledger.Detected, "TRIAGE_FAILED MODEL_CALL_FAILED"), nil, "MODEL_CALL_FAILED", true},
+		"triage overdue":   {to(ledger.Detected, ""), to(ledger.Detected, "TRIAGE_FAILED TRIAGE_OVERDUE"), nil, "TRIAGE_OVERDUE", true},
+		"triage own":       {to(ledger.Detected, ""), to(ledger.Detected, "TRIAGE_FAILED RESULT_INVALID"), nil, "RESULT_INVALID", false},
+		"triage by policy": {to(ledger.Detected, ""), to(ledger.Detected, "TRIAGE_FAILED ABORTED_BY_POLICY"), nil, "ABORTED_BY_POLICY", false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			w := itemWith(tc.verdict, tc.prev, tc.e)

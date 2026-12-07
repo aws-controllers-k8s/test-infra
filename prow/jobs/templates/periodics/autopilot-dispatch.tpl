@@ -94,7 +94,8 @@
             value: "ack-bot"
           # The tick publishes RunSucceeded (Job=autopilot-dispatch),
           # WorkItemsReapedToday, GateFirstPass, GateFirstFail, RunsCompleted,
-          # RunsFailed and ItemsEscalated here, once per tick, dry run or not.
+          # RunsFailed, ItemsEscalated, RunsFailedInfra, ItemsEscalatedInfra
+          # and TickProblems here, once per tick, dry run or not.
           # the periodic role's
           # CloudWatchAutopilotMetrics allows this namespace only. Empty
           # publishes nothing.
