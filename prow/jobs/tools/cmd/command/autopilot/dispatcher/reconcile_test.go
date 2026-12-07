@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"math"
 	"os"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -112,13 +113,47 @@ func TestReconcileUnknownOutcomeKeptVerbatim(t *testing.T) {
 	assert.Equal(t, &ledger.Verdict{Outcome: "needs_human", Reason: `UNKNOWN_VERDICT "wont_fix:bogus"`}, w.Verdict)
 }
 
-// pr_updated is a valid run outcome (address-feedback) but not a work-item
-// verdict, so the Dispatcher escalates it verbatim rather than accept it.
+// TestReconcilePRUpdatedGates: a run that updated its open PR is
+// gated like a new one, for sdk-bump and for an LLM lane (its rule only
+// covers decisions, not PRs).
 func TestReconcilePRUpdatedGates(t *testing.T) {
-	// A run that updated its open PR is gated like a new one.
 	w, _ := runWith(t, 1, 3, finished("pr_updated", "", "https://github.com/aws-controllers-k8s/s3-controller/pull/1"))
 	assert.Equal(t, ledger.Gating, w.State)
 	assert.Equal(t, "PR_UPDATED", last(w).Reason)
+
+	field := running(item(fieldKey, "config-only", ledger.Queued), "2026-11-12T08:30:00Z", 2, 3)
+	field.Links.PR = s3PR
+	f := &fakeLauncher{statuses: map[string]Status{field.Claim.LaunchID: *finished("pr_updated", "", s3PR)}}
+	items := ledgerOf(field)
+	assert.Empty(t, reconcile(context.Background(), items, f, testPolicy(t).Budgets, now))
+	assert.Equal(t, ledger.Gating, field.State)
+	assert.Equal(t, "PR_UPDATED", last(field).Reason)
+	assertLints(t, items)
+}
+
+// TestReconcileKnowsEveryResultOutcome (#1229 reply): every outcome
+// result.py's OUTCOMES allows reaches a decided state in apply, never
+// UNKNOWN_VERDICT, for both the sdk-bump and the add-field lane.
+func TestReconcileKnowsEveryResultOutcome(t *testing.T) {
+	src, err := os.ReadFile("../../../../../../agent-workflows/agents/workflows/result.py")
+	require.NoError(t, err)
+	block := regexp.MustCompile(`(?s)\nOUTCOMES = frozenset\(\{(.*?)\}\)`).FindSubmatch(src)
+	require.NotNil(t, block, "OUTCOMES in result.py")
+	outcomes := regexp.MustCompile(`"([a-z_:]+)"`).FindAllSubmatch(block[1], -1)
+	require.NotEmpty(t, outcomes)
+	for _, m := range outcomes {
+		outcome := string(m[1])
+		for _, key := range []string{bumpKey, fieldKey} {
+			class := "SDK-bump"
+			if key == fieldKey {
+				class = "config-only"
+			}
+			w := running(item(key, class, ledger.Queued), "2026-11-12T08:30:00Z", 1, 3)
+			apply(w, RunResult{Outcome: outcome, PR: s3PR}, testPolicy(t).Budgets, now)
+			assert.NotEqual(t, "UNKNOWN_VERDICT", last(w).Reason, "%s from %s", outcome, class)
+			assert.NotEqual(t, ledger.Running, w.State, "%s from %s", outcome, class)
+		}
+	}
 }
 
 func TestReconcileSDKBumpGateEnvGates(t *testing.T) {
