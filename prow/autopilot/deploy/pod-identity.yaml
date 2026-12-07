@@ -12,9 +12,17 @@
 #     credentials).
 # Nothing else: no other secret, no other bucket prefix, no AWS test account.
 #
-# Below it, autopilot-triage-role for the triage job's ServiceAccount on the
-# build cluster (serviceaccount-build.yaml): Bedrock invoke on Anthropic
-# models only. The autopilot-dod ServiceAccount gets no Pod Identity at all.
+# Below it, two job roles. Prow's initupload and sidecar upload a job's logs
+# and artifacts with the pod's own credentials, so each job needs a write
+# grant for its own logs prefix, and nothing more:
+#   - autopilot-dod-role (autopilot-dod, default cluster): s3:PutObject (and
+#     s3:AbortMultipartUpload, for a large upload that fails) on
+#     logs/autopilot-dod/* only. No read, no delete, no secret.
+#   - autopilot-triage-role (autopilot-triage, build cluster;
+#     serviceaccount-build.yaml): Bedrock invoke on Anthropic models, and the
+#     same write grant on logs/agent-workflow-triage/* only.
+# Both jobs are periodics the Dispatcher starts (the admission policy allows
+# nothing else), so Prow writes them under logs/<job>/, never pr-logs/.
 # Apply (a human, after SECURITY-REVIEW.md) with the three values resolved:
 #   envsubst '${STACK_NAME} ${ACCOUNT_ID} ${REGION}' < pod-identity.yaml | kubectl apply -f -
 # (ack-system is where the ack-pod-identity-roles and ack-pod-identities charts
@@ -112,9 +120,9 @@ spec:
   serviceAccount: autopilot-dispatcher
   roleARN: arn:aws:iam::${ACCOUNT_ID}:role/${STACK_NAME}-autopilot-dispatcher-role
 ---
-# The triage job's AWS identity: Bedrock invoke only, the same
+# The triage job's AWS identity: Bedrock invoke, the same
 # statement as agent-plugin's build-cluster workflow-runner role
-# (flux/ack/charts/ack-pod-identity-roles, BedrockInvoke), and nothing else.
+# (flux/ack/charts/ack-pod-identity-roles, BedrockInvoke), and its own logs.
 apiVersion: iam.services.k8s.aws/v1alpha1
 kind: Role
 metadata:
@@ -155,6 +163,17 @@ spec:
           }
         ]
       }
+    OwnLogs: |
+      {
+        "Version": "2012-10-17",
+        "Statement": [
+          {
+            "Effect": "Allow",
+            "Action": ["s3:PutObject", "s3:AbortMultipartUpload"],
+            "Resource": "arn:aws:s3:::${STACK_NAME}-prow-logs-${ACCOUNT_ID}/logs/agent-workflow-triage/*"
+          }
+        ]
+      }
 ---
 # Bound on the build cluster, through the same build-cluster Cluster resource
 # (ack-system/build-cluster) ack-build-infra's PodIdentityAssociations use.
@@ -172,3 +191,54 @@ spec:
   namespace: test-pods
   serviceAccount: autopilot-triage
   roleARN: arn:aws:iam::${ACCOUNT_ID}:role/${STACK_NAME}-autopilot-triage-role
+---
+# The dod gate job's AWS identity: its own logs only. The
+# PR code its build check runs (sandboxed as uid 65532, but in the same pod)
+# can reach these credentials too: at most it writes under
+# logs/autopilot-dod/, and it cannot forge a verdict there, which counts only
+# with a valid Ed25519 signature (SECURITY-REVIEW.md).
+apiVersion: iam.services.k8s.aws/v1alpha1
+kind: Role
+metadata:
+  name: autopilot-dod-role
+  namespace: ack-system
+  labels:
+    app.kubernetes.io/part-of: ack-autopilot
+spec:
+  name: ${STACK_NAME}-autopilot-dod-role
+  assumeRolePolicyDocument: |
+    {
+      "Version": "2012-10-17",
+      "Statement": [
+        {
+          "Effect": "Allow",
+          "Principal": {"Service": "pods.eks.amazonaws.com"},
+          "Action": ["sts:AssumeRole", "sts:TagSession"]
+        }
+      ]
+    }
+  inlinePolicies:
+    OwnLogs: |
+      {
+        "Version": "2012-10-17",
+        "Statement": [
+          {
+            "Effect": "Allow",
+            "Action": ["s3:PutObject", "s3:AbortMultipartUpload"],
+            "Resource": "arn:aws:s3:::${STACK_NAME}-prow-logs-${ACCOUNT_ID}/logs/autopilot-dod/*"
+          }
+        ]
+      }
+---
+apiVersion: eks.services.k8s.aws/v1alpha1
+kind: PodIdentityAssociation
+metadata:
+  name: autopilot-dod-pod-identity
+  namespace: ack-system
+  labels:
+    app.kubernetes.io/part-of: ack-autopilot
+spec:
+  clusterName: ${STACK_NAME}-cluster
+  namespace: test-pods
+  serviceAccount: autopilot-dod
+  roleARN: arn:aws:iam::${ACCOUNT_ID}:role/${STACK_NAME}-autopilot-dod-role

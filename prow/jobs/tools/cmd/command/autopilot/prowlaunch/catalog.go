@@ -150,8 +150,8 @@ var agentPod = podShape{
 
 // triagePod is the triage job's pod: on the build cluster like
 // agent-plugin's, but as its own ServiceAccount, autopilot-triage, whose Pod
-// Identity grants only Bedrock invoke (prow/autopilot/deploy), with no
-// Kubernetes API token and no secrets volume.
+// Identity grants only Bedrock invoke and writes to its own logs prefix
+// (prow/autopilot/deploy), with no Kubernetes API token and no secrets volume.
 var triagePod = podShape{Cluster: "build", ServiceAccount: "autopilot-triage", NoServiceAccountToken: true, DoNotDisrupt: true}
 
 // Vars resolve the ${TOKEN}s in agent-workflows.yaml and images_config.yaml.
@@ -327,9 +327,9 @@ const (
 // dispatched mode on one PR head, in the auto-generate-controllers image like
 // the <service>-autopilot-dod presubmit. It holds no secret but its verdict
 // signing key (root-only, 0400). It runs as its own ServiceAccount,
-// autopilot-dod, which has no Pod Identity (so no AWS role of its own, unlike
-// the presubmits' pre-submit-service-account, whose role can write the logs
-// bucket) and no Kubernetes API token, and writes verdict.json, verdict.sig
+// autopilot-dod, whose Pod Identity can only write logs/autopilot-dod/* (what
+// Prow's uploads need; the presubmits' pre-submit-service-account can write
+// the whole logs bucket), with no Kubernetes API token, and writes verdict.json, verdict.sig
 // and gate-verdict.txt. The script fetches pull/<pr>/head into the controller
 // checkout and refuses any other head than head-sha.
 func DOD(image, org string) Workflow {

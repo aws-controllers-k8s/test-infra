@@ -153,7 +153,7 @@ spec:
        variables.container.env.all(e, e.name != 'SERVICE' ||
          (has(e.value) && e.value.matches('^[a-z0-9][a-z0-9-]{0,62}$'))) &&
        object.metadata.name.matches('-g[0-9]{1,4}-d[1-9][0-9]{0,2}$'))
-    message: "autopilot-dod runs scripts/autopilot-dod.sh from the auto-generate-controllers image, unprivileged, as autopilot-dod (no Pod Identity) with no ServiceAccount token, with one volume (the secret autopilot-dod-signing-key, mode 0400, mounted read-only at /etc/autopilot-dod-signing) and no other secret, only the environment variables prowlaunch.Build sets and a service alias for SERVICE, named by a dod launch id"
+    message: "autopilot-dod runs scripts/autopilot-dod.sh from the auto-generate-controllers image, unprivileged, as autopilot-dod (Pod Identity: its own logs prefix only) with no ServiceAccount token, with one volume (the secret autopilot-dod-signing-key, mode 0400, mounted read-only at /etc/autopilot-dod-signing) and no other secret, only the environment variables prowlaunch.Build sets and a service alias for SERVICE, named by a dod launch id"
   - expression: >-
       request.operation != 'CREATE' || variables.dod ||
       !object.metadata.name.matches('-d[0-9]+$')
@@ -178,7 +178,7 @@ spec:
        !has(object.spec.extra_refs) &&
        (!has(variables.container.env) || variables.container.env.all(e, !has(e.valueFrom))) &&
        object.metadata.name.matches('-g[1-9][0-9]{0,3}-t[1-9][0-9]{0,2}$'))
-    message: "agent-workflow-triage runs triage-job.sh from the add-resource image on the build cluster as autopilot-triage (Pod Identity: Bedrock invoke only) with no ServiceAccount token, unprivileged, with no volume, secret or extra ref, named by a triage launch id"
+    message: "agent-workflow-triage runs triage-job.sh from the add-resource image on the build cluster as autopilot-triage (Pod Identity: Bedrock invoke and its own logs prefix) with no ServiceAccount token, unprivileged, with no volume, secret or extra ref, named by a triage launch id"
   - expression: >-
       request.operation != 'CREATE' || variables.triage ||
       !object.metadata.name.matches('-t[0-9]+$')
