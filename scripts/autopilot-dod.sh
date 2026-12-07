@@ -85,8 +85,9 @@
 # PR's code (go build/vet/test) with whatever the caller's environment holds,
 # in the same container that writes the verdict or exec result. An unsigned
 # verdict from all is therefore advisory, and the Dispatcher never trusts it.
-# An exec result is never trusted, whoever runs it. The dispatched job mounts
-# only the signing key, which the sandboxed build uid cannot read.
+# An exec result is never trusted, whoever runs it. The dispatched job runs as
+# its own ServiceAccount, autopilot-dod (no Pod Identity, no API token), and
+# mounts only the signing key, which the sandboxed build uid cannot read.
 set -euo pipefail
 
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

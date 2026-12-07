@@ -6,7 +6,9 @@
 #   CREATE: the five allowlisted jobs (prowlaunch.Allowed), each with exactly
 #           the pod prowlaunch.Build makes for it (including
 #           agent-workflow-add-resource and autopilot-dod, where the policy
-#           gives autopilot-dod one volume, its verdict signing key);
+#           gives autopilot-dod one volume, its verdict signing key). The
+#           dod and triage jobs run as their own ServiceAccounts
+#           (serviceaccount.yaml), with no Kubernetes API token;
 #   UPDATE: an abort of a running job it made (status.state=aborted), with
 #           no other change (spec, metadata or any other status field).
 # Apply (a human, after SECURITY-REVIEW.md) with the three values resolved:
@@ -110,7 +112,7 @@ spec:
   - expression: >-
       request.operation != 'CREATE' || !variables.dod ||
       ((!has(object.spec.cluster) || object.spec.cluster == 'default') &&
-       variables.pod.serviceAccountName == 'pre-submit-service-account' &&
+       variables.pod.serviceAccountName == 'autopilot-dod' &&
        variables.container.image.startsWith('${PROW_IMAGES_REPO_URI}:prow-auto-generate-controllers-') &&
        variables.container.command == ['/bin/bash', '-c', './scripts/autopilot-dod.sh'] &&
        !has(variables.container.args) && !has(variables.container.securityContext) &&
@@ -151,7 +153,7 @@ spec:
        variables.container.env.all(e, e.name != 'SERVICE' ||
          (has(e.value) && e.value.matches('^[a-z0-9][a-z0-9-]{0,62}$'))) &&
        object.metadata.name.matches('-g[0-9]{1,4}-d[1-9][0-9]{0,2}$'))
-    message: "autopilot-dod runs scripts/autopilot-dod.sh from the auto-generate-controllers image, unprivileged, as pre-submit-service-account with no ServiceAccount token, with one volume (the secret autopilot-dod-signing-key, mode 0400, mounted read-only at /etc/autopilot-dod-signing) and no other secret, only the environment variables prowlaunch.Build sets and a service alias for SERVICE, named by a dod launch id"
+    message: "autopilot-dod runs scripts/autopilot-dod.sh from the auto-generate-controllers image, unprivileged, as autopilot-dod (no Pod Identity) with no ServiceAccount token, with one volume (the secret autopilot-dod-signing-key, mode 0400, mounted read-only at /etc/autopilot-dod-signing) and no other secret, only the environment variables prowlaunch.Build sets and a service alias for SERVICE, named by a dod launch id"
   - expression: >-
       request.operation != 'CREATE' || variables.dod ||
       !object.metadata.name.matches('-d[0-9]+$')
@@ -167,7 +169,8 @@ spec:
   - expression: >-
       request.operation != 'CREATE' || !variables.triage ||
       (object.spec.cluster == 'build' &&
-       variables.pod.serviceAccountName == 'workflow-runner' &&
+       variables.pod.serviceAccountName == 'autopilot-triage' &&
+       has(variables.pod.automountServiceAccountToken) && variables.pod.automountServiceAccountToken == false &&
        variables.container.image.startsWith('${PROW_IMAGES_REPO_URI}:add-resource-') &&
        variables.container.command == ['/app/triage-job.sh'] &&
        !has(variables.container.securityContext) &&
@@ -175,7 +178,7 @@ spec:
        !has(object.spec.extra_refs) &&
        (!has(variables.container.env) || variables.container.env.all(e, !has(e.valueFrom))) &&
        object.metadata.name.matches('-g[1-9][0-9]{0,3}-t[1-9][0-9]{0,2}$'))
-    message: "agent-workflow-triage runs triage-job.sh from the add-resource image on the build cluster as workflow-runner, unprivileged, with no volume, secret or extra ref, named by a triage launch id"
+    message: "agent-workflow-triage runs triage-job.sh from the add-resource image on the build cluster as autopilot-triage (Pod Identity: Bedrock invoke only) with no ServiceAccount token, unprivileged, with no volume, secret or extra ref, named by a triage launch id"
   - expression: >-
       request.operation != 'CREATE' || variables.triage ||
       !object.metadata.name.matches('-t[0-9]+$')

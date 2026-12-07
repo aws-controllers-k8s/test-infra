@@ -7,6 +7,7 @@
 #                 subresource, so this is a patch of the object)
 # Not update, delete, watch or deletecollection; nothing on pods, secrets or
 # any other resource. admission-policy.yaml narrows create and patch further.
+# The autopilot-dod and autopilot-triage ServiceAccounts get no Role at all.
 # Applied by a human (SECURITY-REVIEW.md); no Argo CD Application or Flux
 # Kustomization reads this directory.
 apiVersion: rbac.authorization.k8s.io/v1
