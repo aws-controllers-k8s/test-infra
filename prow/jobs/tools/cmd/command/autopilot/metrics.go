@@ -40,12 +40,22 @@ const (
 	MetricRunSucceeded = "RunSucceeded"
 	// MetricWorkItemsReapedToday is a gauge: dispatcher.ReapedToday.
 	MetricWorkItemsReapedToday = "WorkItemsReapedToday"
-	// The rest count what this tick did (dispatcher.Counts); 0 is published.
-	MetricGateFirstPass  = "GateFirstPass"
-	MetricGateFirstFail  = "GateFirstFail"
-	MetricRunsCompleted  = "RunsCompleted"
-	MetricRunsFailed     = "RunsFailed"
-	MetricItemsEscalated = "ItemsEscalated"
+	// The next count what this tick did (dispatcher.Counts); 0 is published.
+	// RunsFailedInfra and ItemsEscalatedInfra are the parts of RunsFailed and
+	// ItemsEscalated the infrastructure caused (dispatcher.InfraFailure), so
+	// an alarm can tell an outage from the agents' work.
+	MetricGateFirstPass       = "GateFirstPass"
+	MetricGateFirstFail       = "GateFirstFail"
+	MetricRunsCompleted       = "RunsCompleted"
+	MetricRunsFailed          = "RunsFailed"
+	MetricItemsEscalated      = "ItemsEscalated"
+	MetricRunsFailedInfra     = "RunsFailedInfra"
+	MetricItemsEscalatedInfra = "ItemsEscalatedInfra"
+	// MetricTickProblems is the number of problem lines the tick printed
+	// (unreadable run status, launch and abort errors, an unreadable
+	// inventory). Problems never fail the tick: they are
+	// retried next tick, so this metric is how a lasting one is seen.
+	MetricTickProblems = "TickProblems"
 
 	runSucceededJobDimension = "Job"
 	dispatchJobName          = "autopilot-dispatch"
@@ -86,7 +96,8 @@ type metricValue struct {
 
 // tickMetrics are the values a tick publishes, in a fixed order. A tick that
 // returned an error publishes RunSucceeded=0 alone: whatever it counted was
-// not saved, and the next tick does it again.
+// not saved, and the next tick does it again. Its problems are printed
+// anyway, and RunSucceeded=0 already alarms.
 func tickMetrics(res *dispatcher.Result, runErr error) []metricValue {
 	if runErr != nil || res == nil {
 		return []metricValue{{MetricRunSucceeded, 0}}
@@ -100,6 +111,9 @@ func tickMetrics(res *dispatcher.Result, runErr error) []metricValue {
 		{MetricRunsCompleted, float64(c.RunsCompleted)},
 		{MetricRunsFailed, float64(c.RunsFailed)},
 		{MetricItemsEscalated, float64(c.ItemsEscalated)},
+		{MetricRunsFailedInfra, float64(c.RunsFailedInfra)},
+		{MetricItemsEscalatedInfra, float64(c.ItemsEscalatedInfra)},
+		{MetricTickProblems, float64(len(res.Problems))},
 	}
 }
 

@@ -69,7 +69,8 @@ func data(in *cloudwatch.PutMetricDataInput) []datum {
 // TestTickMetricsContract pins the names and dimensions the alarms use.
 func TestTickMetricsContract(t *testing.T) {
 	res := &dispatcher.Result{Reaped: 3, Counts: dispatcher.Counts{
-		GateFirstPass: 1, GateFirstFail: 2, RunsCompleted: 4, RunsFailed: 5, ItemsEscalated: 6}}
+		GateFirstPass: 1, GateFirstFail: 2, RunsCompleted: 4, RunsFailed: 5, ItemsEscalated: 6,
+		RunsFailedInfra: 2, ItemsEscalatedInfra: 1}, Problems: []string{"status of x: timeout", "launch y: denied"}}
 	fake := &fakeMetricPutter{}
 	var regions []string
 	var out strings.Builder
@@ -87,12 +88,15 @@ func TestTickMetricsContract(t *testing.T) {
 		{"RunsCompleted", 4, none},
 		{"RunsFailed", 5, none},
 		{"ItemsEscalated", 6, none},
+		{"RunsFailedInfra", 2, none},
+		{"ItemsEscalatedInfra", 1, none},
+		{"TickProblems", 2, none},
 	}, data(in))
 	for _, d := range in.MetricData {
 		assert.Equal(t, cwtypes.StandardUnitCount, d.Unit)
 		assert.Equal(t, tickTime, aws.ToTime(d.Timestamp))
 	}
-	assert.Equal(t, "metrics RunSucceeded=1 WorkItemsReapedToday=3 GateFirstPass=1 GateFirstFail=2 RunsCompleted=4 RunsFailed=5 ItemsEscalated=6 (published to ACK/Autopilot)\n", out.String())
+	assert.Equal(t, "metrics RunSucceeded=1 WorkItemsReapedToday=3 GateFirstPass=1 GateFirstFail=2 RunsCompleted=4 RunsFailed=5 ItemsEscalated=6 RunsFailedInfra=2 ItemsEscalatedInfra=1 TickProblems=2 (published to ACK/Autopilot)\n", out.String())
 }
 
 func TestTickMetricsZerosArePublished(t *testing.T) {
@@ -101,7 +105,7 @@ func TestTickMetricsZerosArePublished(t *testing.T) {
 	publishTickMetrics(metricsOptions{Namespace: "ns", Region: "r"}, &dispatcher.Result{}, nil, tickTime, &strings.Builder{}, putterFor(fake, &regions))
 	require.Len(t, fake.calls, 1)
 	got := data(fake.calls[0])
-	require.Len(t, got, 7)
+	require.Len(t, got, 10)
 	assert.Equal(t, 1.0, got[0].Value)
 	for _, d := range got[1:] {
 		assert.Equal(t, 0.0, d.Value, d.Name)
@@ -167,7 +171,7 @@ func TestDispatchDryRunComputesMetrics(t *testing.T) {
 		t.Fatal("flags empty: nothing is published")
 		return nil, nil
 	})
-	assert.Equal(t, "metrics RunSucceeded=1 WorkItemsReapedToday=0 GateFirstPass=0 GateFirstFail=0 RunsCompleted=0 RunsFailed=0 ItemsEscalated=0 (not published: --metrics-namespace is empty)\n", out.String())
+	assert.Equal(t, "metrics RunSucceeded=1 WorkItemsReapedToday=0 GateFirstPass=0 GateFirstFail=0 RunsCompleted=0 RunsFailed=0 ItemsEscalated=0 RunsFailedInfra=0 ItemsEscalatedInfra=0 TickProblems=0 (not published: --metrics-namespace is empty)\n", out.String())
 
 	// A tick that fails before Tick runs has no result.
 	o.Owner = ""
