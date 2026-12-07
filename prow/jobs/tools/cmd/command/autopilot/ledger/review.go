@@ -48,6 +48,11 @@ const (
 // (no attempt charged, at most 2).
 const MaxEnvRetries = 2
 
+// MaxEnvRounds is how many long back-offs (1d, 3d, 7d) a head's gate gets
+// after its MaxEnvRetries are used up, one dod job after each, before the
+// item escalates GATE_ENV_EXHAUSTED.
+const MaxEnvRounds = 3
+
 // Gate is the item's last GATING pass: which verdict, for which head.
 type Gate struct {
 	Source string `json:"source"`
@@ -64,6 +69,9 @@ type Gate struct {
 	NotCovered   []string `json:"not_covered,omitempty"`
 	// EnvRetries counts RETRY_ENV gates on HeadSHA.
 	EnvRetries int `json:"env_retries"`
+	// EnvRounds counts the long back-offs taken on HeadSHA after
+	// EnvRetries reached MaxEnvRetries.
+	EnvRounds int `json:"env_rounds,omitempty"`
 	// Gates counts every gate run on the item's PR, re-gates included.
 	Gates int    `json:"gates"`
 	TS    string `json:"ts"`
@@ -128,6 +136,9 @@ func lintReview(w *WorkItem) []string {
 		}
 		if g.EnvRetries < 0 || g.EnvRetries > MaxEnvRetries || g.Gates < 1 {
 			out = append(out, fmt.Sprintf("gate env_retries=%d (0..%d) gates=%d (at least 1) out of range", g.EnvRetries, MaxEnvRetries, g.Gates))
+		}
+		if g.EnvRounds < 0 || g.EnvRounds > MaxEnvRounds || (g.EnvRounds > 0 && g.EnvRetries != MaxEnvRetries) {
+			out = append(out, fmt.Sprintf("gate env_rounds=%d (0..%d, only once env_retries is %d) out of range", g.EnvRounds, MaxEnvRounds, MaxEnvRetries))
 		}
 		if !utcRFC3339(g.TS) {
 			out = append(out, fmt.Sprintf("gate ts %q is not RFC 3339 UTC", g.TS))
