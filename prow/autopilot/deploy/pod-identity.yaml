@@ -2,7 +2,10 @@
 # ServiceAccount (EKS Pod Identity, through ACK, as in
 # flux/ack/charts/ack-pod-identity-roles and ack-pod-identities). It can:
 #   - read the ack-bot token the prow-secrets SecretProviderClass mounts for
-#     preset-github-secrets (the ledger and issue reads; the ack-autopilot App replaces it);
+#     preset-github-secrets (the issue and PR reads of a dry run);
+#   - read the ledger token (ack/prow/autopilot-ledger-token, ack-autopilot's
+#     ack-private PAT) that the autopilot-ledger-token SecretProviderClass
+#     (secret-provider.yaml) mounts for ledger writes; no other role can;
 #   - read one file per run: agent-result.json of the four agent and sdk-bump
 #     jobs, verdict.json of sdk-bump and autopilot-dod (GATING), and
 #     autopilot-dod's verdict.sig; and list those jobs' log prefixes, so that
@@ -65,6 +68,17 @@ spec:
             "Effect": "Allow",
             "Action": ["secretsmanager:GetSecretValue", "secretsmanager:DescribeSecret"],
             "Resource": "arn:aws:secretsmanager:${REGION}:${ACCOUNT_ID}:secret:ack/prow/github-pat-token-*"
+          }
+        ]
+      }
+    LedgerToken: |
+      {
+        "Version": "2012-10-17",
+        "Statement": [
+          {
+            "Effect": "Allow",
+            "Action": ["secretsmanager:GetSecretValue", "secretsmanager:DescribeSecret"],
+            "Resource": "arn:aws:secretsmanager:${REGION}:${ACCOUNT_ID}:secret:ack/prow/autopilot-ledger-token-*"
           }
         ]
       }

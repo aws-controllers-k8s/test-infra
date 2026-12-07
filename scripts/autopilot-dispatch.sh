@@ -33,9 +33,9 @@
 #   AUTOPILOT_TEAM_ALIAS    alias in it whose members' commands count (default
 #                           core-ack-team)
 #   AUTOPILOT_COMMENT_LOGIN account the ledger token comments as; post-status
-#                           checks it (default ack-bot)
-#   AUTOPILOT_GIT_NAME      commit author name (default ack-bot)
-#   AUTOPILOT_GIT_EMAIL     commit author email (default ack-bot@users.noreply.github.com)
+#                           checks it (default ack-autopilot, the ledger token's user)
+#   AUTOPILOT_GIT_NAME      commit author name (default ack-autopilot)
+#   AUTOPILOT_GIT_EMAIL     commit author email (default ack-autopilot@users.noreply.github.com)
 #   AUTOPILOT_LEDGER_REPO   where to clone the ledger repo; must not exist
 #                           (default /tmp/ack-private)
 #   AUTOPILOT_BIN           the ack-build-tools binary (default /tmp/ack-build-tools)
@@ -104,11 +104,11 @@ BOT_LOGIN="${AUTOPILOT_BOT_LOGIN:-ack-bot}"
 # team: GitHub hides it from ack-bot, which is not a member of the org.
 OWNERS_ALIASES="${AUTOPILOT_OWNERS_ALIASES:-$(cd "$(dirname "$0")/.." && pwd)/OWNERS_ALIASES}"
 TEAM_ALIAS="${AUTOPILOT_TEAM_ALIAS:-core-ack-team}"
-COMMENT_LOGIN="${AUTOPILOT_COMMENT_LOGIN:-ack-bot}"
+COMMENT_LOGIN="${AUTOPILOT_COMMENT_LOGIN:-ack-autopilot}"
 AGENT_AUTHOR="${AUTOPILOT_AGENT_AUTHOR:-ack-agent}"
 SDK_BUMP_AUTHOR="${AUTOPILOT_SDK_BUMP_AUTHOR:-ack-bot}"
-GIT_NAME="${AUTOPILOT_GIT_NAME:-ack-bot}"
-GIT_EMAIL="${AUTOPILOT_GIT_EMAIL:-ack-bot@users.noreply.github.com}"
+GIT_NAME="${AUTOPILOT_GIT_NAME:-ack-autopilot}"
+GIT_EMAIL="${AUTOPILOT_GIT_EMAIL:-ack-autopilot@users.noreply.github.com}"
 COMMENT="${AUTOPILOT_COMMENT:-false}"
 METRICS_NAMESPACE="${AUTOPILOT_METRICS_NAMESPACE:-}"
 METRICS_REGION="${AUTOPILOT_METRICS_REGION:-}"
