@@ -60,7 +60,9 @@
 # autopilot/reports/<yesterday>.md writes the report for the previous full UTC
 # day there (ack-build-tools autopilot health-report --once), so each file is
 # complete and written once. It is committed and pushed with the tick's ledger
-# changes, only with AUTOPILOT_LEDGER_WRITE=true; a dry run writes it to a temp
+# changes (one commit, the same --porcelain push that retries only a
+# non-fast-forward rejection, and a retry writes it again from the new main),
+# only with AUTOPILOT_LEDGER_WRITE=true; a dry run writes it to a temp
 # file and prints its path and summary. A report error is printed and never
 # fails or blocks the tick.
 #

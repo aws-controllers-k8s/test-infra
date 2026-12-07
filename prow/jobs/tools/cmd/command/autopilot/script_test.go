@@ -94,10 +94,11 @@ func TestDispatchScriptCommentNeedsLedgerWrite(t *testing.T) {
 
 // pushHarness runs the dispatch script in write mode against a local bare
 // repo (through url.insteadOf) with a fake ack-build-tools whose dispatch
-// writes one ledger file per call. With race set, the first call also pushes
-// a commit to main from elsewhere, so the script's first push loses the race.
-// It returns the script's output, how often dispatch ran, and its error.
-func pushHarness(t *testing.T, race bool, hook string) (string, int, error) {
+// writes one ledger file per call, and whose health-report writes the day's
+// report. With race set, the first call also pushes a commit to main from
+// elsewhere, so the script's first push loses the race. It returns the
+// script's output, how often dispatch ran, the bare repo, and its error.
+func pushHarness(t *testing.T, race bool, hook string) (string, int, string, error) {
 	t.Helper()
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("no git")
@@ -135,7 +136,8 @@ func pushHarness(t *testing.T, race bool, hook string) (string, int, error) {
 		raceCmd = "  [ \"$n\" = 1 ] && (cd " + other + " && echo race > autopilot/race && git add -A && git commit -q -m race && git push -q origin HEAD:refs/heads/main)\n"
 	}
 	bin := filepath.Join(dir, "ack-build-tools")
-	require.NoError(t, os.WriteFile(bin, []byte("#!/bin/sh\n[ \"$2\" = dispatch ] || exit 0\n"+
+	report := "[ \"$2\" = health-report ] && { mkdir -p " + ledger + "/autopilot/reports && echo report > " + ledger + "/autopilot/reports/day.md; exit 0; }\n"
+	require.NoError(t, os.WriteFile(bin, []byte("#!/bin/sh\n"+report+"[ \"$2\" = dispatch ] || exit 0\n"+
 		"n=$(( $(cat "+calls+" 2>/dev/null || echo 0) + 1 )); echo $n > "+calls+"\n"+
 		"echo tick$n > "+ledger+"/autopilot/workitems/tick\n"+raceCmd+"exit 0\n"), 0o755))
 
@@ -148,19 +150,26 @@ func pushHarness(t *testing.T, race bool, hook string) (string, int, error) {
 	require.NoError(t, rerr)
 	var n int
 	_, _ = fmt.Sscan(string(b), &n)
-	return string(out), n, err
+	return string(out), n, bare, err
 }
 
 func TestDispatchScriptRetriesALostPushRace(t *testing.T) {
-	out, calls, err := pushHarness(t, true, "")
+	out, calls, bare, err := pushHarness(t, true, "")
 	require.NoError(t, err, out)
 	assert.Contains(t, out, "push rejected (attempt 1): main moved; retrying")
 	assert.Contains(t, out, "ledger pushed")
 	assert.Equal(t, 2, calls)
+	// The health report rides in the tick's commit, so it shares the retry.
+	show := exec.Command("git", "show", "--name-only", "--format=", "main")
+	show.Dir = bare
+	files, serr := show.CombinedOutput()
+	require.NoError(t, serr, string(files))
+	assert.Contains(t, string(files), "autopilot/reports/day.md")
+	assert.Contains(t, string(files), "autopilot/workitems/tick")
 }
 
 func TestDispatchScriptDoesNotRetryOtherPushFailures(t *testing.T) {
-	out, calls, err := pushHarness(t, false, "#!/bin/sh\necho protected >&2\nexit 1\n")
+	out, calls, _, err := pushHarness(t, false, "#!/bin/sh\necho protected >&2\nexit 1\n")
 	require.Error(t, err)
 	assert.Contains(t, out, "push failed and was not a lost race; not retrying")
 	assert.Contains(t, out, "[remote rejected]")
