@@ -30,35 +30,121 @@ func to(s ledger.State, reason string) ledger.Transition {
 	return ledger.Transition{TS: t0, To: s, By: actor, Reason: reason}
 }
 
+// itemWith is an item whose history is h and whose verdict is v.
+func itemWith(v *ledger.Verdict, h ...ledger.Transition) *ledger.WorkItem {
+	return &ledger.WorkItem{History: h, Verdict: v}
+}
+
 func TestRunEnd(t *testing.T) {
 	run := to(ledger.Running, "autopilot-x-g1-r1")
 	for name, tc := range map[string]struct {
-		end  ledger.Transition
-		want RunClass
+		end     ledger.Transition
+		verdict *ledger.Verdict
+		want    RunClass
 	}{
-		"pr opened":          {to(ledger.Gating, "PR_OPENED"), RunCompleted},
-		"pr updated":         {to(ledger.Gating, "PR_UPDATED"), RunCompleted},
-		"sdk-bump GATE_ENV":  {to(ledger.Gating, "FAILED"), RunCompleted},
-		"no change":          {to(ledger.Done, "COMPLETED_NO_CHANGE"), RunCompleted},
-		"needs human":        {to(ledger.Escalated, "NEEDS_HUMAN"), RunFailed},
-		"invalid pr link":    {to(ledger.Escalated, "INVALID_PR_LINK"), RunFailed},
-		"failed, retried":    {to(ledger.Queued, "RETRY BUILD_FAILED"), RunFailed},
-		"reaped, retried":    {to(ledger.Queued, "RETRY INFRA_NO_VERDICT"), RunFailed},
-		"reaped, exhausted":  {to(ledger.Escalated, "ATTEMPTS_EXHAUSTED"), RunFailed},
-		"overdue":            {to(ledger.Escalated, "RUN_OVERDUE"), RunFailed},
-		"job aborted":        {to(ledger.Escalated, "RUN_ABORTED"), RunFailed},
-		"wont fix":           {to(ledger.WontFix, "WONT_FIX_NOT_REAL"), RunWontFix},
-		"aborted by policy":  {to(ledger.Escalated, "ABORTED_BY_POLICY"), RunNone},
-		"hand-edited, other": {to(ledger.Blocked, "X"), RunNone},
+		"pr opened":          {to(ledger.Gating, "PR_OPENED"), nil, RunCompleted},
+		"pr updated":         {to(ledger.Gating, "PR_UPDATED"), nil, RunCompleted},
+		"sdk-bump GATE_ENV":  {to(ledger.Gating, "FAILED"), nil, RunCompleted},
+		"no change":          {to(ledger.Done, "COMPLETED_NO_CHANGE"), nil, RunCompleted},
+		"needs human":        {to(ledger.Escalated, "NEEDS_HUMAN"), nil, RunFailed},
+		"invalid pr link":    {to(ledger.Escalated, "INVALID_PR_LINK"), nil, RunFailed},
+		"failed, retried":    {to(ledger.Queued, "RETRY BUILD_FAILED"), nil, RunFailed},
+		"reaped, retried":    {to(ledger.Queued, "RETRY INFRA_NO_VERDICT"), nil, RunFailed},
+		"new generation":     {to(ledger.Queued, "NEW_GENERATION 2 INFRA_JOB_ERROR"), nil, RunFailed},
+		"reaped, exhausted":  {to(ledger.Escalated, "ATTEMPTS_EXHAUSTED"), nil, RunFailed},
+		"overdue":            {to(ledger.Escalated, "RUN_OVERDUE"), nil, RunFailed},
+		"status unreadable":  {to(ledger.Escalated, "STATUS_UNREADABLE"), nil, RunFailed},
+		"schema unsupported": {to(ledger.Escalated, "RESULT_SCHEMA_UNSUPPORTED"), nil, RunFailed},
+		"job aborted":        {to(ledger.Escalated, "RUN_ABORTED"), nil, RunFailed},
+		"wont fix":           {to(ledger.WontFix, "WONT_FIX_NOT_REAL"), nil, RunWontFix},
+		"aborted by policy":  {to(ledger.Escalated, "ABORTED_BY_POLICY"), nil, RunNone},
+		"hand-edited, other": {to(ledger.Blocked, "X"), nil, RunNone},
+		// An LLM lane's decisions go to a person: classified by what the run said.
+		"llm no change": {to(ledger.Escalated, "COMPLETED_NO_CHANGE"),
+			&ledger.Verdict{Outcome: OutcomeNoChange, Reason: "COMPLETED_NO_CHANGE"}, RunCompleted},
+		"llm no change, own reason": {to(ledger.Escalated, "NOTHING_TO_ADD"),
+			&ledger.Verdict{Outcome: OutcomeNoChange, Reason: "NOTHING_TO_ADD"}, RunCompleted},
+		"llm wont fix": {to(ledger.Escalated, "NOT_IN_SDK"),
+			&ledger.Verdict{Outcome: "wont_fix:aws_api_blocker", Reason: "NOT_IN_SDK"}, RunWontFix},
+		"llm wont fix, no verdict":  {to(ledger.Escalated, "WONT_FIX_NOT_REAL"), nil, RunWontFix},
+		"llm no change, no verdict": {to(ledger.Escalated, "COMPLETED_NO_CHANGE"), nil, RunCompleted},
+		"llm needs human": {to(ledger.Escalated, "NO_CODE_CHANGE"),
+			&ledger.Verdict{Outcome: OutcomeNeedsHuman, Reason: "NO_CODE_CHANGE"}, RunFailed},
+		"no change, PR open": {to(ledger.Escalated, "NO_CHANGE_PR_OPEN"),
+			&ledger.Verdict{Outcome: OutcomeNeedsHuman, Reason: "NO_CHANGE_PR_OPEN"}, RunCompleted},
 	} {
 		t.Run(name, func(t *testing.T) {
-			assert.Equal(t, tc.want, RunEnd(hist(to(ledger.Queued, ""), run, tc.end), 2))
+			assert.Equal(t, tc.want, RunEnd(itemWith(tc.verdict, to(ledger.Queued, ""), run, tc.end), 2))
 		})
 	}
-	h := hist(to(ledger.Queued, ""), to(ledger.Gating, "PR_OPENED"), to(ledger.Queued, "RETRY GATE_FAILED"))
-	assert.Equal(t, RunNone, RunEnd(h, 2), "a gate requeue ends no run")
-	assert.Equal(t, RunNone, RunEnd(h, 0))
-	assert.Equal(t, RunNone, RunEnd(h, 3))
+	w := itemWith(nil, to(ledger.Queued, ""), to(ledger.Gating, "PR_OPENED"), to(ledger.Queued, "RETRY GATE_FAILED"))
+	assert.Equal(t, RunNone, RunEnd(w, 2), "a gate requeue ends no run")
+	assert.Equal(t, RunNone, RunEnd(w, 0))
+	assert.Equal(t, RunNone, RunEnd(w, 3))
+	triage := itemWith(nil, to(ledger.Detected, ""), to(ledger.Detected, "TRIAGE_FAILED MODEL_CALL_FAILED"))
+	assert.Equal(t, RunNone, RunEnd(triage, 1), "a triage run is not a workflow run")
+
+	// A verdict belongs to the last move into a final state only.
+	old := itemWith(&ledger.Verdict{Outcome: "wont_fix:not_real"}, to(ledger.Queued, ""), run,
+		to(ledger.Escalated, "AMBIGUOUS_SPEC"), to(ledger.Queued, "REQUEUED"), run, to(ledger.WontFix, "NOT_REAL"))
+	assert.Equal(t, RunFailed, RunEnd(old, 2))
+	assert.Equal(t, RunWontFix, RunEnd(old, 5))
+}
+
+func TestInfraFailure(t *testing.T) {
+	run := to(ledger.Running, "autopilot-x-g1-r1")
+	gating := to(ledger.Gating, "PR_OPENED")
+	for name, tc := range map[string]struct {
+		prev    ledger.Transition
+		e       ledger.Transition
+		verdict *ledger.Verdict
+		reason  string
+		infra   bool
+	}{
+		"job error":            {run, to(ledger.Queued, "RETRY INFRA_JOB_ERROR"), nil, "INFRA_JOB_ERROR", true},
+		"no verdict":           {run, to(ledger.Queued, "RETRY INFRA_NO_VERDICT"), nil, "INFRA_NO_VERDICT", true},
+		"result missing":       {run, to(ledger.Queued, "RETRY RESULT_MISSING"), nil, "RESULT_MISSING", true},
+		"result unlocatable":   {run, to(ledger.Queued, "RETRY RESULT_UNLOCATABLE"), nil, "RESULT_UNLOCATABLE", true},
+		"harness infra reason": {run, to(ledger.Queued, "RETRY E2E_SETUP_FAILED"), nil, "E2E_SETUP_FAILED", true},
+		"preflight down":       {run, to(ledger.Queued, "RETRY PREFLIGHT_UNAVAILABLE"), nil, "PREFLIGHT_UNAVAILABLE", true},
+		"new generation":       {run, to(ledger.Queued, "NEW_GENERATION 3 MODEL_UNAVAILABLE"), nil, "MODEL_UNAVAILABLE", true},
+		"status unreadable":    {run, to(ledger.Escalated, "STATUS_UNREADABLE"), nil, "STATUS_UNREADABLE", true},
+		"overdue":              {run, to(ledger.Escalated, "RUN_OVERDUE"), nil, "RUN_OVERDUE", true},
+		"exhausted, infra": {run, to(ledger.Escalated, "ATTEMPTS_EXHAUSTED"),
+			&ledger.Verdict{Outcome: OutcomeFailed, Reason: "INFRA_NO_VERDICT"}, "INFRA_NO_VERDICT", true},
+		"exhausted, work": {run, to(ledger.Escalated, "ATTEMPTS_EXHAUSTED"),
+			&ledger.Verdict{Outcome: OutcomeFailed, Reason: "BUILD_FAILED"}, "BUILD_FAILED", false},
+		"exhausted, no verdict": {run, to(ledger.Escalated, "ATTEMPTS_EXHAUSTED"), nil, "ATTEMPTS_EXHAUSTED", false},
+		"build failed":          {run, to(ledger.Queued, "RETRY BUILD_FAILED"), nil, "BUILD_FAILED", false},
+		"preflight failed":      {run, to(ledger.Queued, "RETRY PREFLIGHT_FAILED"), nil, "PREFLIGHT_FAILED", false},
+		"result invalid":        {run, to(ledger.Queued, "RETRY RESULT_INVALID"), nil, "RESULT_INVALID", false},
+		"result too large":      {run, to(ledger.Queued, "RETRY RESULT_TOO_LARGE"), nil, "RESULT_TOO_LARGE", false},
+		"other job":             {run, to(ledger.Queued, "RETRY RESULT_FOR_OTHER_JOB"), nil, "RESULT_FOR_OTHER_JOB", false},
+		"state mismatch":        {run, to(ledger.Queued, "RETRY RESULT_STATE_MISMATCH"), nil, "RESULT_STATE_MISMATCH", false},
+		"schema":                {run, to(ledger.Escalated, "RESULT_SCHEMA_UNSUPPORTED"), nil, "RESULT_SCHEMA_UNSUPPORTED", false},
+		"aborted":               {run, to(ledger.Escalated, "RUN_ABORTED"), nil, "RUN_ABORTED", false},
+		"unknown":               {run, to(ledger.Queued, "RETRY SOMETHING_NEW"), nil, "SOMETHING_NEW", false},
+		"gate env":              {gating, to(ledger.RetryEnv, "GATE_ENV"), nil, "GATE_ENV", true},
+		"gate env long": {gating, to(ledger.RetryEnv, "GATE_NO_VERDICT GATE_ENV_BACKOFF"), nil,
+			"GATE_NO_VERDICT", true},
+		"gate verify failed": {gating, to(ledger.RetryEnv, "GATE_VERIFY_FAILED"), nil, "GATE_VERIFY_FAILED", true},
+		"gate env exhausted": {gating, to(ledger.Escalated, "GATE_ENV_EXHAUSTED"),
+			&ledger.Verdict{Outcome: OutcomeFailed, Reason: "GATE_NO_VERDICT"}, "GATE_NO_VERDICT", true},
+		"gate stalled":      {gating, to(ledger.Escalated, "GATE_STALLED"), nil, "GATE_STALLED", true},
+		"gate failed":       {gating, to(ledger.Queued, "RETRY GATE_FAILED"), nil, "GATE_FAILED", false},
+		"gate tool":         {gating, to(ledger.Escalated, "GATE_TOOL_UNPINNED"), nil, "GATE_TOOL_UNPINNED", false},
+		"gate unsigned":     {gating, to(ledger.Escalated, "GATE_VERDICT_UNSIGNED"), nil, "GATE_VERDICT_UNSIGNED", false},
+		"triage infra":      {to(ledger.Detected, ""), to(ledger.Detected, "TRIAGE_FAILED MODEL_CALL_FAILED"), nil, "MODEL_CALL_FAILED", true},
+		"triage overdue":    {to(ledger.Detected, ""), to(ledger.Detected, "TRIAGE_FAILED TRIAGE_OVERDUE"), nil, "TRIAGE_OVERDUE", true},
+		"triage own":        {to(ledger.Detected, ""), to(ledger.Detected, "TRIAGE_FAILED RESULT_INVALID"), nil, "RESULT_INVALID", false},
+		"triage by policy":  {to(ledger.Detected, ""), to(ledger.Detected, "TRIAGE_FAILED ABORTED_BY_POLICY"), nil, "ABORTED_BY_POLICY", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := itemWith(tc.verdict, tc.prev, tc.e)
+			assert.Equal(t, tc.reason, FailureReason(w, 1))
+			assert.Equal(t, tc.infra, InfraFailure(w, 1))
+		})
+	}
 }
 
 func TestGateVerdictAt(t *testing.T) {
@@ -141,7 +227,7 @@ func TestTickCountsRuns(t *testing.T) {
 	require.Equal(t, ledger.Done, noChange.State)
 	require.Equal(t, ledger.WontFix, wont.State)
 	require.Equal(t, ledger.Escalated, exhausted.State)
-	assert.Equal(t, Counts{RunsCompleted: 2, RunsFailed: 4, ItemsEscalated: 2}, res.Counts)
+	assert.Equal(t, Counts{RunsCompleted: 2, RunsFailed: 4, RunsFailedInfra: 1, ItemsEscalated: 2}, res.Counts)
 	assert.Equal(t, 1, res.Reaped)
 
 	// Nothing is counted twice: the next tick reconciles nothing new.
@@ -252,4 +338,26 @@ func TestTickCountsLifecycle(t *testing.T) {
 	res := Tick(context.Background(), cfg, ledgerOf(bump))
 	require.Equal(t, ledger.HumanReview, bump.State)
 	assert.Equal(t, Counts{RunsCompleted: 1, GateFirstPass: 1}, res.Counts)
+}
+
+// TestTickCountsLLMDecisionsAndBackoff: an LLM lane's escalated decisions
+// count by what the run said, and an infrastructure failure that starts a
+// new generation is a failed run the infrastructure caused.
+func TestTickCountsLLMDecisionsAndBackoff(t *testing.T) {
+	p := testPolicy(t)
+	field := func(name string) *ledger.WorkItem {
+		return running(item("api-change|s3|Bucket|spec:"+name+"|needs-config", "config-only", ledger.Queued), "2026-11-12T08:30:00Z", 1, 3)
+	}
+	wont, noChange := field("A"), field("B")
+	gen := running(item(bumpKey, "SDK-bump", ledger.Queued), "2026-11-12T08:30:00Z", 3, 3)
+	l := &fakeLauncher{statuses: map[string]Status{
+		wont.Claim.LaunchID:     *finished("wont_fix:not_real", "", ""),
+		noChange.Claim.LaunchID: *finished("completed_no_change", "", ""),
+		gen.Claim.LaunchID:      *finished("failed", "E2E_SETUP_FAILED", ""),
+	}}
+	res := Tick(context.Background(), Config{Now: now, Policy: &p, Launcher: l, DryRun: true}, ledgerOf(wont, noChange, gen))
+	require.Equal(t, ledger.Escalated, wont.State)
+	require.Equal(t, ledger.Escalated, noChange.State)
+	require.Contains(t, last(gen).Reason, "NEW_GENERATION 2 E2E_SETUP_FAILED")
+	assert.Equal(t, Counts{RunsCompleted: 1, RunsFailed: 1, RunsFailedInfra: 1, ItemsEscalated: 2}, res.Counts)
 }
