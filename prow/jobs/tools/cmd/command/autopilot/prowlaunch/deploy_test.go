@@ -183,9 +183,10 @@ func TestAdmissionPolicyAbortIsOnlyAnAbort(t *testing.T) {
 }
 
 // TestDodAndTriageServiceAccounts (#1234 review): both jobs run as
-// their own ServiceAccount with no API token, and their pods name them. Only
-// the Dispatcher and triage have a Pod Identity; triage's role is Bedrock
-// invoke and nothing else; autopilot-dod has none and no Role binds either.
+// their own ServiceAccount with no API token, and their pods name them. Each
+// has a Pod Identity whose S3 grant is write-only on its own logs prefix
+// (Prow's uploads use the pod's credentials); triage's adds Bedrock invoke.
+// No Role binds either.
 func TestDodAndTriageServiceAccounts(t *testing.T) {
 	sas := map[string]map[string]any{}
 	for _, f := range []string{"serviceaccount.yaml", "serviceaccount-build.yaml"} {
@@ -202,25 +203,50 @@ func TestDodAndTriageServiceAccounts(t *testing.T) {
 	assert.Equal(t, "autopilot-triage", triagePod.ServiceAccount)
 	assert.True(t, triagePod.NoServiceAccountToken)
 
-	var bound []string
+	ownLogs := func(job string) string {
+		return `{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["s3:PutObject","s3:AbortMultipartUpload"],` +
+			`"Resource":"arn:aws:s3:::${STACK_NAME}-prow-logs-${ACCOUNT_ID}/logs/` + job + `/*"}]}`
+	}
+	compact := func(s string) string { return strings.Join(strings.Fields(s), "") }
+	want := map[string]map[string]string{
+		"autopilot-dod-role":    {"OwnLogs": ownLogs(Allowed["dod"])},
+		"autopilot-triage-role": {"OwnLogs": ownLogs(Allowed["triage"])},
+	}
+	roles := map[string]string{} // role name -> service account
+	bound := map[string]string{}
 	for _, d := range docs(t, "pod-identity.yaml") {
 		spec := d["spec"].(map[string]any)
 		switch d["kind"] {
 		case "PodIdentityAssociation":
-			bound = append(bound, spec["serviceAccount"].(string))
+			arn := spec["roleARN"].(string)
+			bound[spec["serviceAccount"].(string)] = arn[strings.LastIndex(arn, "}-")+2:]
 		case "Role":
-			if d["metadata"].(map[string]any)["name"] != "autopilot-triage-role" {
+			name := d["metadata"].(map[string]any)["name"].(string)
+			w, ok := want[name]
+			if !ok {
 				continue
 			}
+			roles[name] = ""
 			policies := spec["inlinePolicies"].(map[string]any)
-			require.Len(t, policies, 1)
-			p := policies["BedrockInvoke"].(string)
-			assert.NotContains(t, p, "s3:")
-			assert.NotContains(t, p, "secretsmanager:")
-			assert.Contains(t, p, "bedrock:InvokeModel")
+			for k, v := range policies {
+				if k == "BedrockInvoke" && name == "autopilot-triage-role" {
+					assert.NotContains(t, v, "s3:")
+					assert.NotContains(t, v, "secretsmanager:")
+					assert.Contains(t, v, "bedrock:InvokeModel")
+					continue
+				}
+				require.Contains(t, w, k, "%s has only its logs grant", name)
+				assert.Equal(t, w[k], compact(v.(string)), name)
+			}
+			assert.Len(t, policies, len(w)+map[bool]int{true: 1}[name == "autopilot-triage-role"], name)
 		}
 	}
-	assert.ElementsMatch(t, []string{"autopilot-dispatcher", "autopilot-triage"}, bound)
+	assert.Len(t, roles, 2)
+	assert.Equal(t, map[string]string{
+		"autopilot-dispatcher": "autopilot-dispatcher-role",
+		"autopilot-dod":        "autopilot-dod-role",
+		"autopilot-triage":     "autopilot-triage-role",
+	}, bound)
 	rbac, err := os.ReadFile(filepath.Join(deployDir, "rbac.yaml"))
 	require.NoError(t, err)
 	assert.NotContains(t, string(rbac), "name: autopilot-dod\n")
