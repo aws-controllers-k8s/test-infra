@@ -23,8 +23,10 @@
     preset-github-secrets: "true"
   agent: kubernetes
   spec:
-    # Becomes autopilot-dispatcher (prow/autopilot/deploy/) when the real
-    # launcher goes live; periodic-service-account cannot create ProwJobs.
+    # Becomes autopilot-dispatcher (prow/autopilot/deploy/) in
+    # SECURITY-REVIEW.md "Going live", before the ledger token and the real
+    # launcher: periodic-service-account can neither read that token nor
+    # create ProwJobs.
     serviceAccountName: periodic-service-account
     containers:
       - image: {{printf "%s:%s" $.ImageContext.ImageRepo (index $.ImageContext.Images "detect-api-changes") }}
