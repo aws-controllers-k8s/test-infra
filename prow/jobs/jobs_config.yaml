@@ -25,6 +25,7 @@ aws_services:
 - applicationautoscaling
 - athena
 - autoscaling
+- autoscalingplans
 - backup
 - bedrock
 - bedrockagent
