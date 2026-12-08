@@ -51,14 +51,17 @@ aws secretsmanager create-secret \
   --name "ack/prow/agent-github-pat-token" \
   --secret-string "<AGENT_PAT_TOKEN>"
 
-# ACK Autopilot ledger token: a fine-grained PAT of the GitHub user ack-autopilot
-#. Resource owner: the org (it may
-# need an org owner's approval). Repository access: ack-private only; permissions
-# Contents and Issues read and write (Metadata read comes with them), nothing
-# else: the ack-admin team lookup keeps the shared token. Expires after 90 days: rotate before then (create the new PAT,
-# put-secret-value, revoke the old one). Only autopilot-dispatcher-role can read it, through the
-# autopilot-ledger-token SecretProviderClass (prow/autopilot/deploy/). Never give
-# ack-agent access to ack-private: the LLM pods hold ack-agent's token.
+# ACK Autopilot ledger token. For now: a classic PAT of ack-bot, scope repo only,
+# apart from the shared ack-bot token (ack-bot is an outside collaborator of the
+# org with Write on ack-private, and an outside collaborator's fine-grained PAT
+# cannot reach org repos). It reaches every repo ack-bot can; that is accepted
+# until the dedicated GitHub user ack-autopilot is available and invited to ack-private with Write; its classic
+# repo PAT then replaces this one under the same secret name. The ack-admin team
+# lookup keeps the shared token. Expires after 90 days: rotate before then (create
+# the new PAT, put-secret-value, revoke the old one). Only autopilot-dispatcher-role
+# can read it, through the autopilot-ledger-token SecretProviderClass
+# (prow/autopilot/deploy/). Never give ack-agent access to ack-private: the LLM
+# pods hold ack-agent's token.
 aws secretsmanager create-secret \
   --name "ack/prow/autopilot-ledger-token" \
   --secret-string "<AUTOPILOT_LEDGER_PAT>"
