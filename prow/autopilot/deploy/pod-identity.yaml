@@ -3,8 +3,8 @@
 # flux/ack/charts/ack-pod-identity-roles and ack-pod-identities). It can:
 #   - read the ack-bot token the prow-secrets SecretProviderClass mounts for
 #     preset-github-secrets (the issue and PR reads of a dry run);
-#   - read the ledger token (ack/prow/autopilot-ledger-token, ack-autopilot's
-#     ack-private PAT) that the autopilot-ledger-token SecretProviderClass
+#   - read the ledger token (ack/prow/autopilot-ledger-token, for now a
+#     separate ack-bot PAT) that the autopilot-ledger-token SecretProviderClass
 #     (secret-provider.yaml) mounts for ledger writes; no other role can;
 #   - read one file per run: agent-result.json of the four agent and sdk-bump
 #     jobs, verdict.json of sdk-bump and autopilot-dod (GATING), and

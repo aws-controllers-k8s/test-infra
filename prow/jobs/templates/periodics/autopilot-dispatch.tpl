@@ -45,9 +45,9 @@
           # bootstrapped.
           - name: AUTOPILOT_LEDGER_WRITE
             value: "false"
-          # The least-privilege ledger token (the GitHub user ack-autopilot's
-          # fine-grained PAT: ack-private only, Contents and Issues read and
-          # write), used for every git and GitHub call in write mode. Synced
+          # The ledger token (for now a classic ack-bot PAT, scope repo, apart
+          # from the shared ack-bot token; later the GitHub user ack-autopilot's),
+          # used for every git and GitHub call in write mode. Synced
           # from Secrets Manager ack/prow/autopilot-ledger-token by the
           # autopilot-ledger-token SecretProviderClass
           # (prow/autopilot/deploy/secret-provider.yaml) once the ledger-token
