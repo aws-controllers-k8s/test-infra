@@ -57,14 +57,15 @@ type Options struct {
 	BotName, BotEmail, BotLogin string
 	// Remote overrides the push remote; only a file:// path is accepted
 	// besides the org repository.
-	Remote          string
-	Write           bool
-	ArtifactsDir    string
-	JobName, JobURL string
-	Forge           Forge
-	Run             dod.Runner
-	Gate            func(context.Context, dod.Options) (*dod.Verdict, error)
-	Log             io.Writer
+	Remote       string
+	Write        bool
+	ArtifactsDir string
+	// JobURL links the run from the commit statuses (never the PR body).
+	JobURL string
+	Forge  Forge
+	Run    dod.Runner
+	Gate   func(context.Context, dod.Options) (*dod.Verdict, error)
+	Log    io.Writer
 }
 
 // Report is what a run did; Result is what it records in agent-result.json.

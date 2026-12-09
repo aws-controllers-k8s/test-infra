@@ -163,6 +163,9 @@ func runSDKBump(ctx context.Context, f sdkBumpFlags, getenv func(string) string,
 		workItem = in.WorkItem
 	}
 
+	if job := strings.TrimSpace(getenv("JOB_NAME") + " " + getenv("BUILD_ID")); job != "" {
+		fmt.Fprintf(out, "sdk-bump: run %s\n", job)
+	}
 	forge, err := newSDKBumpForge(f.write, getenv("GITHUB_TOKEN"))
 	if err != nil {
 		return invalid(err.Error())
@@ -173,7 +176,7 @@ func runSDKBump(ctx context.Context, f sdkBumpFlags, getenv func(string) string,
 		ACKGenerate: f.ackGenerate, AttributionGen: f.attributionGen, CacheDir: f.cacheDir, LedgerDir: f.ledgerDir,
 		BotName: f.botName, BotEmail: f.botEmail, BotLogin: f.botLogin,
 		Remote: f.remote, Write: f.write, ArtifactsDir: f.artifactsDir,
-		JobName: strings.TrimSpace(getenv("JOB_NAME") + " " + getenv("BUILD_ID")), JobURL: getenv("AUTOPILOT_JOB_URL"),
+		JobURL: getenv("AUTOPILOT_JOB_URL"),
 		Forge: forge, Run: dod.ExecRunner, Gate: dod.Run, Log: out,
 	})
 	planned := rep.Planned

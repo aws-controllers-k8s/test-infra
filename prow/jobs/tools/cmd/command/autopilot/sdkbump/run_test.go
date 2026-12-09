@@ -143,7 +143,7 @@ func (f *bumpFixture) options() Options {
 		ControllerDir: f.ctrl.Dir, CodegenRepo: f.codegen.Dir, RuntimeRepo: f.runtime.Dir,
 		ACKGenerate: "/opt/codegen/bin/ack-generate", AttributionGen: "/opt/bin/attribution-gen", LedgerDir: f.ledger,
 		BotName: "ack-bot", BotEmail: botEmail, BotLogin: "ack-bot",
-		Remote: f.remote, ArtifactsDir: f.t.TempDir(), JobName: "autopilot-sdk-bump-s3 #1",
+		Remote: f.remote, ArtifactsDir: f.t.TempDir(), JobURL: "https://prow.example/view/1",
 		Forge: f.forge, Run: f.runner,
 		Gate: func(_ context.Context, o dod.Options) (*dod.Verdict, error) {
 			f.gate = append(f.gate, o)
@@ -227,11 +227,14 @@ func TestBumpIsIdempotent(t *testing.T) {
 	require.Equal(t, OutcomePROpened, first.Outcome)
 	f.fresh()
 	calls := len(f.forge.Calls)
-	second := Run(context.Background(), f.options())
+	o := f.options()
+	o.JobURL = "https://prow.example/view/2" // another run of the same bump
+	second := Run(context.Background(), o)
 	assert.Equal(t, first.Result, second.Result)
 	assert.False(t, second.Pushed, "only build_date differs: the remote head is kept")
 	assert.Equal(t, first.Head, second.Head)
-	assert.Equal(t, first.Body, second.Body)
+	assert.Equal(t, first.Body, second.Body, "the body names no run")
+	assert.Equal(t, dod.Digest(first.VerdictBytes), dod.Digest(second.VerdictBytes))
 	assert.Len(t, f.forge.PRs[testRepo], 1)
 	for _, c := range f.forge.Calls[calls:] {
 		assert.NotRegexp(t, `^(CreatePR|EditPR)`, c)
