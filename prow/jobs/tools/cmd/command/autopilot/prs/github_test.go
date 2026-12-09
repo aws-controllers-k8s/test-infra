@@ -163,6 +163,43 @@ func TestReaderReviewsFailClosedPastTheBound(t *testing.T) {
 	assert.ErrorContains(t, err, "more than")
 }
 
+func TestReaderOpenPRsPages(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/repos/o/r/pulls", func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, "open", r.URL.Query().Get("state"))
+		assert.Equal(t, "100", r.URL.Query().Get("per_page"))
+		if r.URL.Query().Get("page") == "2" {
+			fmt.Fprint(w, `[{"number":9,"state":"open","draft":true,"user":{"login":"ack-agent"},"head":{"sha":"h9","ref":"autopilot/s3/x"}}]`)
+			return
+		}
+		w.Header().Set("Link", `<`+"http://"+r.Host+r.URL.Path+`?state=open&per_page=100&page=2>; rel="next"`)
+		fmt.Fprint(w, `[{"number":7,"state":"open","user":{"login":"ack-bot"},"head":{"sha":"h7","ref":"autopilot/s3/sdk-bump"},
+			"labels":[{"name":"autopilot/blocked-server-default"}]},
+			{"number":8,"state":"open","user":{"login":"alice"},"head":{"sha":"h8","ref":"fix"}}]`)
+	})
+	got, err := (&Reader{Client: client(t, mux)}).OpenPRs(context.Background(), "o/r")
+	require.NoError(t, err)
+	assert.Equal(t, []dispatcher.PR{
+		{Number: 7, State: "open", Author: "ack-bot", HeadSHA: "h7", HeadRef: "autopilot/s3/sdk-bump", Labels: []string{"autopilot/blocked-server-default"}},
+		{Number: 8, State: "open", Author: "alice", HeadSHA: "h8", HeadRef: "fix"},
+		{Number: 9, State: "open", Draft: true, Author: "ack-agent", HeadSHA: "h9", HeadRef: "autopilot/s3/x"},
+	}, got)
+}
+
+func TestReaderOpenPRsFailClosedPastTheBound(t *testing.T) {
+	calls := 0
+	mux := http.NewServeMux()
+	mux.HandleFunc("/repos/o/r/pulls", func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		w.Header().Set("Link", fmt.Sprintf(`<http://%s%s?page=%d>; rel="next"`, r.Host, r.URL.Path, calls+1))
+		fmt.Fprintf(w, `[{"number":%d,"state":"open"}]`, calls)
+	})
+	got, err := (&Reader{Client: client(t, mux)}).OpenPRs(context.Background(), "o/r")
+	assert.ErrorContains(t, err, fmt.Sprintf("o/r has more than %d open PRs", maxPages*perPage))
+	assert.Nil(t, got, "no partial list")
+	assert.Equal(t, maxPages, calls)
+}
+
 func TestReaderTreeAndAncestry(t *testing.T) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/repos/o/r/git/commits/h", func(w http.ResponseWriter, _ *http.Request) {
