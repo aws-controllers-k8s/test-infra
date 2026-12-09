@@ -367,12 +367,142 @@ func TestSharedRolesHaveNoAutopilotMetricsGrant(t *testing.T) {
 	}
 }
 
-// TestLedgerTokenIsDispatcherOnly: the ledger token (ack-autopilot's PAT)
-// has its own SecretProviderClass in test-pods, apart from the shared
-// prow-secrets one; only autopilot-dispatcher-role may read it, and only
+// secretARNRE finds Secrets Manager ARN patterns once template expressions
+// ({{ ... }}, ${...}) are replaced by "*".
+var (
+	secretARNRE    = regexp.MustCompile(`arn:[^"'\s,\]\[]*:secretsmanager:[^"'\s,\]\[]*`)
+	templateExprRE = regexp.MustCompile(`\{\{[^}]*\}\}|\$\{[^}]*\}`)
+	// statementRE splits a policy into statements: JSON ("Effect") and HCL
+	// (Effect =).
+	statementRE = regexp.MustCompile(`"Effect"\s*:|\bEffect\s*=`)
+	anyResource = regexp.MustCompile(`"Resource"\s*:\s*"\*"|\bResource\s*=\s*"\*"`)
+)
+
+// iamGlob reports whether an IAM resource pattern matches arn: "*" matches
+// any run of characters, "/" and ":" included, and "?" any one character.
+func iamGlob(pattern, arn string) bool {
+	var re strings.Builder
+	re.WriteString("^")
+	for _, r := range pattern {
+		switch r {
+		case '*':
+			re.WriteString(".*")
+		case '?':
+			re.WriteString(".")
+		default:
+			re.WriteString(regexp.QuoteMeta(string(r)))
+		}
+	}
+	re.WriteString("$")
+	return regexp.MustCompile(re.String()).MatchString(arn)
+}
+
+func TestIAMGlob(t *testing.T) {
+	arn := "arn:aws:secretsmanager:us-west-2:123456789012:secret:ack-autopilot/ledger-token-AbCdEf"
+	for p, want := range map[string]bool{
+		"arn:aws:secretsmanager:*:*:secret:ack-autopilot/ledger-token-*":      true,
+		"arn:aws:secretsmanager:*:*:secret:ack-autopilot/*":                   true,
+		"arn:*:secretsmanager:*:*:secret:*":                                   true,
+		"arn:aws:secretsmanager:*:*:secret:ack-autopilot/ledger-token-??????": true,
+		"arn:aws:secretsmanager:*:*:secret:ack/prow/*":                        false,
+		"arn:aws:secretsmanager:*:*:secret:ack-autopilot/ledger-token-?":      false,
+	} {
+		assert.Equal(t, want, iamGlob(p, arn), p)
+	}
+}
+
+// secretGrantsFor lists, under root, every Secrets Manager resource pattern
+// that matches arn ("<file>: <pattern>", template expressions as "*") and
+// every statement that grants Secrets Manager on "Resource": "*", in the
+// IAM policy files (YAML, Helm templates, Terraform, JSON). It also returns
+// how many files mention Secrets Manager.
+func secretGrantsFor(t *testing.T, root, arn string) ([]string, int) {
+	t.Helper()
+	var matches []string
+	scanned := 0
+	require.NoError(t, filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			switch d.Name() {
+			case ".git", "node_modules", "vendor", "testdata", ".terraform":
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		switch filepath.Ext(path) {
+		case ".yaml", ".yml", ".tf", ".json", ".tpl":
+		default:
+			return nil
+		}
+		b, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		text := templateExprRE.ReplaceAllString(string(b), "*")
+		if !strings.Contains(text, "secretsmanager:") {
+			return nil
+		}
+		scanned++
+		rel, err := filepath.Rel(root, path)
+		if err != nil {
+			return err
+		}
+		rel = filepath.ToSlash(rel)
+		for _, p := range secretARNRE.FindAllString(text, -1) {
+			if iamGlob(p, arn) {
+				matches = append(matches, rel+": "+p)
+			}
+		}
+		for _, st := range statementRE.Split(text, -1) {
+			if strings.Contains(st, `"secretsmanager:`) && anyResource.MatchString(st) {
+				matches = append(matches, rel+`: Secrets Manager on "Resource": "*"`)
+			}
+		}
+		return nil
+	}))
+	return matches, scanned
+}
+
+// TestSecretGrantsFor: the scan sees a Helm wildcard, a Terraform one, and
+// Secrets Manager on any resource.
+func TestSecretGrantsFor(t *testing.T) {
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "roles.yaml"), []byte(`    P: |
+      {"Statement": [
+        {"Effect": "Allow", "Action": ["secretsmanager:GetSecretValue"],
+         "Resource": "arn:aws:secretsmanager:{{ $region }}:{{ $accountId }}:secret:ack-autopilot/*"},
+        {"Effect": "Allow", "Action": ["s3:GetObject"], "Resource": "*"},
+        {"Effect": "Allow", "Action": ["secretsmanager:GetSecretValue"], "Resource": "*"}
+      ]}
+`), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "role.tf"), []byte(`
+      {
+        Effect = "Allow"
+        Action = ["secretsmanager:GetSecretValue"]
+        Resource = "arn:${local.partition}:secretsmanager:${var.region}:${local.account_id}:secret:ack-*"
+      },
+`), 0o644))
+	got, scanned := secretGrantsFor(t, dir, "arn:aws:secretsmanager:us-west-2:1:secret:ack-autopilot/ledger-token-AbCdEf")
+	assert.Equal(t, 2, scanned)
+	assert.ElementsMatch(t, []string{
+		"roles.yaml: arn:aws:secretsmanager:*:*:secret:ack-autopilot/*",
+		`roles.yaml: Secrets Manager on "Resource": "*"`,
+		"role.tf: arn:*:secretsmanager:*:*:secret:ack-*",
+	}, got)
+}
+
+// TestLedgerTokenIsDispatcherOnly: the ledger token has
+// its own SecretProviderClass in test-pods, apart from the shared
+// prow-secrets one, and its own prefix, ack-autopilot/: no Secrets Manager
+// resource pattern in any IAM policy in the repo matches its ARN but
+// autopilot-dispatcher-role's LedgerToken statement (prow-periodic-role,
+// prow-postsubmit-role and prow-deployment-role read every ack/prow/*
+// secret), no statement grants Secrets Manager on "Resource": "*", and only
 // the autopilot-dispatch periodic names the class or the secret.
 func TestLedgerTokenIsDispatcherOnly(t *testing.T) {
-	const object, class, secret = "ack/prow/autopilot-ledger-token", "autopilot-ledger-token", "autopilot-ledger-github-token"
+	const object, class, secret = "ack-autopilot/ledger-token", "autopilot-ledger-token", "autopilot-ledger-github-token"
 	spc := docs(t, "secret-provider.yaml")
 	require.Len(t, spc, 1)
 	assert.Equal(t, "SecretProviderClass", spc[0]["kind"])
@@ -388,29 +518,33 @@ func TestLedgerTokenIsDispatcherOnly(t *testing.T) {
 	assert.Equal(t, []any{map[string]any{"secretName": secret, "type": "Opaque",
 		"data": []any{map[string]any{"objectName": "token", "key": "token"}}}}, spec["secretObjects"])
 
-	// Only the Dispatcher's role reads it.
-	readers := map[string]string{}
+	// The Dispatcher's role has the one statement that reads it.
+	var lt struct{ Statement []map[string]any }
 	for _, d := range docs(t, "pod-identity.yaml") {
-		if d["kind"] != "Role" {
-			continue
-		}
-		for k, v := range d["spec"].(map[string]any)["inlinePolicies"].(map[string]any) {
-			if strings.Contains(v.(string), object) {
-				readers[d["metadata"].(map[string]any)["name"].(string)] = k
-				assert.Contains(t, v, `"Resource": "arn:aws:secretsmanager:${REGION}:${ACCOUNT_ID}:secret:`+object+`-*"`)
-				assert.Contains(t, v, `"Action": ["secretsmanager:GetSecretValue", "secretsmanager:DescribeSecret"]`)
-			}
+		if d["kind"] == "Role" && d["metadata"].(map[string]any)["name"] == "autopilot-dispatcher-role" {
+			doc := d["spec"].(map[string]any)["inlinePolicies"].(map[string]any)["LedgerToken"].(string)
+			require.NoError(t, json.Unmarshal([]byte(doc), &lt))
 		}
 	}
-	assert.Equal(t, map[string]string{"autopilot-dispatcher-role": "LedgerToken"}, readers)
+	require.Len(t, lt.Statement, 1)
+	allowed := "arn:aws:secretsmanager:${REGION}:${ACCOUNT_ID}:secret:" + object + "-*"
+	assert.Equal(t, map[string]any{"Effect": "Allow", "Action": []any{"secretsmanager:GetSecretValue", "secretsmanager:DescribeSecret"},
+		"Resource": allowed}, lt.Statement[0])
 
-	root := filepath.Join("..", "..", "..", "..", "..", "..", "..")
+	// Every Secrets Manager pattern elsewhere misses its ARN, in any account
+	// and region, with Secrets Manager's random suffix.
+	arn := "arn:aws:secretsmanager:us-west-2:123456789012:secret:" + object + "-AbCdEf"
+	matches, scanned := secretGrantsFor(t, repoRoot, arn)
+	assert.GreaterOrEqual(t, scanned, 4, "the chart, pod-identity.yaml, argocd.tf and the capability role")
+	assert.Equal(t, []string{"prow/autopilot/deploy/pod-identity.yaml: arn:aws:secretsmanager:*:*:secret:" + object + "-*"}, matches)
+
 	for _, f := range []string{"flux/secrets/secrets-provider.yaml", "flux/ack/charts/ack-pod-identity-roles/templates/prow-iam-roles.yaml"} {
-		b, err := os.ReadFile(filepath.Join(root, f))
+		b, err := os.ReadFile(filepath.Join(repoRoot, f))
 		require.NoError(t, err)
 		assert.NotContains(t, string(b), "autopilot-ledger", "%s: the shared class and roles never see it", f)
+		assert.NotContains(t, string(b), object, f)
 	}
-	templates := filepath.Join(root, "prow", "jobs", "templates")
+	templates := filepath.Join(repoRoot, "prow", "jobs", "templates")
 	require.NoError(t, filepath.WalkDir(templates, func(path string, d os.DirEntry, err error) error {
 		if err != nil || d.IsDir() {
 			return err
@@ -421,6 +555,7 @@ func TestLedgerTokenIsDispatcherOnly(t *testing.T) {
 		}
 		if filepath.Base(path) != "autopilot-dispatch.tpl" {
 			assert.NotContains(t, string(b), "autopilot-ledger", path)
+			assert.NotContains(t, string(b), object, path)
 		}
 		return nil
 	}))

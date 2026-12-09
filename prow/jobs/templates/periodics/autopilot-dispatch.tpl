@@ -48,7 +48,7 @@
           # The ledger token (for now a classic ack-bot PAT, scope repo, apart
           # from the shared ack-bot token; later the GitHub user ack-autopilot's),
           # used for every git and GitHub call in write mode. Synced
-          # from Secrets Manager ack/prow/autopilot-ledger-token by the
+          # from Secrets Manager ack-autopilot/ledger-token by the
           # autopilot-ledger-token SecretProviderClass
           # (prow/autopilot/deploy/secret-provider.yaml) once the ledger-token
           # volume below is mounted. Optional, so the dry run starts before
