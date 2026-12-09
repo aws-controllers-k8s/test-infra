@@ -42,8 +42,9 @@ type bumpFixture struct {
 	runs     []string
 	builds   int
 	svcPin   string // the aws_service_sdk_version fake regeneration writes
-	failMake bool
-	noRegen  bool // make writes nothing
+	failMake string // make's stderr when it fails
+	failGet  string // go get's stderr when it fails
+	noRegen  bool   // make writes nothing
 	verdict  dod.Verdict
 	gateErr  error
 	gate     []dod.Options
@@ -96,14 +97,17 @@ func (f *bumpFixture) runner(ctx context.Context, dir string, env []string, name
 	case name == "git":
 		return dod.ExecRunner(ctx, dir, env, name, args...)
 	case name == "go" && len(args) == 2 && args[0] == "get":
+		if f.failGet != "" {
+			return nil, []byte(f.failGet), errors.New("exit status 1")
+		}
 		_, v, _ := strings.Cut(args[1], "@")
 		f.ctrl.Write("go.mod", goMod(v))
 		return nil, nil, nil
 	case name == "go" && len(args) == 2 && args[0] == "mod" && args[1] == "tidy":
 		return nil, nil, nil
 	case name == "make":
-		if f.failMake {
-			return nil, []byte("compile error"), errors.New("exit status 2")
+		if f.failMake != "" {
+			return []byte("make output\n"), []byte(f.failMake), errors.New("exit status 2")
 		}
 		if f.noRegen {
 			f.ctrl.Git("checkout", "--quiet", "--", ".")
@@ -332,7 +336,14 @@ func TestBumpStops(t *testing.T) {
 			f.ctrl.Write(metaPath, genMeta(f.cgSHA, "", "x"))
 			f.ctrl.Commit("generated with an old code-generator")
 		}, Result{OutcomeNeedsHuman, "CODEGEN_TOO_OLD", ""}},
-		"build fails":    {func(f *bumpFixture) { f.failMake = true }, Result{OutcomeFailed, "BUILD_CONTROLLER_FAILED", ""}},
+		"build fails": {func(f *bumpFixture) { f.failMake = "pkg/resource/bucket/sdk.go: undefined: svcsdk.Logging" },
+			Result{OutcomeNeedsHuman, "BUILD_CONTROLLER_FAILED", ""}},
+		"build fails on the network": {func(f *bumpFixture) { f.failMake = "dial tcp: lookup proxy.golang.org: i/o timeout" },
+			Result{OutcomeFailed, "REGEN_ENV_FAILED", ""}},
+		"version not on the proxy": {func(f *bumpFixture) {
+			f.failGet = "go: github.com/aws/aws-sdk-go-v2/service/s3@v1.97.3: reading https://proxy.golang.org/...: 404 Not Found"
+		}, Result{OutcomeNeedsHuman, "SDK_VERSION_UNAVAILABLE", ""}},
+		"go get fails":   {func(f *bumpFixture) { f.failGet = "go: conflicting requirements" }, Result{OutcomeNeedsHuman, "GO_GET_FAILED", ""}},
 		"gate errors":    {func(f *bumpFixture) { f.gateErr = errors.New("no verdict") }, Result{OutcomeFailed, "GATE_ERROR", ""}},
 		"dirty checkout": {func(f *bumpFixture) { f.ctrl.Write("stray.txt", "x") }, Result{OutcomeFailed, "DIRTY_CHECKOUT", ""}},
 		"no diff":        {func(f *bumpFixture) { f.noRegen = true }, Result{OutcomeNeedsHuman, "NO_DIFF", ""}},
@@ -349,6 +360,17 @@ func TestBumpStops(t *testing.T) {
 			assert.NotRegexp(t, `^(CreatePR|EditPR|SetStatus)`, call, name)
 		}
 	}
+}
+
+func TestRegenerateKeepsTheFailedStepsOutput(t *testing.T) {
+	f := newBumpFixture(t)
+	f.failMake = "undefined: svcsdk.Logging"
+	o := f.options()
+	rep := Run(context.Background(), o)
+	require.Equal(t, "BUILD_CONTROLLER_FAILED", rep.Reason)
+	b, err := os.ReadFile(filepath.Join(o.ArtifactsDir, "regen-2-build-controller.log"))
+	require.NoError(t, err)
+	assert.Equal(t, "make output\nundefined: svcsdk.Logging", string(b), "stdout and stderr in full")
 }
 
 func TestBumpPushesOnlyTheBumpBranch(t *testing.T) {
@@ -411,7 +433,8 @@ func TestRegeneratePointsMakeAtTheCodegenWorktree(t *testing.T) {
 	}
 	o := Options{Inputs: Inputs{Service: svc}, ControllerDir: "/work/controller", CacheDir: "/work/cache", Run: run, Log: io.Discard}
 	cg, rt := "/work/cg", "/work/rt"
-	require.Equal(t, "", regenerate(context.Background(), o, Target{Package: "s3", Version: "v1.97.3"}, cg, rt))
+	outcome, why := regenerate(context.Background(), o, Target{Package: "s3", Version: "v1.97.3"}, cg, rt)
+	require.Equal(t, [2]string{}, [2]string{outcome, why})
 	require.Len(t, makes, 2)
 	for _, m := range makes {
 		assert.Equal(t, cg, m.dir)
