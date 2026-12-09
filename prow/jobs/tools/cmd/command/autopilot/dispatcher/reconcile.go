@@ -62,6 +62,19 @@ const statusUnreadableGrace = 2 * time.Hour
 // so it stops holding its repo's slot. It is never requeued: the run may still
 // be live.
 func reconcile(ctx context.Context, items map[string]*ledger.WorkItem, l Launcher, b policy.Budgets, now time.Time) []string {
+	return reconcileWith(ctx, items, l, b, now, nil)
+}
+
+// bumpPROpen reports whether an open PR comes from the item's sdk-bump branch.
+type bumpPROpen func(ctx context.Context, w *ledger.WorkItem) (bool, error)
+
+// reconcileWith is reconcile with the no-change check: an sdk-bump run with no PR
+// link that says it changed nothing (a result file anyone with bucket write
+// could forge) goes to DONE only when no PR is open from the item's branch;
+// with one, it escalates NO_CHANGE_PR_OPEN. NEWER_BUMP_OPEN names that PR
+// itself, so it is not checked. A failed lookup leaves the run as it is, as
+// an unreadable status does. A nil prOpen skips the check.
+func reconcileWith(ctx context.Context, items map[string]*ledger.WorkItem, l Launcher, b policy.Budgets, now time.Time, prOpen bumpPROpen) []string {
 	ts := now.UTC().Format(time.RFC3339)
 	var problems []string
 	for _, k := range sortedKeys(items) {
@@ -95,6 +108,20 @@ func reconcile(ctx context.Context, items map[string]*ledger.WorkItem, l Launche
 			// The file and the exit code disagree: an agent may have written
 			// the file. Nothing it reports reaches the ledger.
 			retry(w, "RESULT_STATE_MISMATCH", ts)
+		case st.Phase == PhaseFinished && st.Result != nil && prOpen != nil && unlinkedBumpNoChange(w, *st.Result):
+			open, err := prOpen(ctx, w)
+			switch {
+			case err != nil:
+				problems = append(problems, fmt.Sprintf("open PRs for %s: %v", w.Key, err))
+				if overdue(w.Claim, b.ReaperGrace()+statusUnreadableGrace, now) {
+					finish(w, ledger.Escalated, ts, "STATUS_UNREADABLE", &ledger.Verdict{Outcome: OutcomeNeedsHuman, Reason: "STATUS_UNREADABLE"})
+				}
+			case open:
+				addUsage(w, *st.Result)
+				finish(w, ledger.Escalated, ts, "NO_CHANGE_PR_OPEN", &ledger.Verdict{Outcome: OutcomeNeedsHuman, Reason: "NO_CHANGE_PR_OPEN"})
+			default:
+				apply(w, *st.Result, b, now)
+			}
 		case st.Phase == PhaseFinished && st.Result != nil:
 			apply(w, *st.Result, b, now)
 		case st.Phase == PhaseFinished && st.Problem == ProblemResultSchema:
@@ -176,6 +203,12 @@ func apply(w *ledger.WorkItem, r RunResult, b policy.Budgets, now time.Time) {
 // changed nothing: completed_no_change, or an LLM lane's needs_human
 // NO_CODE_CHANGE. sdk-bump's NEWER_BUMP_OPEN is not: its PR now holds the
 // newer bump, so the item is done.
+// unlinkedBumpNoChange: an sdk-bump run with no PR link reports no change
+// for a reason other than NEWER_BUMP_OPEN (reconcileWith).
+func unlinkedBumpNoChange(w *ledger.WorkItem, r RunResult) bool {
+	return laneWorkflow(w) == "sdk-bump" && w.Links.PR == "" && r.Outcome == OutcomeNoChange && r.Reason != "NEWER_BUMP_OPEN"
+}
+
 func noChangeWithPR(w *ledger.WorkItem, r RunResult) bool {
 	if w.Links.PR == "" {
 		return false

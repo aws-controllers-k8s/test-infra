@@ -159,10 +159,11 @@ func (g gateLauncher) FeedbackActive(context.Context, string, int) (bool, error)
 	return g.feedback, nil
 }
 
-// openPR is PR 7 of s3-controller at head1, a draft by author.
-func openPR(author string) PR {
-	return PR{Number: 7, State: "open", Draft: true, Author: author, HeadSHA: head1, BaseSHA: base1,
-		CreatedAt: "2026-11-12T08:40:00Z"}
+// openPR is PR 7 of s3-controller at head1, a draft by author from w's
+// lane branch with w's Work-Item trailer (prIdentity).
+func openPR(w *ledger.WorkItem, author string) PR {
+	return PR{Number: 7, State: "open", Draft: true, Author: author, HeadSHA: head1, HeadRef: laneBranch(w), BaseSHA: base1,
+		Body: "Work-Item: " + w.KeyHash + "\n", CreatedAt: "2026-11-12T08:40:00Z"}
 }
 
 // verdictFor is a canonical verdict for w at head1 (tree1), one dod's

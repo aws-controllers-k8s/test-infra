@@ -297,10 +297,13 @@ its hash). The Dispatcher:
 Residual: an agent, or any job that can write the bucket, can still make a
 failed run look like a different failure, send an item to a person early, or
 name another PR in the item's repo. A forged `pr_opened` reaches only
-HUMAN_REVIEW, where a person looks at the PR. Before any gate acts on that PR,
-autopilot-lifecycle (#1235) checks it through the GitHub API: author is the
-lane's login, head branch is the item's, and the body's `Work-Item:` trailer is
-the item's key hash. Signing results, triage verdicts included (as the dod
+GATING. Before the gate acts on that PR, it checks it through the GitHub API:
+the author is the lane's login (`PR_AUTHOR_MISMATCH`), and the head branch is
+the lane's for the item (`autopilot/<svc>/sdk-bump`, or prow-job.sh's
+`<svc>-add-<Resource>[-<Field>]`) with a body line `Work-Item: <key hash>`
+(`PR_IDENTITY_MISMATCH`); either mismatch escalates. A forged sdk-bump
+`completed_no_change` for an item with no PR goes to DONE only when no PR is
+open from its branch (else `NO_CHANGE_PR_OPEN`). Signing results, triage verdicts included (as the dod
 verdict is), or an IAM Deny on the result keys for every role but the job's own
 uploader, is the Phase 2 item.
 The gate-agreement record and the ledger's `links.pr` are the checks
