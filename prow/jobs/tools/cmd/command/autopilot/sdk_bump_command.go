@@ -77,7 +77,7 @@ func init() {
 	f.StringVar(&sdkBumpOpts.crdCompatRev, "crd-compat-rev", "", "code-generator commit --ack-generate was built from (shown on the card)")
 	f.StringVar(&sdkBumpOpts.attributionGen, "attribution-gen", "", "attribution-gen binary that regenerates ATTRIBUTION.md (a bump without it records needs_human)")
 	f.StringVar(&sdkBumpOpts.cacheDir, "cache-dir", "", "ack-generate model cache (ACK_GENERATE_CACHE_DIR)")
-	f.StringVar(&sdkBumpOpts.ledgerDir, "ledger-dir", "", "ack-private autopilot/ checkout, read only; without it the merge stays blocked")
+	f.StringVar(&sdkBumpOpts.ledgerDir, "ledger-dir", "", "ack-private autopilot/ checkout, read only; without it the merge stays blocked (and --from-ledger records LEDGER_UNAVAILABLE)")
 	f.StringVar(&sdkBumpOpts.org, "org", "aws-controllers-k8s", "GitHub organization of the controller repo")
 	f.StringVar(&sdkBumpOpts.remote, "remote", "", "push remote override: only a file:// path, for local tests")
 	f.StringVar(&sdkBumpOpts.botName, "bot-name", "ack-bot", "commit author name")
@@ -147,8 +147,12 @@ func runSDKBump(ctx context.Context, f sdkBumpFlags, getenv func(string) string,
 
 	in := sdkbump.Inputs{Service: f.service, SDKTo: f.sdkTo, WorkItem: f.workItem, ChangeClass: f.changeClass}
 	if f.fromLedger {
-		if f.sdkTo != "" || f.workItem != "" || f.changeClass != "" || f.ledgerDir == "" {
-			return invalid("--from-ledger needs --ledger-dir and excludes --sdk-to, --work-item and --change-class")
+		if f.sdkTo != "" || f.workItem != "" || f.changeClass != "" {
+			return invalid("--from-ledger excludes --sdk-to, --work-item and --change-class")
+		}
+		if f.ledgerDir == "" {
+			fmt.Fprintf(out, "sdk-bump: --from-ledger without --ledger-dir: the ledger was not read\n")
+			return finish(sdkbump.Result{Outcome: sdkbump.OutcomeNeedsHuman, Reason: "LEDGER_UNAVAILABLE"})
 		}
 		items, err := ledger.Load(f.ledgerDir)
 		if err != nil {

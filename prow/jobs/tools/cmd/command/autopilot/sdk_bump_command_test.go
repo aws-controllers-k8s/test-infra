@@ -110,6 +110,15 @@ func TestSDKBumpFromAnEmptyLedger(t *testing.T) {
 	assert.Equal(t, [2]string{"completed_no_change", "NO_BUMP_ITEM"}, [2]string{rr.Outcome, rr.Reason})
 }
 
+func TestSDKBumpFromAnUnreadLedger(t *testing.T) {
+	f := bumpFlags(t)
+	f.sdkTo, f.fromLedger = "", true // the script could not clone it
+	err := runSDKBump(context.Background(), f, env(nil), &bytes.Buffer{})
+	assert.Equal(t, 1, sdkBumpExitCode(err))
+	rr := readRecorded(t, f)
+	assert.Equal(t, [2]string{"needs_human", "LEDGER_UNAVAILABLE"}, [2]string{rr.Outcome, rr.Reason})
+}
+
 func TestSDKBumpFromLedgerRefusesExplicitArgs(t *testing.T) {
 	f := bumpFlags(t)
 	f.fromLedger, f.ledgerDir = true, t.TempDir()
