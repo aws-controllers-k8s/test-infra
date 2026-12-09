@@ -20,6 +20,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -84,6 +85,12 @@ func TestLaunchIsIdempotentAndAdoptsOnlyItsOwnJob(t *testing.T) {
 	ctx := context.Background()
 	require.NoError(t, l.Launch(ctx, goldenAddField))
 	require.NoError(t, l.Launch(ctx, goldenAddField), "a repeated launch adopts")
+	assert.Len(t, api.jobs, 1)
+	// A budget change between the lost push and the next tick changes only the
+	// timeout: still the same request.
+	shorter := goldenAddField
+	shorter.Timeout = 2 * time.Hour
+	require.NoError(t, l.Launch(ctx, shorter), "a timeout-only difference adopts")
 	assert.Len(t, api.jobs, 1)
 
 	other := withArgs(goldenAddField, func(a map[string]string) { a["field"] = "other" })
