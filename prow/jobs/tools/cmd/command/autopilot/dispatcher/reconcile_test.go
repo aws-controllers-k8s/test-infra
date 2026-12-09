@@ -472,18 +472,20 @@ func TestApplySDKBumpOutcomes(t *testing.T) {
 
 func TestApplySDKBumpFailures(t *testing.T) {
 	at := time.Date(2026, 11, 16, 0, 0, 0, 0, time.UTC)
-	// The gate's environment failing backs off; a regeneration failure is
-	// the bump's own work and is retried at once.
-	w := running(item("sdk-bump|s3|*|service/s3/v1.97.3", "SDK-bump", ledger.Queued), t0, 1, 3)
-	apply(w, RunResult{Outcome: OutcomeFailed, Reason: "GATE_ENV"}, testPolicy(t).Budgets, at)
-	assert.Equal(t, ledger.Queued, w.State)
-	assert.Equal(t, "2026-11-16T01:00:00Z", w.NotBefore)
+	// The gate's or the regeneration's environment failing backs off; a
+	// moved branch is the bump's own failure and is retried at once.
+	for _, reason := range []string{"GATE_ENV", "REGEN_ENV_FAILED"} {
+		w := running(item("sdk-bump|s3|*|service/s3/v1.97.3", "SDK-bump", ledger.Queued), t0, 1, 3)
+		apply(w, RunResult{Outcome: OutcomeFailed, Reason: reason}, testPolicy(t).Budgets, at)
+		assert.Equal(t, ledger.Queued, w.State, reason)
+		assert.Equal(t, "2026-11-16T01:00:00Z", w.NotBefore, reason)
+	}
 
-	w = running(item("sdk-bump|s3|*|service/s3/v1.97.3", "SDK-bump", ledger.Queued), t0, 1, 3)
-	apply(w, RunResult{Outcome: OutcomeFailed, Reason: "BUILD_CONTROLLER_FAILED"}, testPolicy(t).Budgets, at)
+	w := running(item("sdk-bump|s3|*|service/s3/v1.97.3", "SDK-bump", ledger.Queued), t0, 1, 3)
+	apply(w, RunResult{Outcome: OutcomeFailed, Reason: "BRANCH_MOVED"}, testPolicy(t).Budgets, at)
 	assert.Equal(t, ledger.Queued, w.State)
 	assert.Equal(t, "", w.NotBefore)
-	assert.Equal(t, "RETRY BUILD_CONTROLLER_FAILED", last(w).Reason)
+	assert.Equal(t, "RETRY BRANCH_MOVED", last(w).Reason)
 }
 
 func finishedAs(job JobState, outcome, reason, pr string) *Status {
@@ -500,7 +502,7 @@ func TestReconcileCrossChecksTheJobState(t *testing.T) {
 		reason string
 	}{
 		"succeeded, pr_opened":       {finishedAs(JobSucceeded, "pr_opened", "", pr), ledger.HumanReview, "PR_OPENED"},
-		"succeeded, no change":       {finishedAs(JobSucceeded, "completed_no_change", "NO_DIFF", ""), ledger.Done, "NO_DIFF"},
+		"succeeded, no change":       {finishedAs(JobSucceeded, "completed_no_change", "NEWER_BUMP_OPEN", ""), ledger.Done, "NEWER_BUMP_OPEN"},
 		"failed, failed":             {finishedAs(JobFailed, "failed", "BUILD_FAILED", ""), ledger.Queued, "RETRY BUILD_FAILED"},
 		"failed, needs_human":        {finishedAs(JobFailed, "needs_human", "GATE_FAILED", ""), ledger.Escalated, "GATE_FAILED"},
 		"failed job says pr_opened":  {finishedAs(JobFailed, "pr_opened", "", pr), ledger.Queued, "RETRY RESULT_STATE_MISMATCH"},
