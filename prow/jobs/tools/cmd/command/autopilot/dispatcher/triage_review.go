@@ -16,6 +16,7 @@ package dispatcher
 import (
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/aws-controllers-k8s/test-infra/prow/jobs/tools/cmd/command/autopilot/issuefinder"
 	"github.com/aws-controllers-k8s/test-infra/prow/jobs/tools/cmd/command/autopilot/ledger"
@@ -23,8 +24,8 @@ import (
 
 // applyTriageCommands applies maintainers' replies to pending proposals,
 // oldest comment first ("a maintainer accepts or rejects them").
-// A reply must name the launch id of the item's current proposal and be on
-// the item's view issue. The first deciding reply (accept, or reject with a
+// A reply must name the launch id of the item's current proposal, be on the
+// item's view issue and be posted after the proposal was made. The first deciding reply (accept, or reject with a
 // decision) wins; a bare reject is recorded and leaves the item for a later
 // deciding reply. There is no other way for a proposal to apply: Phase 1 has
 // no auto-accept. It returns one line per reply ignored for a reason a
@@ -73,6 +74,12 @@ func applyTriageCommands(items map[string]*ledger.WorkItem, cmds []issuefinder.T
 		}
 		if w.State != ledger.Triaged {
 			skip("the item is " + string(w.State))
+			continue
+		}
+		// Launch ids are predictable, so a reply posted before the proposal
+		// existed (or with no creation time) was not a reply to it.
+		if proposed, err := time.Parse(time.RFC3339, t.Proposal.TS); err != nil || c.CreatedAt.IsZero() || c.CreatedAt.Before(proposed) {
+			skip("the reply is older than the proposal")
 			continue
 		}
 		decision := c.Decision

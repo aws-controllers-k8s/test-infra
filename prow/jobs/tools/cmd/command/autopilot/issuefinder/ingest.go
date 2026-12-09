@@ -19,6 +19,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/aws-controllers-k8s/test-infra/prow/jobs/tools/cmd/command/apichanges/findingsblock"
 	"github.com/aws-controllers-k8s/test-infra/prow/jobs/tools/cmd/command/apichanges/issueregion"
@@ -40,6 +41,9 @@ type Comment struct {
 	// ID is GitHub's comment id; post-status edits its own comment by it.
 	ID           int64
 	Author, Body string
+	// CreatedAt is when GitHub says the comment was posted. A triage reply
+	// older than the proposal it names is ignored.
+	CreatedAt time.Time
 }
 
 // Issue is the part of a GitHub issue the finder reads. Comments are fetched

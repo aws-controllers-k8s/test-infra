@@ -65,7 +65,7 @@ func TestTickTriagesThenAMaintainerDecides(t *testing.T) {
 		assert.Equal(t, "config-only", field.ChangeClass)
 	}
 
-	accept := issuefinder.TriageCommand{Issue: 27, IssueURL: viewIssue, CommentID: 7, Author: "maintainer", Verb: "accept", LaunchID: id}
+	accept := issuefinder.TriageCommand{Issue: 27, IssueURL: viewIssue, CommentID: 7, Author: "maintainer", Verb: "accept", LaunchID: id, CreatedAt: now.Add(2 * time.Hour)}
 	res = Tick(ctx, Config{Now: now.Add(3 * time.Hour), Policy: &p, Launcher: f, TriageCommands: []issuefinder.TriageCommand{accept}}, items)
 	assert.Empty(t, res.Skipped)
 	assert.Equal(t, ledger.Blocked, field.State, "accepted: it waits on its SDK bump")

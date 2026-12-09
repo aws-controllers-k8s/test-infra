@@ -16,6 +16,7 @@ package dispatcher
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -44,7 +45,7 @@ func proposed(t *testing.T, w *ledger.WorkItem, decision string) *ledger.WorkIte
 
 func reply(w *ledger.WorkItem, id int64, verb, decision string) issuefinder.TriageCommand {
 	return issuefinder.TriageCommand{Issue: 27, IssueURL: w.Links.ViewIssue, CommentID: id, Author: "maintainer",
-		Verb: verb, LaunchID: w.Triage.Proposal.LaunchID, Decision: decision}
+		Verb: verb, LaunchID: w.Triage.Proposal.LaunchID, Decision: decision, CreatedAt: mustTime(replyTS)}
 }
 
 func cmds(c ...issuefinder.TriageCommand) []issuefinder.TriageCommand { return c }
@@ -184,4 +185,24 @@ func TestRepliesAreBoundToTheProposal(t *testing.T) {
 	proposed(t, w, ledger.DecisionFieldHook)
 	assert.Empty(t, applyTriageCommands(items, cmds(first, later), "2026-11-12T11:00:00Z"))
 	assert.True(t, w.Triage.Pending(), "an old accept never accepts a new proposal")
+}
+
+// Launch ids are predictable: a reply posted before the proposal, or with no
+// creation time, does not apply; a later one does.
+func TestAReplyOlderThanTheProposalIsIgnored(t *testing.T) {
+	w := proposed(t, needsConfig(fieldKey, "config-only", "create-only"), ledger.DecisionFieldConfig)
+	early := reply(w, 1, "accept", "")
+	early.CreatedAt = now.Add(-time.Minute)
+	untimed := reply(w, 2, "accept", "")
+	untimed.CreatedAt = time.Time{}
+	skipped := applyTriageCommands(ledgerOf(w), cmds(early, untimed), replyTS)
+	require.Len(t, skipped, 2)
+	assert.Contains(t, skipped[0], "the reply is older than the proposal")
+	assert.Nil(t, w.Triage.Review)
+	assert.Equal(t, ledger.Triaged, w.State)
+
+	skipped = applyTriageCommands(ledgerOf(w), cmds(early, reply(w, 3, "accept", "")), replyTS)
+	assert.Len(t, skipped, 1, "only the early reply")
+	require.NotNil(t, w.Triage.Review)
+	assert.Equal(t, int64(3), w.Triage.Review.CommentID)
 }

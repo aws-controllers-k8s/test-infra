@@ -15,6 +15,7 @@ package issuefinder
 
 import (
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 
@@ -24,9 +25,10 @@ import (
 const proposalID = "autopilot-0123456789abcdef-g1-t1"
 
 func TestTriageCommands(t *testing.T) {
+	replied := time.Date(2026, 11, 12, 9, 20, 0, 0, time.UTC)
 	is := issueWith(t, 27, true, s3Header, modeField)
 	is.Comments = []Comment{
-		{ID: 1, Author: "maintainer", Body: "/autopilot triage accept " + proposalID},
+		{ID: 1, Author: "maintainer", Body: "/autopilot triage accept " + proposalID, CreatedAt: replied},
 		{ID: 2, Author: "stranger", Body: "/autopilot triage accept " + proposalID},
 		{ID: 3, Author: "maintainer", Body: "looks wrong\n/autopilot triage reject " + proposalID + " field-hook\n"},
 		{ID: 4, Author: "maintainer", Body: "```\n/autopilot triage accept " + proposalID + "\n```"},
@@ -45,7 +47,7 @@ func TestTriageCommands(t *testing.T) {
 
 	cmds, skipped := TriageCommands(cfg, []Issue{untrusted, is})
 	assert.Equal(t, []TriageCommand{
-		{Issue: 27, IssueURL: is.URL, CommentID: 1, Author: "maintainer", Verb: "accept", LaunchID: proposalID},
+		{Issue: 27, IssueURL: is.URL, CommentID: 1, Author: "maintainer", Verb: "accept", LaunchID: proposalID, CreatedAt: replied},
 		{Issue: 27, IssueURL: is.URL, CommentID: 3, Author: "maintainer", Verb: "reject", LaunchID: proposalID, Decision: ledger.DecisionFieldHook},
 		{Issue: 27, IssueURL: is.URL, CommentID: 13, Author: "maintainer", Verb: "reject", LaunchID: proposalID},
 	}, cmds)

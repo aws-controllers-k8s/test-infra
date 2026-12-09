@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"testing"
+	"time"
 
 	"github.com/google/go-github/v63/github"
 	"github.com/stretchr/testify/assert"
@@ -37,7 +38,7 @@ func TestFetchIssuesAndTeam(t *testing.T) {
 		  {"number":29,"html_url":"https://x/29","state":"closed","state_reason":"not_planned","user":{"login":"ack-bot"},"body":"c"}]`)
 	})
 	mux.HandleFunc("/repos/o/r/issues/27/comments", func(w http.ResponseWriter, r *http.Request) {
-		fmt.Fprint(w, `[{"user":{"login":"maintainer"},"body":"/autopilot wontfix sha256:0123456789abcdef"}]`)
+		fmt.Fprint(w, `[{"user":{"login":"maintainer"},"created_at":"2026-11-12T09:20:00Z","body":"/autopilot wontfix sha256:0123456789abcdef"}]`)
 	})
 	// No handler for issue 29's comments: closed issues must not be asked for them.
 	mux.HandleFunc("/orgs/o/teams/t/members", func(w http.ResponseWriter, r *http.Request) {
@@ -52,7 +53,8 @@ func TestFetchIssuesAndTeam(t *testing.T) {
 	assert.Equal(t, Issue{
 		Number: 27, URL: "https://x/27", Open: true, Author: "ack-bot",
 		Labels: []string{"service/s3"}, Body: "b",
-		Comments: []Comment{{Author: "maintainer", Body: "/autopilot wontfix sha256:0123456789abcdef"}},
+		Comments: []Comment{{Author: "maintainer", Body: "/autopilot wontfix sha256:0123456789abcdef",
+			CreatedAt: time.Date(2026, 11, 12, 9, 20, 0, 0, time.UTC)}},
 	}, issues[0])
 	assert.Equal(t, 29, issues[1].Number)
 	assert.False(t, issues[1].Open)
