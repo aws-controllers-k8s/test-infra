@@ -206,3 +206,56 @@ func TestAReplyOlderThanTheProposalIsIgnored(t *testing.T) {
 	require.NotNil(t, w.Triage.Review)
 	assert.Equal(t, int64(3), w.Triage.Review.CommentID)
 }
+
+// failedTriage is a triage that failed for good at 09:00.
+func failedTriage(t *testing.T) *ledger.WorkItem {
+	t.Helper()
+	w := triaging(needsConfig(fieldKey, "config-only", "create-only"))
+	triageFailed(w, "RESULT_INVALID", false, 2, now)
+	require.Equal(t, "RESULT_INVALID", w.Triage.Failed)
+	return w
+}
+
+func retryReply(w *ledger.WorkItem, id int64, launchID string, at time.Time) issuefinder.TriageCommand {
+	return issuefinder.TriageCommand{Issue: 27, IssueURL: w.Links.ViewIssue, CommentID: id, Author: "maintainer",
+		Verb: "retry", LaunchID: launchID, CreatedAt: at}
+}
+
+// /autopilot triage retry gives a failed triage its runs back; the next tick
+// triages it again with a new launch id.
+func TestRetryReplyRestartsAFailedTriage(t *testing.T) {
+	w := failedTriage(t)
+	id := w.Triage.Log[0].LaunchID
+	w.Triage.Rounds = 1
+	items := ledgerOf(w)
+	assert.Equal(t, 1, route(items, replyTS)[HoldTriageFailed])
+
+	skipped := applyTriageCommands(items, cmds(
+		retryReply(w, 1, id, now.Add(-time.Minute)),                                // before the failure: ignored
+		retryReply(w, 2, "autopilot-0123456789abcdef-g1-t9", now.Add(time.Minute)), // no such run
+	), replyTS)
+	assert.Equal(t, []string{"#27: /autopilot triage retry autopilot-0123456789abcdef-g1-t9 by maintainer: matches no failed triage run"}, skipped)
+	assert.Equal(t, "RESULT_INVALID", w.Triage.Failed)
+
+	assert.Empty(t, applyTriageCommands(items, cmds(retryReply(w, 3, id, now.Add(time.Minute))), replyTS))
+	assert.Empty(t, w.Triage.Failed)
+	assert.Equal(t, []int{0, 0, 1}, []int{w.Triage.Runs, w.Triage.Rounds, w.Triage.Launches})
+	assert.Equal(t, ledger.TriageEvent{TS: replyTS, Event: ledger.TriageRetried, LaunchID: id, By: "maintainer"}, w.Triage.Log[len(w.Triage.Log)-1])
+	assert.Equal(t, "TRIAGE_RETRY by maintainer", last(w).Reason)
+	assert.True(t, triageCandidate(w))
+	assertLints(t, items)
+
+	// The same reply never retries the next failure, even of the same id.
+	triaging(w)
+	triageFailed(w, "RESULT_INVALID", false, 2, now.Add(time.Hour))
+	assert.Empty(t, applyTriageCommands(items, cmds(retryReply(w, 3, id, now.Add(time.Minute))), replyTS))
+	assert.Equal(t, "RESULT_INVALID", w.Triage.Failed)
+
+	// A reply on another issue does not apply.
+	id2, _ := w.Triage.LastFailed()
+	other := retryReply(w, 4, id2.LaunchID, now.Add(2*time.Hour))
+	other.IssueURL = "https://github.com/o/ack-private/issues/99"
+	skipped = applyTriageCommands(items, cmds(other), replyTS)
+	assert.Equal(t, []string{"#27: /autopilot triage retry " + id2.LaunchID + " by maintainer: the item belongs to another issue"}, skipped)
+	assert.Equal(t, "RESULT_INVALID", w.Triage.Failed)
+}
