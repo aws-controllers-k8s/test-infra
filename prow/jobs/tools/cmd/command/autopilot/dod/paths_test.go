@@ -14,9 +14,12 @@
 package dod
 
 import (
+	"os"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"github.com/aws-controllers-k8s/test-infra/prow/jobs/tools/cmd/command/autopilot/dod/dodtest"
 )
@@ -119,4 +122,24 @@ func TestNewResourceNeedsItsE2ETest(t *testing.T) {
 	assert.Contains(t, c.Reasons, "NEW_RESOURCE_KIND_MISSING", "a hand-written apis file is no generated Kind")
 	c = run(changedFile{Path: "generator.yaml", Status: 'M'})
 	assert.Equal(t, []string{"NEW_RESOURCE_KIND_MISSING"}, c.Reasons)
+}
+
+// TestProwJobNamesNewResourcesNotCovered: prow-job.sh writes new-resource's
+// not_covered list into the PR body ("Not gated by Autopilot"); it must be
+// this one.
+func TestProwJobNamesNewResourcesNotCovered(t *testing.T) {
+	b, err := os.ReadFile("../../../../../../agent-workflows/agents/prow-job.sh")
+	require.NoError(t, err)
+	s := string(b)
+	start := strings.Index(s, "## Not gated by Autopilot")
+	require.NotEqual(t, -1, start)
+	end := strings.Index(s[start:], "NOT_GATED\n")
+	require.NotEqual(t, -1, end)
+	var got []string
+	for _, line := range strings.Split(s[start:start+end], "\n") {
+		if item, ok := strings.CutPrefix(line, "- "); ok {
+			got = append(got, item)
+		}
+	}
+	assert.Equal(t, notCovered[ClassNewResource], got)
 }
