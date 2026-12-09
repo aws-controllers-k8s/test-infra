@@ -431,7 +431,8 @@ Residual (agent and token share a uid): add-field and add-resource run the
 agent, which has an unrestricted shell tool, in the same pod and as the same
 user as `prow-job.sh` and the agent PAT (`GITHUB_TOKEN`, the `agent-secrets`
 mount). The pre-push preflight (and the org-write check: a token that can
-write the controller repository stops the job, `IDENTITY_TOO_PRIVILEGED`)
+write the controller repository, or one whose permissions GitHub does not
+return, stops the job, `IDENTITY_TOO_PRIVILEGED`)
 checks the harness's own push; the agent could push to the ack-agent fork,
 or use the PAT, without it, or replace the preflight binary. Only the prompt
 stops that today. The real fix, the agent as a separate uid without the
