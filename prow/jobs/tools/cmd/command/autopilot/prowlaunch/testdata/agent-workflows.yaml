@@ -5,7 +5,7 @@
 workflows:
     add-field:
         description: "ACK field addition workflow"
-        image: registry.example/prow:add-resource-0.0.34
+        image: registry.example/prow:add-resource-0.0.35
         command: ["/app/prow-job.sh"]
         required_args: ["service", "resource", "field"]
         optional_args: ["model", "aws-sdk-version", "work-item", "change-class", "detector-work", "server-default"]
@@ -40,7 +40,7 @@ workflows:
               env: TEST_INFRA_DIR
     add-resource:
         description: "ACK resource addition workflow"
-        image: registry.example/prow:add-resource-0.0.32
+        image: registry.example/prow:add-resource-0.0.35
         command: ["/app/prow-job.sh"]
         required_args: ["service", "resource"]
         optional_args: ["model", "aws-sdk-version", "work-item", "change-class"]
