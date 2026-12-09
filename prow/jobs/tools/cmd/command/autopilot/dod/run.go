@@ -52,9 +52,18 @@ type Options struct {
 	SDKModelPath, CacheDir string
 	PRBody                 []byte
 	Skip                   []string
-	ToolRevision           string
-	Run                    Runner
-	Log                    io.Writer
+	// CheckSet is CheckSetAll ("" too), CheckSetStatic or CheckSetExec. A
+	// static run takes no tool or checkout that runs over the PR
+	// (ACKGenerate, CodegenDir, RuntimeDir) and delegates ExecChecks; an exec
+	// run takes none of the static checks' inputs (ACKGenerate,
+	// CRDCompatJSON, SDKModelPath, PRBody) and goes through RunExec.
+	CheckSet string
+	// DelegatedRef is recorded as a static verdict's delegated_ref: where
+	// the delegated checks run (for example the exec job's launch and head).
+	DelegatedRef string
+	ToolRevision string
+	Run          Runner
+	Log          io.Writer
 }
 
 var (
@@ -79,9 +88,33 @@ func (o *Options) normalize() error {
 	case o.ACKGenerate != "" && o.CRDCompatJSON != nil:
 		return errors.New("give --ack-generate or --crd-compat-json, not both")
 	}
+	o.CheckSet = cmp.Or(o.CheckSet, CheckSetAll)
+	switch o.CheckSet {
+	case CheckSetAll:
+	case CheckSetStatic:
+		// Nothing a static run does may run a tool over the PR.
+		if o.ACKGenerate != "" || o.CodegenDir != "" || o.RuntimeDir != "" {
+			return errors.New("--checks static runs no tool over the PR: drop --ack-generate (give --crd-compat-json), --codegen-dir and --runtime-dir")
+		}
+	case CheckSetExec:
+		if o.ACKGenerate != "" || o.CRDCompatJSON != nil || o.SDKModelPath != "" || o.PRBody != nil {
+			return errors.New("--checks exec runs only build and regen-clean: drop --ack-generate, --crd-compat-json, --sdk-model and --pr-body-file")
+		}
+	default:
+		return fmt.Errorf("--checks %q is not one of %s", o.CheckSet, strings.Join(CheckSets, ", "))
+	}
+	switch {
+	case o.DelegatedRef != "" && o.CheckSet != CheckSetStatic:
+		return errors.New("--delegated-ref needs --checks static")
+	case o.DelegatedRef != "" && !delegatedRefRE.MatchString(o.DelegatedRef):
+		return fmt.Errorf("--delegated-ref %q is not one token of [A-Za-z0-9._:/@+=-]", o.DelegatedRef)
+	}
 	for _, s := range o.Skip {
 		if !slices.Contains(CheckOrder, s) {
 			return fmt.Errorf("--skip-check %q is not a check (%s)", s, strings.Join(CheckOrder, ", "))
+		}
+		if !inCheckSet(o.CheckSet, s) {
+			return fmt.Errorf("--skip-check %q is not in --checks %s (%s)", s, o.CheckSet, strings.Join(ChecksIn(o.CheckSet), ", "))
 		}
 	}
 	o.HeadRef = cmp.Or(o.HeadRef, "HEAD")
@@ -241,12 +274,43 @@ var runOrder = []string{
 	CheckRegenClean, CheckSensitive, CheckIgnore, CheckBuild,
 }
 
-// Run gathers one PR's inputs from git, runs every check in CheckOrder and
-// decides. An error means no verdict.
+// Run gathers one PR's inputs from git, runs the checks of o.CheckSet (all of
+// CheckOrder by default; StaticChecks, with ExecChecks delegated, for
+// CheckSetStatic) and decides. An error means no verdict. An exec run has no
+// verdict: use RunExec.
 func Run(ctx context.Context, o Options) (*Verdict, error) {
 	if err := o.normalize(); err != nil {
 		return nil, err
 	}
+	if o.CheckSet == CheckSetExec {
+		return nil, errors.New("--checks exec writes an exec result, not a verdict (RunExec)")
+	}
+	r, err := runChecks(ctx, o)
+	if err != nil {
+		return nil, err
+	}
+	v := decide(o.ChangeClass, r.provenanceBinds, r.checks)
+	v.Tool = r.tool
+	v.Subject = r.subject
+	v.Inputs = r.inputs
+	v.HumanCommits = r.humans
+	v.DelegatedRef = o.DelegatedRef
+	return &v, nil
+}
+
+// ran is what runChecks found: the checks of the run's set (and, for a static
+// run, the delegated ones) in CheckOrder.
+type ran struct {
+	tool            Tool
+	subject         Subject
+	inputs          Inputs
+	humans          int
+	provenanceBinds bool
+	checks          []Check
+}
+
+// runChecks runs o.CheckSet's checks; o is normalized.
+func runChecks(ctx context.Context, o Options) (*ran, error) {
 	src := gitRepo{dir: o.RepoDir}
 	head, err := src.commitSHA(ctx, o.HeadRef)
 	if err != nil {
@@ -291,8 +355,9 @@ func Run(ctx context.Context, o Options) (*Verdict, error) {
 	}
 
 	skip := func(id string) bool { return slices.Contains(o.Skip, id) }
+	runs := func(id string) bool { return inCheckSet(o.CheckSet, id) && !skip(id) }
 	var scratch gitRepo
-	if o.ACKGenerate != "" || !skip(CheckBuild) || (o.CodegenDir != "" && !skip(CheckRegenClean)) {
+	if o.ACKGenerate != "" || runs(CheckBuild) || (o.CodegenDir != "" && runs(CheckRegenClean)) {
 		s, cleanup, err := cloneScratch(ctx, src, head)
 		if err != nil {
 			return nil, err
@@ -360,8 +425,10 @@ func Run(ctx context.Context, o Options) (*Verdict, error) {
 		}
 		return err
 	}
-	if err := loadModel(); err != nil {
-		return nil, err
+	if o.CheckSet != CheckSetExec {
+		if err := loadModel(); err != nil {
+			return nil, err
+		}
 	}
 
 	// Checks run in runOrder: everything that only reads inputs first, then
@@ -370,6 +437,12 @@ func Run(ctx context.Context, o Options) (*Verdict, error) {
 	results := map[string]Check{}
 	humans := 0
 	for _, id := range runOrder {
+		if !inCheckSet(o.CheckSet, id) {
+			if o.CheckSet == CheckSetStatic {
+				results[id] = DelegatedCheck(id)
+			}
+			continue
+		}
 		if skip(id) {
 			results[id] = skipCheck(id, "SKIPPED_BY_FLAG")
 			continue
@@ -417,20 +490,20 @@ func Run(ctx context.Context, o Options) (*Verdict, error) {
 	}
 	checks := make([]Check, 0, len(CheckOrder))
 	for _, id := range CheckOrder {
-		checks = append(checks, results[id])
+		if c, ok := results[id]; ok {
+			checks = append(checks, c)
+		}
 	}
 	// Tools killed by the deadline look like failing checks; a run that ran
 	// out of time has no verdict.
 	if err := ctx.Err(); err != nil {
 		return nil, fmt.Errorf("dod did not finish: %w", err)
 	}
-
-	v := decide(o.ChangeClass, provenanceBinds, checks)
-	v.Tool = Tool{Name: ToolName, Revision: cmp.Or(o.ToolRevision, "unknown")}
-	v.Subject = Subject{Repo: o.Repo, Service: o.Service, BaseSHA: mb, HeadSHA: head, HeadTree: tree}
-	v.Inputs = in
-	v.HumanCommits = humans
-	return &v, nil
+	return &ran{
+		tool:    Tool{Name: ToolName, Revision: cmp.Or(o.ToolRevision, "unknown")},
+		subject: Subject{Repo: o.Repo, Service: o.Service, BaseSHA: mb, HeadSHA: head, HeadTree: tree},
+		inputs:  in, humans: humans, provenanceBinds: provenanceBinds, checks: checks,
+	}, nil
 }
 
 // WriteText is the human-readable form of a verdict.
@@ -450,8 +523,13 @@ func WriteText(w io.Writer, v *Verdict, digest string) error {
 			fmt.Fprintf(&b, "  %s %s %s:%d %s\n", mark, f.Signature, f.File, f.Line, f.Detail)
 		}
 	}
-	fmt.Fprintf(&b, "verdict %s reclassify_to=%q labels=%s human_commits=%d not_covered=%s\n",
-		v.Verdict, v.ReclassifyTo, strings.Join(v.Labels, ","), v.HumanCommits, strings.Join(v.NotCovered, ","))
+	fmt.Fprintf(&b, "verdict %s reclassify_to=%q labels=%s human_commits=%d not_covered=%s check_set=%s delegated=%s\n",
+		v.Verdict, v.ReclassifyTo, strings.Join(v.Labels, ","), v.HumanCommits, strings.Join(v.NotCovered, ","),
+		v.CheckSet, strings.Join(v.Delegated, ","))
+	if len(v.Delegated) > 0 {
+		fmt.Fprintf(&b, "delegated %s: not run here and not covered by this verdict; they must pass in their own job (delegated_ref=%q)\n",
+			strings.Join(v.Delegated, ","), v.DelegatedRef)
+	}
 	fmt.Fprintf(&b, "%s: %s\n", TrailerKey, digest)
 	_, err := io.WriteString(w, b.String())
 	return err

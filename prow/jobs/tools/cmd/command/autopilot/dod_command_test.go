@@ -19,6 +19,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"io"
 	"os"
@@ -180,4 +181,100 @@ func TestVerifyVerdictSignature(t *testing.T) {
 	assert.Equal(t, 2, exitCodeOf(t, err), "unsigned")
 	_, err = verify(pubB64, "")
 	assert.Equal(t, 2, exitCodeOf(t, err), "--public-key needs --signature-file")
+}
+
+// --checks static writes a pending verdict (exit 3) that verify-verdict finds
+// consistent and reports as pending (exit 3, 0 with --allow-fail), naming the
+// delegated checks. The mechanical class binds no CRD check, so no document
+// is needed.
+func TestRunDodStaticIsPending(t *testing.T) {
+	ctx := context.Background()
+	r, base := mechanicalRepo(t)
+	dir := t.TempDir()
+	file := filepath.Join(dir, "verdict.json")
+	f := dodFlags{repoDir: r.Dir, service: "c", baseRef: base, headRef: "HEAD", changeClass: "mechanical", output: "text",
+		checks: dod.CheckSetStatic, delegatedRef: "launch:exec-1", verdictOut: file}
+	var out bytes.Buffer
+	err := runDod(ctx, f, strings.NewReader(""), &out, io.Discard)
+	assert.Equal(t, 3, exitCodeOf(t, err), "%v", err)
+	assert.Contains(t, out.String(), "verdict pending")
+	assert.Contains(t, out.String(), "check_set=static delegated=build,regen-clean")
+	b, err := os.ReadFile(file)
+	require.NoError(t, err)
+	v, err := dod.ParseVerdict(b)
+	require.NoError(t, err)
+	assert.Equal(t, dod.StatusPending, v.Verdict)
+	assert.Equal(t, "launch:exec-1", v.DelegatedRef)
+
+	verify := func(allowFail bool) (string, error) {
+		var vout bytes.Buffer
+		err := runVerify(ctx, verifyFlags{file: file, repoDir: r.Dir, commit: "HEAD", gateVerdict: dod.Digest(b), allowFail: allowFail}, &vout)
+		return vout.String(), err
+	}
+	vout, err := verify(false)
+	assert.Equal(t, 3, exitCodeOf(t, err), "pending is not pass")
+	assert.Contains(t, vout, "verdict ok")
+	assert.Contains(t, vout, "verdict=pending")
+	assert.Contains(t, vout, "check_set=static delegated=build,regen-clean")
+	assert.Contains(t, vout, "they must pass in their own job")
+	_, err = verify(true)
+	assert.NoError(t, err, "--allow-fail: consistent is enough")
+
+	forged := filepath.Join(dir, "forged.json")
+	fake := strings.Replace(string(b), `"verdict": "pending"`, `"verdict": "pass"`, 1)
+	require.NotEqual(t, string(b), fake)
+	require.NoError(t, os.WriteFile(forged, []byte(fake), 0o644))
+	assert.Equal(t, 2, exitCodeOf(t, runVerify(ctx, verifyFlags{file: forged, repoDir: r.Dir, commit: "HEAD", gateVerdict: dod.Digest([]byte(fake))}, io.Discard)),
+		"a static verdict edited to pass does not follow from its checks")
+
+	for name, mut := range map[string]func(*dodFlags){
+		"static with codegen":     func(f *dodFlags) { f.codegenDir = r.Dir },
+		"static with exec result": func(f *dodFlags) { f.execResultOut = filepath.Join(dir, "x.json") },
+		"unknown set":             func(f *dodFlags) { f.checks = "most" },
+	} {
+		g := f
+		g.verdictOut = ""
+		mut(&g)
+		assert.Equal(t, 2, exitCodeOf(t, runDod(ctx, g, strings.NewReader(""), io.Discard, io.Discard)), name)
+	}
+}
+
+// --checks exec writes the unsigned exec result and no verdict; the real go
+// command runs offline.
+func TestRunDodExecWritesAnUnsignedResult(t *testing.T) {
+	ctx := context.Background()
+	r, base := mechanicalRepo(t)
+	dir := t.TempDir()
+	file := filepath.Join(dir, "exec-result.json")
+	f := dodFlags{repoDir: r.Dir, service: "c", baseRef: base, headRef: "HEAD", changeClass: "mechanical", output: "json",
+		checks: dod.CheckSetExec, execResultOut: file}
+	var out bytes.Buffer
+	require.NoError(t, runDod(ctx, f, strings.NewReader(""), &out, io.Discard))
+	b, err := os.ReadFile(file)
+	require.NoError(t, err)
+	assert.Equal(t, out.String(), string(b))
+	var res dod.ExecResult
+	require.NoError(t, json.Unmarshal(b, &res))
+	assert.Equal(t, dod.ExecSchema, res.Schema)
+	assert.Equal(t, dod.ExecNotice, res.Notice)
+	assert.Equal(t, dod.StatusPass, res.Outcome, "%v", res.Reasons)
+	assert.Equal(t, r.Git("rev-parse", "HEAD"), res.Subject.HeadSHA)
+	_, err = dod.ParseVerdict(b)
+	assert.Error(t, err, "an exec result is not a verdict")
+
+	r.Write("main.go", "package main\n\nfunc main() { undefined() }\n")
+	r.Commit("broken")
+	err = runDod(ctx, f, strings.NewReader(""), io.Discard, io.Discard)
+	assert.Equal(t, 1, exitCodeOf(t, err), "%v", err)
+
+	for name, mut := range map[string]func(*dodFlags){
+		"exec with verdict-out": func(f *dodFlags) { f.verdictOut = filepath.Join(dir, "v.json") },
+		"exec with trailer-out": func(f *dodFlags) { f.trailerOut = filepath.Join(dir, "t.txt") },
+		"exec with pr body":     func(f *dodFlags) { f.prBody = "-" },
+		"exec-result-out alone": func(f *dodFlags) { f.checks = "" },
+	} {
+		g := f
+		mut(&g)
+		assert.Equal(t, 2, exitCodeOf(t, runDod(ctx, g, strings.NewReader("body"), io.Discard, io.Discard)), name)
+	}
 }
