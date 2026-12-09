@@ -50,6 +50,10 @@ type Workflow struct {
 	// preset merging runs only in Prow's config loader, which submitting ProwJob CRs
 	// directly bypasses.
 	E2E bool `yaml:"e2e,omitempty" json:"e2e,omitempty"`
+	// DispatcherOnly marks a workflow only the ACK Autopilot Dispatcher
+	// starts (triage): the plugin refuses it, because its pods would get
+	// agent-secrets and workflow-runner and skip the Dispatcher's caps.
+	DispatcherOnly bool `yaml:"dispatcher_only,omitempty" json:"dispatcher_only,omitempty"`
 }
 
 type SecretKeyRef struct {
