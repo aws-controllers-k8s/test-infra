@@ -197,6 +197,8 @@ func TestDodScriptChecksSelector(t *testing.T) {
 		"unknown set":            {[]string{"AUTOPILOT_DOD_CHECKS=most"}, "AUTOPILOT_DOD_CHECKS must be all, static or exec"},
 		"crd document with all":  {[]string{"AUTOPILOT_DOD_CRD_COMPAT_JSON=/x.json"}, "are for AUTOPILOT_DOD_CHECKS=static"},
 		"delegated ref for exec": {[]string{"AUTOPILOT_DOD_CHECKS=exec", "AUTOPILOT_DOD_DELEGATED_REF=x"}, "are for AUTOPILOT_DOD_CHECKS=static"},
+		"ack-generate with all":  {[]string{"AUTOPILOT_DOD_ACK_GENERATE=/x"}, "are for AUTOPILOT_DOD_CHECKS=static"},
+		"both crd sources":       {[]string{"AUTOPILOT_DOD_CHECKS=static", "AUTOPILOT_DOD_ACK_GENERATE=/x", "AUTOPILOT_DOD_CRD_COMPAT_JSON=/y"}, "not both"},
 		// A valid set gets as far as the next required input.
 		"static is accepted": {[]string{"AUTOPILOT_DOD_CHECKS=static", "AUTOPILOT_DOD_DELEGATED_REF=x"}, "SERVICE must be set"},
 		"default is all":     {nil, "SERVICE must be set"},
