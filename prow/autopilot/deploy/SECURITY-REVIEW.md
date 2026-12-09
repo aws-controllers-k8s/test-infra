@@ -241,6 +241,7 @@ All PRs stay human-merge (Phases 1-4); the org rulesets make that a control.
 - [ ] Land the policy change (ack-private) before or with enabling: merging adds the `autopilot-dispatch` periodic, which reads the policy every 30 minutes; with no lane enabled it launches nothing.
 - [ ] test-infra PR: `serviceAccountName: autopilot-dispatcher` and `AUTOPILOT_LAUNCHER_ENABLED: "true"` in `autopilot-dispatch.tpl`; `make prow-gen`.
 - [ ] Watch one dry tick on the new ServiceAccount (`AUTOPILOT_LEDGER_WRITE` unchanged): no `problem inventory:` line, Status reads work.
+- [ ] The image bot has updated `prow/agent-workflows/agent-workflows.yaml` to the stack's add-resource tag (the one in `prow/agent-workflows/images_config.yaml`) before any lane is enabled in the policy. The committed file keeps the older tag until the image is built.
 - [ ] ack-private PR: `launcher: prow`, `services:` reduced to one low-risk service first.
 - [ ] Before `AUTOPILOT_SDK_BUMP_WRITE_ENABLED: "true"`: sdk-bump's build steps (regeneration, `go get`, `go mod tidy`, attribution-gen, crd-compat-check, the dod build check) run as the sandbox user with a clean environment, and only the root process holds the token (autopilot-lifecycle).
 - [ ] Before `AUTOPILOT_SDK_BUMP_WRITE_ENABLED: "true"`: sdk-bump has its own fine-grained token (Contents and Pull requests on the controller repos only; org admin), so a stolen token is bounded by GitHub, not by the binary.
