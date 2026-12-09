@@ -133,9 +133,16 @@ func bump(ctx context.Context, o Options, t Target) Report {
 	if why := regenerate(ctx, o, t, cg, rt); why != "" {
 		return stop(OutcomeFailed, why, url)
 	}
-	if changed, err := g.dirty(ctx); err != nil || !changed {
-		o.logf("regeneration changed nothing (%v)", err)
-		return stop(OutcomeNoChange, "NO_DIFF", url)
+	// The pin is below the target, so regeneration must change something (at
+	// least the metadata's SDK version): no diff means it did not really run.
+	changed, err := g.dirty(ctx)
+	if err != nil {
+		o.logf("%v", err)
+		return stop(OutcomeFailed, "CHECKOUT_UNREADABLE", url)
+	}
+	if !changed {
+		o.logf("regeneration changed nothing")
+		return stop(OutcomeNeedsHuman, "NO_DIFF", url)
 	}
 	head, err := g.commitBump(ctx, base, commitMessage(o.WorkItem, t, before), o.BotName, o.BotEmail)
 	if err != nil {
