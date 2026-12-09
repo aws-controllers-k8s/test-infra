@@ -126,11 +126,13 @@ func gateFrom(passed, known bool) gateState {
 }
 
 // applyMergeBlock sets autopilot/server-default on head, the labels, and the
-// draft state: draft while the merge block holds or the gate failed, ready
-// when the gate passed and nothing blocks. With the gate unknown it changes
-// the draft state only for the merge block, so a refresh does not undo what
-// the Dispatcher's dod gate decided. It adds only the labels it owns (plus
-// autopilot/sensitive-path from the verdict) and removes only the block label.
+// draft state. It never marks the PR ready: the Dispatcher does, once its own
+// signed dod gate passes at the PR head; this run's in-pod verdict is
+// only advice. It turns a ready PR back into a draft when the merge block
+// holds or the gate failed; with the gate unknown it drafts only for the merge
+// block, so a refresh does not undo what the Dispatcher's dod gate decided. It
+// adds only the labels it owns (plus autopilot/sensitive-path from the
+// verdict) and removes only the block label.
 func applyMergeBlock(ctx context.Context, o Options, pr PR, head string, gate gateState, deps Dependents, verdictLabels []string) error {
 	s := CommitStatus{Context: ContextServerDefault, TargetURL: o.statusURL()}
 	n, u := len(deps.Items), deps.Unresolved()
@@ -172,15 +174,8 @@ func applyMergeBlock(ctx context.Context, o Options, pr PR, head string, gate ga
 		}
 	}
 
-	draft := pr.Draft
-	switch {
-	case deps.Blocked() || gate == gateFailed:
-		draft = true
-	case gate == gatePassed:
-		draft = false
-	}
-	if draft != pr.Draft {
-		return o.Forge.SetDraft(ctx, o.repo(), pr.Number, draft)
+	if (deps.Blocked() || gate == gateFailed) && !pr.Draft {
+		return o.Forge.SetDraft(ctx, o.repo(), pr.Number, true)
 	}
 	return nil
 }
@@ -209,9 +204,9 @@ func loadDependents(o Options, generatorYAML []byte) Dependents {
 // refreshGate re-evaluates the merge block of pr at head: the checklist
 // section of its body, autopilot/server-default, the block label and the
 // draft state. It never touches autopilot/gate-verdict; it reads it, and
-// marks the PR ready only when this workflow's gate passed at head. A head
-// without that status (a person pushed) is the Dispatcher's dod gate's to
-// judge: the PR goes to draft only while the merge block holds.
+// drafts the PR when this workflow's gate failed at head. A head without that
+// status (a person pushed) is the Dispatcher's dod gate's to judge: the PR
+// goes to draft only while the merge block holds.
 func refreshGate(ctx context.Context, o Options, g gitOps, pr PR, head string) (Dependents, error) {
 	gen, err := g.showIfExists(ctx, head, "generator.yaml")
 	if err != nil {

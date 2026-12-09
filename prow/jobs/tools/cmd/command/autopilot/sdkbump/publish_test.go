@@ -16,6 +16,7 @@ package sdkbump
 import (
 	"context"
 	"io"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -101,8 +102,10 @@ func TestApplyMergeBlock(t *testing.T) {
 	assert.Equal(t, "success", f.Statuses[key].State)
 	assert.NotContains(t, got.Labels, LabelBlockedServerDefault)
 	assert.Contains(t, got.Labels, dod.LabelSensitivePath, "the block never removes other labels")
-	assert.False(t, got.Draft, "gate passed and nothing blocks: ready for review")
+	assert.True(t, got.Draft, "gate passed and nothing blocks: still draft, the Dispatcher marks it ready")
+	assert.NotContains(t, strings.Join(f.Calls, "\n"), "SetDraft")
 
+	got.Draft = false // the Dispatcher marked it ready
 	require.NoError(t, applyMergeBlock(ctx, o, *got, sha, gateFailed, resolved, nil))
 	assert.True(t, got.Draft, "a failed gate goes back to draft")
 
