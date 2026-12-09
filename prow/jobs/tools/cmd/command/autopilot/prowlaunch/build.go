@@ -48,7 +48,10 @@ const (
 )
 
 // Namespace is where Prow reads ProwJobs (prow/config/values.yaml
-// prowJobNamespace).
+// prowJobNamespace). The launcher is prod-only: it assumes this namespace and
+// test-infra main for the jobs' extra_refs (catalog.go), as the admission
+// policy does. A Dispatcher on another TEST_INFRA_BRANCH, or a Prow with
+// another job namespace, is not supported.
 const Namespace = "prow"
 
 // utilityImages are agent-plugin's (pkg/prowjob generator.go); the golden
