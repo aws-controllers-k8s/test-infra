@@ -33,6 +33,10 @@ CRD_COMPAT_REF="${AUTOPILOT_CRD_COMPAT_REF:-main}"
 MODE="${AUTOPILOT_SDK_BUMP_MODE:-bump}"
 WRITE="${AUTOPILOT_SDK_BUMP_WRITE:-false}"
 ARTIFACTS="${ARTIFACTS:-/tmp/artifacts}"
+# attribution-gen regenerates ATTRIBUTION.md with go.mod. v0.0.4 is
+# awslabs/attribution-gen HEAD (0920d0ac), which the verify-attribution image
+# builds, so both produce the same file.
+ATTRIBUTION_GEN_VERSION="v0.0.4"
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 TEST_INFRA_DIR="$(cd "$DIR/.." && pwd)"
 WORK="$(mktemp -d)"
@@ -54,10 +58,11 @@ clone "https://github.com/$ORG/code-generator.git" "$WORK/code-generator"
 clone "https://github.com/$ORG/runtime.git" "$WORK/runtime"
 git -C "$WORK/code-generator" worktree add -q --detach "$WORK/crd-compat" "$CRD_COMPAT_REF"
 make -C "$WORK/crd-compat" build-ack-generate
+GOBIN="$WORK/bin" go install "github.com/awslabs/attribution-gen@$ATTRIBUTION_GEN_VERSION"
 
 args=(autopilot sdk-bump --service "$SERVICE" --mode "$MODE" --org "$ORG"
   --controller-dir "$WORK/controller" --codegen-repo "$WORK/code-generator" --runtime-repo "$WORK/runtime"
-  --ack-generate "$WORK/crd-compat/bin/ack-generate" --cache-dir "$WORK/cache"
+  --ack-generate "$WORK/crd-compat/bin/ack-generate" --attribution-gen "$WORK/bin/attribution-gen" --cache-dir "$WORK/cache"
   --bot-name "${AUTOPILOT_GIT_NAME:-ack-bot}" --bot-email "${AUTOPILOT_GIT_EMAIL:-ack-bot@users.noreply.github.com}"
   --bot-login "${AUTOPILOT_GIT_LOGIN:-ack-bot}" --artifacts-dir "$ARTIFACTS")
 if [ -n "${GITHUB_TOKEN:-}" ] && clone --depth 1 "https://x-access-token@github.com/$ORG/$LEDGER_REPO_NAME.git" "$WORK/ledger"; then
