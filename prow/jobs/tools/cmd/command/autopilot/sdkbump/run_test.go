@@ -43,6 +43,7 @@ type bumpFixture struct {
 	builds   int
 	svcPin   string // the aws_service_sdk_version fake regeneration writes
 	failMake bool
+	noRegen  bool // make writes nothing
 	verdict  dod.Verdict
 	gateErr  error
 	gate     []dod.Options
@@ -103,6 +104,10 @@ func (f *bumpFixture) runner(ctx context.Context, dir string, env []string, name
 	case name == "make":
 		if f.failMake {
 			return nil, []byte("compile error"), errors.New("exit status 2")
+		}
+		if f.noRegen {
+			f.ctrl.Git("checkout", "--quiet", "--", ".")
+			return nil, nil, nil
 		}
 		assert.Contains(f.t, env, "AWS_SERVICE_SDK_VERSION=v1.97.3")
 		assert.Contains(f.t, env, "SERVICE_CONTROLLER_SOURCE_PATH="+f.ctrl.Dir)
@@ -330,6 +335,7 @@ func TestBumpStops(t *testing.T) {
 		"build fails":    {func(f *bumpFixture) { f.failMake = true }, Result{OutcomeFailed, "BUILD_CONTROLLER_FAILED", ""}},
 		"gate errors":    {func(f *bumpFixture) { f.gateErr = errors.New("no verdict") }, Result{OutcomeFailed, "GATE_ERROR", ""}},
 		"dirty checkout": {func(f *bumpFixture) { f.ctrl.Write("stray.txt", "x") }, Result{OutcomeFailed, "DIRTY_CHECKOUT", ""}},
+		"no diff":        {func(f *bumpFixture) { f.noRegen = true }, Result{OutcomeNeedsHuman, "NO_DIFF", ""}},
 	} {
 		f := newBumpFixture(t)
 		c.setup(f)
