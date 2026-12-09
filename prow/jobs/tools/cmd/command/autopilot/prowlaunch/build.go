@@ -42,7 +42,8 @@ const (
 	AnnotationRequest  = "ack-autopilot/request"
 	AnnotationWorkItem = "ack-autopilot/work-item"
 	// AnnotationDoNotDisrupt keeps Karpenter from evicting a long run's pod
-	// (sdk-bump only; Prow copies the job's annotations to the pod).
+	// (every job; Prow copies the job's annotations to the pod, and jobs made
+	// through the API miss default_decoration_configs, which set it).
 	AnnotationDoNotDisrupt = "karpenter.sh/do-not-disrupt"
 )
 

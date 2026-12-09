@@ -172,5 +172,5 @@ func TestAdmissionPolicyAllowsWhatBuildMakes(t *testing.T) {
 		}
 	}
 	assert.True(t, allowed[AnnotationDoNotDisrupt])
-	assert.Contains(t, s, "variables.sdkBump && object.metadata.annotations['"+AnnotationDoNotDisrupt+"'] == 'true'")
+	assert.Contains(t, s, "object.metadata.annotations['"+AnnotationDoNotDisrupt+"'] == 'true'")
 }
