@@ -263,13 +263,13 @@ func TestBumpNeverForcePushesOverHumans(t *testing.T) {
 	assert.False(t, f.forge.PRs[testRepo][0].Draft, "no draft/ready flip on a head the Dispatcher's gate owns")
 }
 
-func TestBumpReadyWhenNothingBlocks(t *testing.T) {
+func TestBumpLeavesReadyToTheDispatcher(t *testing.T) {
 	f := newBumpFixture(t)
 	f.saveLedger(bumpItem(ledger.Queued), dependent("Bucket", "logging.prefix", ServerDefaultWork, ledger.WontFix))
 	rep := Run(context.Background(), f.options())
 	require.Equal(t, OutcomePROpened, rep.Outcome)
 	pr := f.forge.PRs[testRepo][0]
-	assert.False(t, pr.Draft)
+	assert.True(t, pr.Draft, "nothing blocks, but only the Dispatcher's signed dod gate marks it ready")
 	assert.Equal(t, "success", f.status(rep.Head, ContextServerDefault))
 	assert.NotContains(t, pr.Labels, LabelBlockedServerDefault)
 }
