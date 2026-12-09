@@ -19,6 +19,7 @@ package dispatcher
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -109,6 +110,15 @@ const (
 	// newer than this Dispatcher. A rollout error, so a person looks at it.
 	ProblemResultSchema = "RESULT_SCHEMA_UNSUPPORTED"
 )
+
+// ErrLaunchInvalid wraps a Launch error about the request itself (an arg or
+// launch id of the wrong shape): retrying it can never succeed, so Tick
+// escalates the item as INVALID_LAUNCH_ARGS instead of keeping it QUEUED. A
+// launcher must not wrap errors that are about itself or its configuration.
+var ErrLaunchInvalid = errors.New("invalid launch request")
+
+// ReasonInvalidLaunchArgs is the escalation for an ErrLaunchInvalid launch.
+const ReasonInvalidLaunchArgs = "INVALID_LAUNCH_ARGS"
 
 type LaunchRequest struct {
 	LaunchID string

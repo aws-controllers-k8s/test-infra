@@ -17,6 +17,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"slices"
 	"sort"
@@ -59,7 +60,8 @@ type Result struct {
 	// Held counts the items route left in place, by reason.
 	Held map[string]int
 	// Problems are failures the next tick retries: unreadable policy, run
-	// status or launch errors. The ledger stays consistent. They never fail
+	// status or launch errors (and launches escalated as INVALID_LAUNCH_ARGS,
+	// which are not retried). The ledger stays consistent. They never fail
 	// the tick (a dry run before the bootstrap always has one); the dispatch
 	// command prints and counts them.
 	Problems []string
@@ -104,29 +106,51 @@ func Tick(ctx context.Context, cfg Config, items map[string]*ledger.WorkItem) Re
 			}
 		}
 	}
-	picks, waits := scheduleWith(items, p, cfg.Now, orphans, adopt)
-	for _, c := range waits {
-		wt := Wait{Key: c.item.Key, KeyHash: c.item.KeyHash, Cap: c.cap}
-		if c.cap == CapRetryBackoff {
-			wt.Until = c.item.NotBefore
+	// An item whose request the launcher calls invalid is escalated and gives
+	// its slot back: schedule again, so the next item in line launches in
+	// this tick. Every other launch error leaves the item QUEUED for the next
+	// tick, and it is not tried twice in one tick.
+	tried := map[string]bool{}
+	for {
+		picks, waits := scheduleWith(items, p, cfg.Now, orphans, adopt)
+		escalated := false
+		for _, c := range picks {
+			w := c.item
+			if tried[w.Key] {
+				continue
+			}
+			tried[w.Key] = true
+			run := 1
+			if w.Attempts != nil {
+				run = w.Attempts.Runs + 1
+			}
+			req := LaunchRequest{LaunchID: launchID(w, run), Workflow: c.lane.Workflow, Args: c.lane.args(w), Timeout: p.Budgets.JobTimeout()}
+			if err := launcher.Launch(ctx, req); err != nil {
+				if errors.Is(err, ErrLaunchInvalid) && !launcher.Shadow() {
+					res.Problems = append(res.Problems, fmt.Sprintf("launch %s for %s: %v; escalated %s", req.LaunchID, w.Key, err, ReasonInvalidLaunchArgs))
+					finish(w, ledger.Escalated, ts, ReasonInvalidLaunchArgs, &ledger.Verdict{Outcome: OutcomeNeedsHuman, Reason: ReasonInvalidLaunchArgs})
+					escalated = true
+					continue
+				}
+				res.Problems = append(res.Problems, fmt.Sprintf("launch %s for %s: %v", req.LaunchID, w.Key, err))
+				continue
+			}
+			res.Launched = append(res.Launched, Launch{Key: w.Key, KeyHash: w.KeyHash, Workflow: req.Workflow, LaunchID: req.LaunchID, Shadow: launcher.Shadow()})
+			if !launcher.Shadow() {
+				claim(w, req, p.Budgets, cfg.Now)
+			}
 		}
-		res.Waiting = append(res.Waiting, wt)
-	}
-	for _, c := range picks {
-		w := c.item
-		run := 1
-		if w.Attempts != nil {
-			run = w.Attempts.Runs + 1
-		}
-		req := LaunchRequest{LaunchID: launchID(w, run), Workflow: c.lane.Workflow, Args: c.lane.args(w), Timeout: p.Budgets.JobTimeout()}
-		if err := launcher.Launch(ctx, req); err != nil {
-			res.Problems = append(res.Problems, fmt.Sprintf("launch %s for %s: %v", req.LaunchID, w.Key, err))
+		if escalated {
 			continue
 		}
-		res.Launched = append(res.Launched, Launch{Key: w.Key, KeyHash: w.KeyHash, Workflow: req.Workflow, LaunchID: req.LaunchID, Shadow: launcher.Shadow()})
-		if !launcher.Shadow() {
-			claim(w, req, p.Budgets, cfg.Now)
+		for _, c := range waits {
+			wt := Wait{Key: c.item.Key, KeyHash: c.item.KeyHash, Cap: c.cap}
+			if c.cap == CapRetryBackoff {
+				wt.Until = c.item.NotBefore
+			}
+			res.Waiting = append(res.Waiting, wt)
 		}
+		break
 	}
 	res.Problems = append(res.Problems, refreshBumps(ctx, items, launcher, p.Switches, refreshing, &res)...)
 	return res

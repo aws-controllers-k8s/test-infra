@@ -114,6 +114,9 @@ holds the token too); it never writes.
   and match a fixed shape (`prowlaunch` `validators`); `work-item` must be the
   launch id's key hash; `change-class` must be the workflow's class. Args reach
   the pod as container args or environment variables, never through a shell.
+  An item whose args or launch id fail these checks can never launch: it is
+  escalated `INVALID_LAUNCH_ARGS` at once (`dispatcher.ErrLaunchInvalid`) and
+  gives its lane slot back, so it cannot hold a slot tick after tick.
 - **Names**: the job name is the launch id
   (`autopilot-<16 hex>-g<gen>-(r<run>|f<8 hex>)`), so Launch is idempotent and
   adopts a job only when its `ack-autopilot/request` digest matches.
