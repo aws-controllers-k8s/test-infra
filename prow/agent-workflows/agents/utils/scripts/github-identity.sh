@@ -8,7 +8,9 @@
 # must name it too. A configured GITHUB_ACTOR or GITHUB_EMAIL_PREFIX that names
 # another account is logged and overridden: agent-workflows.yaml carries
 # production's ack-agent, while staging's token is ack-test-agent, and the
-# mismatch made `gh repo sync ack-agent/<repo>` 404 there.
+# mismatch made `gh repo sync ack-agent/<repo>` 404 there. Which account it
+# is matters less than what it can do: prow-job.sh then refuses a token that
+# can write the org's controller repository (IDENTITY_TOO_PRIVILEGED).
 #
 # Returns non-zero, changing nothing, when gh fails or answers something that
 # is not a GitHub login and a numeric id. Works with bash 3.2.
