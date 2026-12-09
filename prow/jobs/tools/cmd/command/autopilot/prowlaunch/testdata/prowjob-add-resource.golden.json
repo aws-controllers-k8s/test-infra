@@ -3,6 +3,7 @@
   "kind": "ProwJob",
   "metadata": {
     "annotations": {
+      "karpenter.sh/do-not-disrupt": "true",
       "prow.k8s.io/job": "agent-workflow-add-resource",
       "prow.k8s.io/refs.org": "aws-controllers-k8s",
       "prow.k8s.io/refs.pull": "0",
