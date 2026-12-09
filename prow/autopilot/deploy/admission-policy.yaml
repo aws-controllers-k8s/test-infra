@@ -5,7 +5,8 @@
 # applies only to that ServiceAccount's requests and allows:
 #   CREATE: the two allowlisted jobs (prowlaunch.Allowed), each with exactly
 #           the pod prowlaunch.Build makes for it;
-#   UPDATE: an abort of a job it made (status.state=aborted), nothing else.
+#   UPDATE: an abort of a running job it made (status.state=aborted), with
+#           no other change (spec, metadata or any other status field).
 # Apply (a human, after SECURITY-REVIEW.md) with the three values resolved:
 #   envsubst '${PROW_IMAGES_REPO_URI} ${TEST_INFRA_ORG} ${PROW_LOGS_BUCKET}' \
 #     < admission-policy.yaml | kubectl apply --server-side -f -
@@ -136,6 +137,10 @@ spec:
        !has(variables.dc.default_service_account_name))
     message: "decoration: the Prow logs bucket, Prow's utility images, and no credential secrets"
   # --- UPDATE (abort) -----------------------------------------------------
+  # prowlaunch's Abort patches status.state and status.description only. The
+  # second rule names every other ProwJobStatus field of the CRD
+  # (flux/prow/crds/prowjob_customresourcedefinition.yaml); a typed status
+  # cannot be iterated in CEL.
   - expression: >-
       request.operation != 'UPDATE' ||
       (has(oldObject.metadata.labels) && 'ack-autopilot/managed-by' in oldObject.metadata.labels &&
@@ -144,8 +149,35 @@ spec:
        variables.labels == oldObject.metadata.labels &&
        (has(object.metadata.annotations) ? object.metadata.annotations : {}) ==
          (has(oldObject.metadata.annotations) ? oldObject.metadata.annotations : {}) &&
-       object.status.state == 'aborted')
+       (has(object.metadata.finalizers) ? object.metadata.finalizers : []) ==
+         (has(oldObject.metadata.finalizers) ? oldObject.metadata.finalizers : []) &&
+       (has(object.metadata.ownerReferences) ? object.metadata.ownerReferences : []) ==
+         (has(oldObject.metadata.ownerReferences) ? oldObject.metadata.ownerReferences : []) &&
+       has(object.status) && object.status.state == 'aborted')
     message: "the Dispatcher may only abort its own ProwJobs"
+  - expression: >-
+      request.operation != 'UPDATE' ||
+      (has(oldObject.status) &&
+       !(has(oldObject.status.state) && oldObject.status.state in ['success', 'failure', 'aborted', 'error']) &&
+       has(object.status.startTime) == has(oldObject.status.startTime) &&
+       (!has(object.status.startTime) || object.status.startTime == oldObject.status.startTime) &&
+       has(object.status.pendingTime) == has(oldObject.status.pendingTime) &&
+       (!has(object.status.pendingTime) || object.status.pendingTime == oldObject.status.pendingTime) &&
+       has(object.status.completionTime) == has(oldObject.status.completionTime) &&
+       (!has(object.status.completionTime) || object.status.completionTime == oldObject.status.completionTime) &&
+       has(object.status.url) == has(oldObject.status.url) &&
+       (!has(object.status.url) || object.status.url == oldObject.status.url) &&
+       has(object.status.pod_name) == has(oldObject.status.pod_name) &&
+       (!has(object.status.pod_name) || object.status.pod_name == oldObject.status.pod_name) &&
+       has(object.status.build_id) == has(oldObject.status.build_id) &&
+       (!has(object.status.build_id) || object.status.build_id == oldObject.status.build_id) &&
+       has(object.status.jenkins_build_id) == has(oldObject.status.jenkins_build_id) &&
+       (!has(object.status.jenkins_build_id) || object.status.jenkins_build_id == oldObject.status.jenkins_build_id) &&
+       has(object.status.pod_revival_count) == has(oldObject.status.pod_revival_count) &&
+       (!has(object.status.pod_revival_count) || object.status.pod_revival_count == oldObject.status.pod_revival_count) &&
+       has(object.status.prev_report_states) == has(oldObject.status.prev_report_states) &&
+       (!has(object.status.prev_report_states) || object.status.prev_report_states == oldObject.status.prev_report_states))
+    message: "an abort is of a job that has not finished, and changes no status field but state and description"
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding
