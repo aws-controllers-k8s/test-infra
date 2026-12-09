@@ -26,6 +26,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/aws-controllers-k8s/test-infra/prow/jobs/tools/cmd/command/autopilot/dispatcher"
+	"github.com/aws-controllers-k8s/test-infra/prow/jobs/tools/cmd/command/autopilot/issuefinder"
+	"github.com/aws-controllers-k8s/test-infra/prow/jobs/tools/cmd/command/autopilot/ledger"
 	"github.com/aws-controllers-k8s/test-infra/prow/jobs/tools/cmd/command/autopilot/sdkbump"
 )
 
@@ -108,6 +110,37 @@ func TestSDKBumpFromAnEmptyLedger(t *testing.T) {
 	assert.NoError(t, err)
 	rr := readRecorded(t, f)
 	assert.Equal(t, [2]string{"completed_no_change", "NO_BUMP_ITEM"}, [2]string{rr.Outcome, rr.Reason})
+}
+
+func TestSDKBumpResolveTo(t *testing.T) {
+	f := bumpFlags(t)
+	f.sdkTo, f.fromLedger, f.ledgerDir = "", true, t.TempDir()
+	f.resolveTo = filepath.Join(t.TempDir(), "item")
+	require.NoError(t, runSDKBump(context.Background(), f, env(nil), &bytes.Buffer{}))
+	assert.NoFileExists(t, f.resolveTo, "nothing to bump: the script stops")
+	assert.Equal(t, "NO_BUMP_ITEM", readRecorded(t, f).Reason)
+
+	key := issuefinder.BumpKey("s3", "service/s3/v1.97.3")
+	w := &ledger.WorkItem{Schema: ledger.Schema, Key: key, KeyHash: ledger.KeyHash(key), Generation: 1,
+		Source: "api-change", Service: "s3", Repo: "aws-controllers-k8s/s3-controller", GapClass: "regen",
+		ChangeClass: "SDK-bump", AutonomyLevel: "human-merge", PriorityBand: 3,
+		Evidence: ledger.Evidence{SDKFrom: "v1.41.5", SDKTo: "service/s3/v1.97.3"}, State: ledger.Queued,
+		History: []ledger.Transition{{TS: "2026-11-16T00:00:00Z", To: ledger.Queued, By: "issue-finder"}}}
+	require.NoError(t, ledger.Save(f.ledgerDir, map[string]*ledger.WorkItem{key: w}))
+	require.NoError(t, runSDKBump(context.Background(), f, env(nil), &bytes.Buffer{}))
+	b, err := os.ReadFile(f.resolveTo)
+	require.NoError(t, err)
+	assert.Equal(t, "sdk_to=service/s3/v1.97.3\nwork_item="+w.KeyHash+"\n", string(b))
+	rb, err := os.ReadFile(filepath.Join(f.artifactsDir, "agent-result.json"))
+	require.NoError(t, err)
+	rr, err := dispatcher.ParseResult(rb, w.KeyHash)
+	require.NoError(t, err)
+	assert.Equal(t, "JOB_INCOMPLETE", rr.Reason, "the bump run that follows records the result")
+
+	f.fromLedger, f.sdkTo = false, "service/s3/v1.97.3"
+	err = runSDKBump(context.Background(), f, env(nil), &bytes.Buffer{})
+	assert.Equal(t, "INVALID_INPUT", readRecorded(t, f).Reason, "--resolve-to needs --from-ledger")
+	assert.Equal(t, 1, sdkBumpExitCode(err))
 }
 
 func TestSDKBumpFromAnUnreadLedger(t *testing.T) {
