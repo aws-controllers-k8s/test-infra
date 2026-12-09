@@ -33,6 +33,11 @@ MAX_MODEL_BYTES = 64 << 20
 MAX_DOC_CHARS = 1500
 MAX_CONFIG_CHARS = 4000
 MAX_LISTED = 20
+
+# A name that may enter the prompt's trusted facts: SDK operation, shape id
+# (with its "#"), type or member names. These come from files (the SDK model,
+# the controller's CRD), so anything else, a newline say, is left out.
+IDENT_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.#]{0,199}$")
 _STRUCTS = ("structure", "union")
 _TAG_RE = re.compile(r"<[^>]*>")
 _SPACE_RE = re.compile(r"\s+")
@@ -307,6 +312,15 @@ class EvidencePack:
         return self.crd is not None and name.lower() in self.crd
 
 
+def _ident(name: object) -> str:
+    """name when IDENT_RE allows it in the trusted facts, else ""."""
+    return name if isinstance(name, str) and IDENT_RE.fullmatch(name) else ""
+
+
+def _idents(names: list) -> list[str]:
+    return [n for n in names if _ident(n)]
+
+
 def build(item: Item, model: Model, controller_dir: Path) -> EvidencePack:
     crd = crd_paths(controller_dir, item.resource)
     pack = EvidencePack(item=item, model=model, crd=crd)
@@ -314,16 +328,17 @@ def build(item: Item, model: Model, controller_dir: Path) -> EvidencePack:
     if found:
         _, target, member = found
         pack.field_found = True
-        pack.member_shape = target
-        pack.member_type = model.type_of(target)
+        pack.member_shape = _ident(target)
+        pack.member_type = _ident(model.type_of(target))
         pack.documentation = documentation(member, model.shapes.get(target))
-        pack.set_by = model.set_by(item.field)
-        pack.read_by = model.read_by(item.field)
-    pack.resource_operations = model.resource_operations(item.resource)
+        pack.set_by = _idents(model.set_by(item.field))
+        pack.read_by = _idents(model.read_by(item.field))
+    pack.resource_operations = _idents(model.resource_operations(item.resource))
     if crd is not None:
         lower = item.field.lower()
         pack.crd_has_field = f"spec.{lower}" in crd or f"status.{lower}" in crd
         first = lower.split(".", 1)[0]
-        pack.crd_nearby = ["crd:" + p for p in sorted(crd) if p.split(".")[1:2] == [first]][:MAX_LISTED]
+        nearby = ["crd:" + p for p in sorted(crd) if p.split(".")[1:2] == [first]]
+        pack.crd_nearby = [r for r in nearby if REF_RE.fullmatch(r)][:MAX_LISTED]
     pack.generator_excerpt = resource_excerpt(generator_config(controller_dir), item.resource)
     return pack
