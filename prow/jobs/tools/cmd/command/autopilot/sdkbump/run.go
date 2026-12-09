@@ -20,7 +20,9 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 
 	"golang.org/x/mod/semver"
@@ -130,8 +132,8 @@ func bump(ctx context.Context, o Options, t Target) Report {
 	if err := g.checkout(ctx, base); err != nil {
 		return stop(OutcomeFailed, "CHECKOUT_UNREADABLE", url)
 	}
-	if why := regenerate(ctx, o, t, cg, rt); why != "" {
-		return stop(OutcomeFailed, why, url)
+	if outcome, why := regenerate(ctx, o, t, cg, rt); outcome != "" {
+		return stop(outcome, why, url)
 	}
 	// The pin is below the target, so regeneration must change something (at
 	// least the metadata's SDK version): no diff means it did not really run.
@@ -238,8 +240,14 @@ func bump(ctx context.Context, o Options, t Target) Report {
 }
 
 // regenerate runs go get, build, go mod tidy, build. It
-// returns the failure reason, or "".
-func regenerate(ctx context.Context, o Options, t Target, codegen, runtime string) string {
+// returns the outcome and reason of the first step that fails, or "", "".
+// A step that fails on the network, a signal or the deadline is the job's
+// environment (failed REGEN_ENV_FAILED, backed off). Any other failure is
+// the same on every retry, so it goes to a person with the step's reason:
+// generator.yaml naming a member the SDK dropped fails build-controller, and
+// a target the module proxy does not serve is SDK_VERSION_UNAVAILABLE. The
+// full output of a failed step is regen-<n>-<step>.log in the artifacts.
+func regenerate(ctx context.Context, o Options, t Target, codegen, runtime string) (string, string) {
 	goEnv := []string{"GOFLAGS=-mod=mod"}
 	// codegen and runtime are fresh worktrees: make build-controller builds
 	// bin/ack-generate, but build-controller-release.sh looks for the binary
@@ -256,23 +264,47 @@ func regenerate(ctx context.Context, o Options, t Target, codegen, runtime strin
 		mk = append(mk, "ACK_GENERATE_CACHE_DIR="+o.CacheDir)
 	}
 	steps := []struct {
-		dir, why string
-		env      []string
-		cmd      []string
+		dir, name, why string
+		env            []string
+		cmd            []string
 	}{
-		{o.ControllerDir, "GO_GET_FAILED", goEnv, []string{"go", "get", sdkServicePrefix + t.Package + "@" + t.Version}},
-		{codegen, "BUILD_CONTROLLER_FAILED", mk, []string{"make", "build-controller", "SERVICE=" + o.Service}},
-		{o.ControllerDir, "GO_MOD_TIDY_FAILED", goEnv, []string{"go", "mod", "tidy"}},
-		{codegen, "BUILD_CONTROLLER_FAILED", mk, []string{"make", "build-controller", "SERVICE=" + o.Service}},
+		{o.ControllerDir, "go-get", "GO_GET_FAILED", goEnv, []string{"go", "get", sdkServicePrefix + t.Package + "@" + t.Version}},
+		{codegen, "build-controller", "BUILD_CONTROLLER_FAILED", mk, []string{"make", "build-controller", "SERVICE=" + o.Service}},
+		{o.ControllerDir, "go-mod-tidy", "GO_MOD_TIDY_FAILED", goEnv, []string{"go", "mod", "tidy"}},
+		{codegen, "build-controller", "BUILD_CONTROLLER_FAILED", mk, []string{"make", "build-controller", "SERVICE=" + o.Service}},
 	}
-	for _, s := range steps {
-		if _, stderr, err := o.Run(ctx, s.dir, s.env, s.cmd[0], s.cmd[1:]...); err != nil {
-			o.logf("%s: %v", strings.Join(s.cmd, " "), err)
-			logTail(o.Log, s.cmd[0], stderr)
-			return s.why
+	for i, s := range steps {
+		stdout, stderr, err := o.Run(ctx, s.dir, s.env, s.cmd[0], s.cmd[1:]...)
+		if err == nil {
+			continue
 		}
+		o.logf("%s: %v", strings.Join(s.cmd, " "), err)
+		logTail(o.Log, s.cmd[0], stderr)
+		out := append(append([]byte{}, stdout...), stderr...)
+		if err := writeArtifacts(o.ArtifactsDir, map[string][]byte{fmt.Sprintf("regen-%d-%s.log", i+1, s.name): out}); err != nil {
+			o.logf("artifacts: %v", err)
+		}
+		switch {
+		case envFailure(ctx, err, out):
+			return OutcomeFailed, "REGEN_ENV_FAILED"
+		case s.why == "GO_GET_FAILED" && versionMissing.Match(out):
+			return OutcomeNeedsHuman, "SDK_VERSION_UNAVAILABLE"
+		}
+		return OutcomeNeedsHuman, s.why
 	}
-	return ""
+	return "", ""
+}
+
+var (
+	networkError   = regexp.MustCompile(`dial tcp|i/o timeout|TLS handshake timeout|connection reset|connection refused|no such host|unexpected EOF|proxyconnect|50[234] (Bad Gateway|Service Unavailable|Gateway Timeout)`)
+	versionMissing = regexp.MustCompile(`unknown revision|no matching versions|invalid version|404 Not Found|410 Gone`)
+)
+
+// envFailure: the step was cut short (deadline, signal) or the output shows a
+// network error, so a later run can succeed.
+func envFailure(ctx context.Context, err error, out []byte) bool {
+	var ee *exec.ExitError
+	return ctx.Err() != nil || (errors.As(err, &ee) && !ee.Exited()) || networkError.Match(out)
 }
 
 // crdCompat runs crd-compat-check in the controller checkout (at the bump

@@ -21,7 +21,8 @@
     "MODEL_UNAVAILABLE",
     "PR_CREATE_FAILED",
     "PR_UPDATE_FAILED",
-    "PUSH_FAILED"
+    "PUSH_FAILED",
+    "REGEN_ENV_FAILED"
   ],
   "work": [
     "BRANCH_MOVED",
