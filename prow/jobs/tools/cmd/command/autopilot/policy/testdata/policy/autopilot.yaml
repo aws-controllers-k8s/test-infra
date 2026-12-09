@@ -10,4 +10,5 @@ launcher: shadow
 services: [s3, iam, rds, ec2, eks]
 # true: abort every run in flight on each tick, escalate its item and launch
 # nothing. Needs launcher: prow; the shadow launcher only reports it.
+# Optional: absent means false.
 abort_inflight: false

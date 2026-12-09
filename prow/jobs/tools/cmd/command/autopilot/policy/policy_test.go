@@ -132,6 +132,20 @@ func TestLauncherProwAndAbortInflight(t *testing.T) {
 	require.NoError(t, err)
 	assert.False(t, p.Switches.AbortInflight, "Phase 1 default")
 
-	_, err = Load(withFiles(t, [3]string{SwitchesFile, "abort_inflight: false\n", ""}))
-	assert.ErrorContains(t, err, `missing key "abort_inflight"`)
+}
+
+// abort_inflight is optional: a policy file without it (written before the
+// switch existed) loads with the kill switch off.
+func TestAbortInflightOptional(t *testing.T) {
+	p, err := Load(withFiles(t, [3]string{SwitchesFile, "abort_inflight: false\n", ""}))
+	require.NoError(t, err)
+	assert.False(t, p.Switches.AbortInflight)
+
+	p, err = Load(withFiles(t, [3]string{SwitchesFile, "abort_inflight: false\n", "abort_inflight: true\n"}))
+	require.NoError(t, err)
+	assert.True(t, p.Switches.AbortInflight)
+
+	// Every other switch stays required.
+	_, err = Load(withFiles(t, [3]string{SwitchesFile, "paused: false\n", ""}))
+	assert.ErrorContains(t, err, `missing key "paused"`)
 }
