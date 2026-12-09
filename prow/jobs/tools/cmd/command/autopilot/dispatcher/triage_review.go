@@ -28,12 +28,13 @@ import (
 // item's view issue and be posted after the proposal was made. The first deciding reply (accept, or reject with a
 // decision) wins; a bare reject is recorded and leaves the item for a later
 // deciding reply. There is no other way for a proposal to apply: Phase 1 has
-// no auto-accept. It returns one line per reply ignored for a reason a
+// no auto-accept. A retry reply names a failed triage instead (retryTriage). It returns one line per reply ignored for a reason a
 // maintainer should see; replies already applied, replies to a past
 // proposal and replies on finished items are ignored silently.
 func applyTriageCommands(items map[string]*ledger.WorkItem, cmds []issuefinder.TriageCommand, ts string) []string {
 	current := map[string]*ledger.WorkItem{}
 	past := map[string]bool{}
+	failed, pastFailed := map[string]*ledger.WorkItem{}, map[string]bool{}
 	for _, k := range sortedKeys(items) {
 		t := items[k].Triage
 		if t == nil {
@@ -42,9 +43,15 @@ func applyTriageCommands(items map[string]*ledger.WorkItem, cmds []issuefinder.T
 		if t.Proposal != nil {
 			current[t.Proposal.LaunchID] = items[k]
 		}
+		if e, ok := t.LastFailed(); ok {
+			failed[e.LaunchID] = items[k]
+		}
 		for _, e := range t.Log {
-			if e.Event == ledger.TriageProposed {
+			switch e.Event {
+			case ledger.TriageProposed:
 				past[e.LaunchID] = true
+			case ledger.TriageFailed:
+				pastFailed[e.LaunchID] = true
 			}
 		}
 	}
@@ -52,6 +59,14 @@ func applyTriageCommands(items map[string]*ledger.WorkItem, cmds []issuefinder.T
 	for _, c := range cmds {
 		skip := func(why string) {
 			skipped = append(skipped, fmt.Sprintf("#%d: /autopilot triage %s %s by %s: %s", c.Issue, c.Verb, c.LaunchID, c.Author, why))
+		}
+		if c.Verb == "retry" {
+			if !pastFailed[c.LaunchID] {
+				skip("matches no failed triage run")
+			} else if why := retryTriage(failed[c.LaunchID], c, ts); why != "" {
+				skip(why)
+			}
+			continue
 		}
 		w, ok := current[c.LaunchID]
 		if !ok {
@@ -106,6 +121,32 @@ func applyTriageCommands(items map[string]*ledger.WorkItem, cmds []issuefinder.T
 		review(w, c, decision, ts)
 	}
 	return skipped
+}
+
+// retryTriage applies /autopilot triage retry to w, the item whose triage
+// failed for good with c's launch id as its last failed run: its runs and
+// rounds start over (ledger.Triage.Retry) and it is triaged again. The reply
+// must be newer than that failure, so a reply that retried it once never
+// retries a later failure of the same id (a launch the launcher refused is
+// retried with the same id); such a reply, and one for a triage no longer
+// failed, is ignored silently. It returns why else the reply did not apply.
+func retryTriage(w *ledger.WorkItem, c issuefinder.TriageCommand, ts string) string {
+	if w == nil {
+		return ""
+	}
+	if w.Links.ViewIssue != c.IssueURL {
+		return "the item belongs to another issue"
+	}
+	if w.State != ledger.Detected {
+		return "the item is " + string(w.State)
+	}
+	e, _ := w.Triage.LastFailed()
+	if at, err := time.Parse(time.RFC3339, e.TS); err != nil || c.CreatedAt.IsZero() || c.CreatedAt.Before(at) {
+		return ""
+	}
+	w.Triage.Retry(c.LaunchID, c.Author, ts)
+	transition(w, ledger.Detected, ts, "TRIAGE_RETRY by "+c.Author)
+	return ""
 }
 
 // review records a maintainer's reply and applies its decision: a class

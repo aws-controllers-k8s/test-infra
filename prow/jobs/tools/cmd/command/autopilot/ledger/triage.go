@@ -61,11 +61,14 @@ const (
 	TriageFailed    = "failed"
 	TriageDiscarded = "discarded"
 	TriageStale     = "stale"
+	// TriageRetried: a team member's /autopilot triage retry cleared a
+	// failed triage (By, and LaunchID of the failed run).
+	TriageRetried = "retried"
 )
 
 var triageEvents = map[string]bool{
 	TriageStarted: true, TriageProposed: true, TriageFailed: true, TriageDiscarded: true, TriageStale: true,
-	ReviewAccepted: true, ReviewRejected: true,
+	TriageRetried: true, ReviewAccepted: true, ReviewRejected: true,
 }
 
 const (
@@ -199,6 +202,27 @@ func (t *Triage) Restart(input, ts string) {
 	t.Input, t.Runs, t.Claim, t.Failed, t.Proposal, t.Review = input, 0, nil, "", nil, nil
 	t.NotBefore, t.Rounds = "", 0
 	t.AppendLog(TriageEvent{TS: ts, Event: TriageStale, LaunchID: id})
+}
+
+// LastFailed is the latest failed event of a triage that failed for good
+// (Failed set), which /autopilot triage retry names, or false.
+func (t *Triage) LastFailed() (TriageEvent, bool) {
+	if t == nil || t.Failed == "" {
+		return TriageEvent{}, false
+	}
+	for i := len(t.Log) - 1; i >= 0; i-- {
+		if t.Log[i].Event == TriageFailed {
+			return t.Log[i], true
+		}
+	}
+	return TriageEvent{}, false
+}
+
+// Retry gives a failed triage its runs and rounds back, keeping Launches
+// (no launch id is reused) and Log, and logs a retried event.
+func (t *Triage) Retry(launchID, by, ts string) {
+	t.Failed, t.Runs, t.Rounds, t.NotBefore = "", 0, 0, ""
+	t.AppendLog(TriageEvent{TS: ts, Event: TriageRetried, LaunchID: launchID, By: by})
 }
 
 // AppendLog adds e and keeps the last MaxTriageLog events.
