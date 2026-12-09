@@ -27,6 +27,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -61,9 +62,13 @@ var Allowed = map[string]string{
 	"triage": "agent-workflow-triage",
 	// The new-resource lane, agent-plugin's add-resource job.
 	"add-resource": "agent-workflow-add-resource",
-	// ack-dod on a PR head, defined in this package (DOD): no
-	// secrets, so the authoring pod cannot forge its verdict.
-	"dod": "autopilot-dod",
+	// The Dispatcher's gate on a PR head is two jobs defined in this
+	// package. dod (DOD) runs only the checks that read git objects and
+	// signs the verdict; it runs no PR code. dod-exec (DODExec) runs the
+	// PR's code (build, regen-clean) on the build cluster, holds nothing,
+	// and only its ProwJob's state counts.
+	"dod":      "autopilot-dod",
+	"dod-exec": "autopilot-dod-exec",
 }
 
 // Workflow is one workflow the Dispatcher may start. The yaml fields are the
@@ -132,11 +137,11 @@ type podShape struct {
 	// (the dod job checks the PR out of it).
 	ControllerRef bool
 	// NoServiceAccountToken sets automountServiceAccountToken: false: the
-	// pod gets no Kubernetes API token (the dod job).
+	// pod gets no Kubernetes API token (the dod, dod-exec and triage jobs).
 	NoServiceAccountToken bool
 	// SigningSecret, when set, is a Kubernetes secret mounted read-only at
 	// SigningMount with mode 0400 (root only): the key that signs the dod
-	// verdict, which the sandboxed build uid cannot read.
+	// verdict. Only the dod job, which runs no PR code, has it.
 	SigningSecret, SigningMount string
 }
 
@@ -315,36 +320,60 @@ func SDKBump(image, org string, write bool) Workflow {
 	}
 }
 
-// The dod job's verdict signing key: the secret, its volume
-// and its mount. The secret's data key is "key".
+// The dod job's verdict signing key: the secret, its volume and its mount.
+// The secret's data key is "key".
 const (
 	DodSigningSecret = "autopilot-dod-signing-key"
 	DodSigningVolume = "autopilot-dod-signing"
 	DodSigningMount  = "/etc/autopilot-dod-signing"
 )
 
-// DOD is the Dispatcher's gate job: scripts/autopilot-dod.sh in
-// dispatched mode on one PR head, in the auto-generate-controllers image like
-// the <service>-autopilot-dod presubmit. It holds no secret but its verdict
-// signing key (root-only, 0400). It runs as its own ServiceAccount,
-// autopilot-dod, whose Pod Identity can only write logs/autopilot-dod/* (what
-// Prow's uploads need; the presubmits' pre-submit-service-account can write
-// the whole logs bucket), with no Kubernetes API token, and writes verdict.json, verdict.sig
+// dodArgs are what both gate jobs get: the PR head, from the GitHub API, and
+// the item, from the ledger.
+var dodArgs = []string{"service", "pr", "head-sha", "base-sha", "pr-author", "work-item", "change-class"}
+
+// dodArgEnv passes dodArgs to scripts/autopilot-dod.sh.
+func dodArgEnv(extra map[string]string) map[string]string {
+	m := map[string]string{
+		"service": "SERVICE", "pr": "AUTOPILOT_DOD_PR", "head-sha": "AUTOPILOT_DOD_HEAD_SHA",
+		"base-sha": "AUTOPILOT_DOD_BASE_SHA", "pr-author": "AUTOPILOT_DOD_PR_AUTHOR",
+		"work-item": "AUTOPILOT_DOD_WORK_ITEM", "change-class": "AUTOPILOT_DOD_CLASS",
+	}
+	for k, v := range extra {
+		m[k] = v
+	}
+	return m
+}
+
+// DOD is the signing half of the Dispatcher's gate: scripts/autopilot-dod.sh
+// with AUTOPILOT_DOD_CHECKS=static on one PR head, in the
+// auto-generate-controllers image like the <service>-autopilot-dod presubmit.
+// It runs no PR code: only the checks that read git objects, ack-generate
+// crd-compat-check (built from code-generator main) over the PR's CRD YAML,
+// and the SDK model fetched as data. build and regen-clean are delegated to
+// the dod-exec job its delegated-ref names (<exec launch id>@<head sha>), so
+// its verdict is pending at best and the gate also needs that job's ProwJob
+// to succeed. It holds no secret but its verdict signing key (root-only,
+// 0400). It runs as its own ServiceAccount, autopilot-dod, whose Pod
+// Identity can only write logs/autopilot-dod/* (what Prow's uploads need;
+// the presubmits' pre-submit-service-account can write the whole logs
+// bucket), with no Kubernetes API token, and writes verdict.json, verdict.sig
 // and gate-verdict.txt. The script fetches pull/<pr>/head into the controller
 // checkout and refuses any other head than head-sha.
 func DOD(image, org string) Workflow {
 	return Workflow{
-		Description:  "ACK Autopilot ack-dod gate, started by the Dispatcher",
+		Description:  "ACK Autopilot ack-dod gate, static checks and the signed verdict, started by the Dispatcher",
 		Image:        image,
 		Command:      []string{"/bin/bash", "-c", "./scripts/autopilot-dod.sh"},
-		RequiredArgs: []string{"service", "pr", "head-sha", "base-sha", "pr-author", "work-item", "change-class"},
+		RequiredArgs: append(slices.Clone(dodArgs), "delegated-ref"),
 		Timeout:      "2h",
 		// The org of the controller repo and of the verdict's subject.
-		Environment: map[string]string{"TEST_INFRA_ORG": org},
-		Resources:   &Resources{CPU: "4", Memory: "8Gi"},
+		Environment: map[string]string{"TEST_INFRA_ORG": org, "AUTOPILOT_DOD_CHECKS": "static"},
+		Resources:   &Resources{CPU: "2", Memory: "4Gi"},
+		// code-generator only to build ack-generate for crd-compat-check:
+		// nothing regenerates here, so there is no runtime checkout.
 		ExtraRefs: []ExtraRef{
 			{Org: org, Repo: "code-generator", BaseRef: "main", PathAlias: "github.com/aws-controllers-k8s/code-generator"},
-			{Org: org, Repo: "runtime", BaseRef: "main", PathAlias: "github.com/aws-controllers-k8s/runtime"},
 			{Org: org, Repo: "test-infra", BaseRef: "main", PathAlias: "github.com/aws-controllers-k8s/test-infra", WorkDir: true},
 		},
 		pod: podShape{
@@ -353,14 +382,43 @@ func DOD(image, org string) Workflow {
 			// (SECURITY-REVIEW.md "Why the dod job runs on the default
 			// cluster").
 			Cluster: "default", ServiceAccount: "autopilot-dod",
-			ArgEnv: map[string]string{
-				"service": "SERVICE", "pr": "AUTOPILOT_DOD_PR", "head-sha": "AUTOPILOT_DOD_HEAD_SHA",
-				"base-sha": "AUTOPILOT_DOD_BASE_SHA", "pr-author": "AUTOPILOT_DOD_PR_AUTHOR",
-				"work-item": "AUTOPILOT_DOD_WORK_ITEM", "change-class": "AUTOPILOT_DOD_CLASS",
-			},
+			ArgEnv:      dodArgEnv(map[string]string{"delegated-ref": "AUTOPILOT_DOD_DELEGATED_REF"}),
 			GracePeriod: 10 * time.Minute, DoNotDisrupt: true, ControllerRef: true,
 			NoServiceAccountToken: true,
 			SigningSecret:         DodSigningSecret, SigningMount: DodSigningMount,
+		},
+	}
+}
+
+// DODExec is the untrusted half of the Dispatcher's gate:
+// scripts/autopilot-dod.sh with AUTOPILOT_DOD_CHECKS=exec on the same PR head,
+// on the build cluster with the other jobs that run PR code. It runs build
+// and regen-clean, the PR's code, with every build step as the sandbox uid
+// (autopilot-dod-sandbox.sh), and writes an unsigned exec-result.json for
+// people; the gate reads only its ProwJob's state, which Prow writes, not the
+// pod. It holds nothing: no signing key, no GitHub token, no secret volume
+// and no Kubernetes API token. It runs as its own ServiceAccount,
+// autopilot-dod-exec, whose Pod Identity can only write
+// logs/autopilot-dod-exec/*.
+func DODExec(image, org string) Workflow {
+	return Workflow{
+		Description:  "ACK Autopilot ack-dod gate, build and regen-clean on the PR's code, started by the Dispatcher",
+		Image:        image,
+		Command:      []string{"/bin/bash", "-c", "./scripts/autopilot-dod.sh"},
+		RequiredArgs: slices.Clone(dodArgs),
+		Timeout:      "2h",
+		Environment:  map[string]string{"TEST_INFRA_ORG": org, "AUTOPILOT_DOD_CHECKS": "exec"},
+		Resources:    &Resources{CPU: "4", Memory: "8Gi"},
+		ExtraRefs: []ExtraRef{
+			{Org: org, Repo: "code-generator", BaseRef: "main", PathAlias: "github.com/aws-controllers-k8s/code-generator"},
+			{Org: org, Repo: "runtime", BaseRef: "main", PathAlias: "github.com/aws-controllers-k8s/runtime"},
+			{Org: org, Repo: "test-infra", BaseRef: "main", PathAlias: "github.com/aws-controllers-k8s/test-infra", WorkDir: true},
+		},
+		pod: podShape{
+			Cluster: "build", ServiceAccount: "autopilot-dod-exec",
+			ArgEnv:      dodArgEnv(nil),
+			GracePeriod: 10 * time.Minute, DoNotDisrupt: true, ControllerRef: true,
+			NoServiceAccountToken: true,
 		},
 	}
 }
@@ -371,9 +429,9 @@ type Catalog struct {
 }
 
 // NewCatalog takes add-field (required), triage and add-resource (optional)
-// from agentWorkflows and adds sdkBump and dod. Every other workflow in
-// agentWorkflows is ignored: it is not on the allowlist.
-func NewCatalog(agentWorkflows map[string]Workflow, sdkBump, dod Workflow) (*Catalog, error) {
+// from agentWorkflows and adds sdkBump, dod and dodExec. Every other workflow
+// in agentWorkflows is ignored: it is not on the allowlist.
+func NewCatalog(agentWorkflows map[string]Workflow, sdkBump, dod, dodExec Workflow) (*Catalog, error) {
 	af, ok := agentWorkflows["add-field"]
 	if !ok {
 		return nil, errors.New("agent-workflows.yaml has no add-field workflow")
@@ -381,7 +439,7 @@ func NewCatalog(agentWorkflows map[string]Workflow, sdkBump, dod Workflow) (*Cat
 	if af.DispatcherOnly {
 		return nil, errors.New("workflow add-field must not be dispatcher_only: the Dispatcher's runs must match agent-plugin's")
 	}
-	c := &Catalog{workflows: map[string]Workflow{"add-field": af, "sdk-bump": sdkBump, "dod": dod}}
+	c := &Catalog{workflows: map[string]Workflow{"add-field": af, "sdk-bump": sdkBump, "dod": dod, "dod-exec": dodExec}}
 	// add-resource has add-field's shape (agent-plugin's pod, e2e,
 	// the agent token); the admission policy pins it to that shape.
 	if ar, ok := agentWorkflows["add-resource"]; ok {
@@ -392,6 +450,11 @@ func NewCatalog(agentWorkflows map[string]Workflow, sdkBump, dod Workflow) (*Cat
 	}
 	if len(dod.EnvironmentFromSecrets) > 0 || dod.E2E {
 		return nil, errors.New("workflow dod must have no environmentFromSecrets or e2e")
+	}
+	// The exec job runs the PR's code: it must hold nothing at all.
+	if len(dodExec.EnvironmentFromSecrets) > 0 || dodExec.E2E || dodExec.pod.SigningSecret != "" || dodExec.pod.SecretsVolume != "" ||
+		dodExec.pod.CensorSecret != "" || !dodExec.pod.NoServiceAccountToken || dodExec.pod.Cluster != "build" {
+		return nil, errors.New("workflow dod-exec must hold no secret or token and run on the build cluster")
 	}
 	// Triage comes from agent-workflows.yaml like add-field, when the
 	// file has it. It must hold no secret, run no e2e and clone nothing:
@@ -450,5 +513,5 @@ func FromCheckout(root string, v Vars) (*Catalog, error) {
 	if err != nil {
 		return nil, err
 	}
-	return NewCatalog(aw, SDKBump(image, v.TestInfraOrg, v.SDKBumpWrite), DOD(image, v.TestInfraOrg))
+	return NewCatalog(aw, SDKBump(image, v.TestInfraOrg, v.SDKBumpWrite), DOD(image, v.TestInfraOrg), DODExec(image, v.TestInfraOrg))
 }

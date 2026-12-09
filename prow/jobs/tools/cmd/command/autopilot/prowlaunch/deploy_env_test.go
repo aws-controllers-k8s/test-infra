@@ -74,6 +74,7 @@ func planJobs(t *testing.T) map[string]struct {
 		"add-field": {c, goldenAddField, "agentEnv"}, "add-resource": {c, goldenAddResource, "agentEnv"},
 		"sdk-bump": {c, goldenSDKBump, "sdkBumpEnv"}, "sdk-bump refresh": {c, refresh, "sdkBumpEnv"},
 		"triage": {tc, goldenTriage, "triageEnv"}, "dod": {c, goldenDod, "dodEnv"},
+		"dod-exec": {c, goldenDodExec, "dodExecEnv"},
 	} {
 		pj, err := tc.cat.Build(testConfig, tc.req)
 		require.NoError(t, err, name)
@@ -124,7 +125,7 @@ func TestAdmissionPolicyEnvIsBuilds(t *testing.T) {
 	assert.Contains(t, s, "variables.container.env.all(e, e.name in variables.jobEnv)")
 	assert.Contains(t, s, "variables.container.env.all(e, variables.container.env.exists_one(f, f.name == e.name))")
 	assert.Contains(t, s, "variables.container.env.all(e, e.name != 'WORKFLOW_NAME' || e.value == variables.workflowName)")
-	for _, w := range []string{"add-field", "add-resource", "sdk-bump", "triage", "dod"} {
+	for _, w := range []string{"add-field", "add-resource", "sdk-bump", "triage", "dod", "dod-exec"} {
 		assert.Contains(t, s, "'"+w+"'", "workflowName names %s", w)
 	}
 }

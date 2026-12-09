@@ -64,9 +64,10 @@ var utilityImages = UtilityImages{
 }
 
 // launchIDRE is a dispatcher launch id: a run (r<n>), an sdk-bump refresh
-// (f<8 hex>) or a triage run (t<n>) of one item generation. It is
-// the job's name.
-var launchIDRE = regexp.MustCompile(`^autopilot-([0-9a-f]{16})-g([0-9]{1,4})-(r[1-9][0-9]{0,2}|f[0-9a-f]{8}|t[1-9][0-9]{0,2}|d[1-9][0-9]{0,2})$`)
+// (f<8 hex>), a triage run (t<n>) or one gate's pair, the dod job (d<n>) and
+// its dod-exec job (x<n>, the same n), of one item generation. It is the
+// job's name.
+var launchIDRE = regexp.MustCompile(`^autopilot-([0-9a-f]{16})-g([0-9]{1,4})-(r[1-9][0-9]{0,2}|f[0-9a-f]{8}|t[1-9][0-9]{0,2}|d[1-9][0-9]{0,2}|x[1-9][0-9]{0,2})$`)
 
 var (
 	bucketURLRE = regexp.MustCompile(`^s3://[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$`)
@@ -129,6 +130,9 @@ func (c *Catalog) Build(cfg Config, req dispatcher.LaunchRequest) (*ProwJob, err
 	if strings.HasPrefix(run, "d") != (req.Workflow == "dod") {
 		return nil, fmt.Errorf("launch id %q: a d<n> id names a dod gate job, and a dod job needs one", req.LaunchID)
 	}
+	if strings.HasPrefix(run, "x") != (req.Workflow == "dod-exec") {
+		return nil, fmt.Errorf("launch id %q: an x<n> id names a dod-exec job, and a dod-exec job needs one", req.LaunchID)
+	}
 	if strings.HasPrefix(run, "t") != (req.Workflow == "triage") {
 		return nil, fmt.Errorf("launch id %q: a t<n> id names a triage run, and a triage run needs one", req.LaunchID)
 	}
@@ -139,6 +143,15 @@ func (c *Catalog) Build(cfg Config, req dispatcher.LaunchRequest) (*ProwJob, err
 	}
 	if err := checkArgs(req.Workflow, w, req.Args, "sha256:"+hash); err != nil {
 		return nil, fmt.Errorf("%s: %w: %w", req.Workflow, err, dispatcher.ErrLaunchInvalid)
+	}
+	// The dod job's delegated-ref names its own gate's exec job, x<n> for its
+	// d<n>, on the same head: the verdict it signs says where build and
+	// regen-clean ran.
+	if req.Workflow == "dod" {
+		want := fmt.Sprintf("autopilot-%s-g%s-x%s@%s", hash, gen, strings.TrimPrefix(run, "d"), req.Args["head-sha"])
+		if req.Args["delegated-ref"] != want {
+			return nil, fmt.Errorf("dod: arg delegated-ref must be %s: %w", want, dispatcher.ErrLaunchInvalid)
+		}
 	}
 	timeout, err := w.timeout()
 	if err != nil {
