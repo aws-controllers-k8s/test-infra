@@ -16,6 +16,7 @@ package prowlaunch
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"strings"
@@ -62,12 +63,15 @@ func TestS3GetSignsAndLimits(t *testing.T) {
 
 	_, err = s3With(t, 200, strings.Repeat("x", 65), &seen).Get(context.Background(), testKey, 64)
 	assert.True(t, errors.Is(err, ErrTooLarge), err)
-	for _, code := range []int{403, 404} {
+	_, err = s3With(t, 404, "", &seen).Get(context.Background(), testKey, 64)
+	assert.True(t, errors.Is(err, ErrNotFound), err)
+	// A 403 is a broken role or bucket, not a run that wrote nothing: an
+	// error, so the item is never requeued as RESULT_MISSING for it.
+	for _, code := range []int{403, 500} {
 		_, err = s3With(t, code, "", &seen).Get(context.Background(), testKey, 64)
-		assert.True(t, errors.Is(err, ErrNotFound), code)
+		assert.ErrorContains(t, err, fmt.Sprintf("HTTP %d", code))
+		assert.False(t, errors.Is(err, ErrNotFound), code)
 	}
-	_, err = s3With(t, 500, "", &seen).Get(context.Background(), testKey, 64)
-	assert.ErrorContains(t, err, "HTTP 500")
 }
 
 func TestS3ReadsOnlyResultKeys(t *testing.T) {
