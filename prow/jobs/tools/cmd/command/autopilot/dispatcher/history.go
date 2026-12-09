@@ -126,12 +126,8 @@ func lastFinal(h []ledger.Transition) int {
 // infraProblems are the Dispatcher's own reasons for a run or gate the
 // infrastructure failed: the job errored, left no verdict or no readable
 // file, its status stayed unreadable, it ran past its deadline, or the
-// gate's environment never recovered. The dod gate adds its pair's
-// bookkeeping and integrity reasons: a dod job with no exec job of its own
-// (GATE_EXEC_MISSING, which re-gates), and a signed static verdict that does
-// not delegate exactly the exec checks (GATE_VERDICT_NOT_DELEGATED) or
-// delegates them to another gate (GATE_DELEGATED_REF_MISMATCH). Those two
-// escalate for a person, but say nothing about the PR's change. With
+// gate's environment never recovered; and a dod pair with no exec job of
+// its own (GATE_EXEC_MISSING, which re-gates). With verdictIntegrity,
 // InfraReason (a run's own "failed" reasons) and triage's TRIAGE_OVERDUE
 // they are what InfraFailure counts. RESULT_INVALID, RESULT_TOO_LARGE,
 // RESULT_FOR_OTHER_*, RESULT_STATE_MISMATCH and RESULT_SCHEMA_UNSUPPORTED
@@ -142,7 +138,26 @@ var infraProblems = map[string]bool{
 	ProblemResultMissing: true, ProblemResultUnlocatable: true,
 	"STATUS_UNREADABLE": true, "RUN_OVERDUE": true,
 	"GATE_ENV_EXHAUSTED": true, "GATE_STALLED": true,
-	"GATE_EXEC_MISSING": true, "GATE_VERDICT_NOT_DELEGATED": true, "GATE_DELEGATED_REF_MISMATCH": true,
+	"GATE_EXEC_MISSING": true,
+}
+
+// verdictIntegrity are the gate's reasons for a verdict it cannot trust,
+// one class, all the infrastructure's: they say nothing about the PR's
+// change. The escalations: a dod verdict without a valid signature
+// (GATE_VERDICT_UNSIGNED), a verdict for another item, class or repo
+// (GATE_VERDICT_FOR_OTHER_ITEM), one from a tool built from no pinned
+// commit (GATE_TOOL_UNPINNED), a signed static verdict that does not
+// delegate exactly the exec checks (GATE_VERDICT_NOT_DELEGATED) or
+// delegates them to another gate (GATE_DELEGATED_REF_MISMATCH). The env
+// retries, already the infrastructure's as moves into RETRY_ENV and named
+// here for the exhausted item they leave: a verdict that does not parse or
+// names no exact commit (GATE_VERDICT_INVALID), a digest, tree or base that
+// does not match (GATE_VERIFY_FAILED), and an sdk-bump PR without its
+// Gate-Verdict trailer (GATE_TRAILER_MISSING).
+var verdictIntegrity = map[string]bool{
+	"GATE_VERDICT_UNSIGNED": true, "GATE_VERDICT_FOR_OTHER_ITEM": true, "GATE_TOOL_UNPINNED": true,
+	"GATE_VERDICT_NOT_DELEGATED": true, "GATE_DELEGATED_REF_MISMATCH": true,
+	"GATE_VERDICT_INVALID": true, "GATE_VERIFY_FAILED": true, "GATE_TRAILER_MISSING": true,
 }
 
 // FailureReason is the reason entry i failed for, without its prefix:
@@ -176,7 +191,7 @@ func FailureReason(w *ledger.WorkItem, i int) string {
 // the dod gate also an exec job Prow aborted or errored, GATE_OVERDUE, and
 // a static verdict failing only for SDK_MODEL_MISSING), a triage failure
 // triage backs off for, and any other entry whose FailureReason is
-// InfraReason or one of infraProblems. A hold or its resume
+// InfraReason or one of infraProblems or verdictIntegrity. A hold or its resume
 // (IsHoldReason) keeps a RETRY_ENV item where it is and is no failure. An
 // exhausted item is the infrastructure's when its last failure was.
 // Anything else (an unknown reason included) is the work's.
@@ -193,7 +208,7 @@ func InfraFailure(w *ledger.WorkItem, i int) bool {
 		return true
 	}
 	r := FailureReason(w, i)
-	return InfraReason(r) || infraProblems[r]
+	return InfraReason(r) || infraProblems[r] || verdictIntegrity[r]
 }
 
 // GateVerdictAt reports whether h[i] records a valid gate result for the
