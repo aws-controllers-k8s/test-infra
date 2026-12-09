@@ -45,8 +45,48 @@ func bumpGating(t *testing.T, status dod.Status, reclassify string, reasons ...s
 	return w, gh, l
 }
 
-func TestGateSDKBumpPassMarksReady(t *testing.T) {
+// bumpPassed is bumpGating's passing bump after its first gate tick
+// : sdk-bump's in-pod verdict only launched the Dispatcher's
+// own dod job, which has now finished with a signed pass for the head.
+func bumpPassed(t *testing.T) (*ledger.WorkItem, *fakeGH, gateLauncher) {
+	t.Helper()
 	w, gh, l := bumpGating(t, dod.StatusPass, "")
+	require.Empty(t, gate(context.Background(), ledgerOf(w), testEnv(gh, l, false)))
+	require.Equal(t, ledger.Gating, w.State)
+	require.Equal(t, dodWorkflow, w.Claim.Workflow)
+	d := w.Claim.LaunchID
+	l.statuses[d] = Status{Phase: PhaseFinished, Job: JobSucceeded}
+	l.verdicts[d] = verdictFor(t, w, dod.StatusPass, "")
+	l.sigs[d] = signFor(t, l.verdicts[d])
+	return w, gh, l
+}
+
+// TestGateSDKBumpPassLaunchesADodJob: a passing sdk-bump
+// verdict is advice. It launches the Dispatcher's own dod job on the head,
+// records no gate and never marks the PR ready.
+func TestGateSDKBumpPassLaunchesADodJob(t *testing.T) {
+	w, gh, l := bumpGating(t, dod.StatusPass, "")
+	bump := w.Claim.LaunchID
+	items := ledgerOf(w)
+	assert.Empty(t, gate(context.Background(), items, testEnv(gh, l, true)))
+	assert.Equal(t, ledger.Gating, w.State)
+	require.Len(t, l.launched, 1)
+	assert.Equal(t, dodWorkflow, l.launched[0].Workflow)
+	assert.Equal(t, head1, l.launched[0].Args["head-sha"])
+	assert.Equal(t, "GATE_SDK_BUMP_ADVISORY "+l.launched[0].LaunchID, last(w).Reason)
+	assert.Equal(t, l.launched[0].LaunchID, w.Claim.LaunchID)
+	require.NotNil(t, w.Gate)
+	assert.Equal(t, ledger.GateSourceDod, w.Gate.Source)
+	assert.Empty(t, w.Gate.Verdict, "the in-pod pass is not recorded as the gate")
+	assert.NotEqual(t, bump, w.Gate.LaunchID)
+	assert.Empty(t, gh.ready)
+	assertLints(t, items)
+}
+
+// TestGateSDKBumpDodPassMarksReady: the dod job the bump launched passes,
+// and that marks the PR ready.
+func TestGateSDKBumpDodPassMarksReady(t *testing.T) {
+	w, gh, l := bumpPassed(t)
 	items := ledgerOf(w)
 	assert.Empty(t, gate(context.Background(), items, testEnv(gh, l, true)))
 	assert.Equal(t, ledger.HumanReview, w.State)
@@ -55,7 +95,7 @@ func TestGateSDKBumpPassMarksReady(t *testing.T) {
 	assert.Equal(t, []int{7}, gh.ready)
 	assert.Nil(t, w.Claim)
 	require.NotNil(t, w.Gate)
-	assert.Equal(t, ledger.GateSourceSDKBump, w.Gate.Source)
+	assert.Equal(t, ledger.GateSourceDod, w.Gate.Source)
 	assert.Equal(t, ledger.GatePass, w.Gate.Verdict)
 	assert.Equal(t, head1, w.Gate.HeadSHA)
 	v, err := dod.ParseVerdict(l.verdicts[w.Gate.LaunchID])
@@ -67,7 +107,7 @@ func TestGateSDKBumpPassMarksReady(t *testing.T) {
 }
 
 func TestGatePassWithWritesOffStaysDraft(t *testing.T) {
-	w, gh, l := bumpGating(t, dod.StatusPass, "")
+	w, gh, l := bumpPassed(t)
 	gate(context.Background(), ledgerOf(w), testEnv(gh, l, false))
 	assert.Equal(t, ledger.HumanReview, w.State)
 	assert.Equal(t, "READY_PENDING", last(w).Reason)
@@ -84,7 +124,7 @@ func TestGatePassKeepsAServerDefaultBlockDraft(t *testing.T) {
 		"failing status": func(gh *fakeGH) { gh.statuses[head1] = "failure" },
 	} {
 		t.Run(name, func(t *testing.T) {
-			w, gh, l := bumpGating(t, dod.StatusPass, "")
+			w, gh, l := bumpPassed(t)
 			block(gh)
 			gate(context.Background(), ledgerOf(w), testEnv(gh, l, true))
 			assert.Equal(t, ledger.HumanReview, w.State)
@@ -548,7 +588,7 @@ func TestGateBurnsATakenDodID(t *testing.T) {
 // TestGateMarkReadyRacesAPush: if the head moved by the
 // time MarkReady landed, the PR goes back to draft and is not ready.
 func TestGateMarkReadyRacesAPush(t *testing.T) {
-	w, gh, l := bumpGating(t, dod.StatusPass, "")
+	w, gh, l := bumpPassed(t)
 	gh.afterReady = func(f *fakeGH, n int) {
 		p := f.prs[n]
 		p.HeadSHA = head2
@@ -566,7 +606,7 @@ func TestGateMarkReadyRacesAPush(t *testing.T) {
 // TestGateMarkReadyErrorIsAProblem: the item still
 // reaches HUMAN_REVIEW (READY_PENDING), and the error is reported.
 func TestGateMarkReadyErrorIsAProblem(t *testing.T) {
-	w, gh, l := bumpGating(t, dod.StatusPass, "")
+	w, gh, l := bumpPassed(t)
 	gh.readyErr = errors.New("graphql: forbidden")
 	problems := gate(context.Background(), ledgerOf(w), testEnv(gh, l, true))
 	require.Len(t, problems, 1)
@@ -579,7 +619,7 @@ func TestGateMarkReadyErrorIsAProblem(t *testing.T) {
 // TestGatePassOnAReadyPRSaysAlreadyReady: MARKED_READY
 // only when the Dispatcher called MarkReady.
 func TestGatePassOnAReadyPRSaysAlreadyReady(t *testing.T) {
-	w, gh, l := bumpGating(t, dod.StatusPass, "")
+	w, gh, l := bumpPassed(t)
 	p := gh.prs[7]
 	p.Draft = false
 	gh.prs[7] = p
@@ -685,14 +725,15 @@ func TestGateDodWithoutAKeyWaits(t *testing.T) {
 }
 
 // TestGateSDKBumpNeedsNoSignature: sdk-bump's verdict is bound to the PR
-// body's trailer; it passes with no signature and no dod key.
+// body's trailer; it needs no signature or dod key to launch the dod job.
 func TestGateSDKBumpNeedsNoSignature(t *testing.T) {
 	w, gh, l := bumpGating(t, dod.StatusPass, "")
 	e := testEnv(gh, l, true)
 	e.dodKey = nil
 	assert.Empty(t, gate(context.Background(), ledgerOf(w), e))
-	assert.Equal(t, ledger.HumanReview, w.State)
-	assert.Equal(t, []int{7}, gh.ready)
+	assert.Equal(t, ledger.Gating, w.State)
+	assert.Equal(t, dodWorkflow, w.Claim.Workflow, "its pass launches the dod job")
+	assert.Empty(t, gh.ready)
 }
 
 // TestGateDodVerdictForAnotherHead: a dod job checks out the head
@@ -730,9 +771,10 @@ func TestGatePassNeedingJudgementIsNotWouldMerge(t *testing.T) {
 		"needs judgement": {true, ledger.WouldMergeNo},
 	} {
 		t.Run(name, func(t *testing.T) {
-			w, gh, l := bumpGating(t, dod.StatusPass, "")
+			w, gh, l := bumpPassed(t)
 			if tc.judgement {
-				editVerdict(t, w, gh, l, func(v *dod.Verdict) {
+				d := w.Claim.LaunchID
+				l.verdicts[d] = reVerdict(t, l.verdicts[d], func(v *dod.Verdict) {
 					for i := range v.Checks {
 						if v.Checks[i].ID == dod.CheckCRDDiff {
 							v.Checks[i].Findings = append(v.Checks[i].Findings,
@@ -740,6 +782,7 @@ func TestGatePassNeedingJudgementIsNotWouldMerge(t *testing.T) {
 						}
 					}
 				})
+				l.sigs[d] = signFor(t, l.verdicts[d])
 			}
 			items := ledgerOf(w)
 			assert.Empty(t, gate(context.Background(), items, testEnv(gh, l, true)))
