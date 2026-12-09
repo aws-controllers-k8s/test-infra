@@ -126,7 +126,7 @@ workflows:
         # Started by the ACK Autopilot Dispatcher. A team member's
         # `/agent triage` run is harmless: the pod gets no GitHub token, writes
         # nothing, and the Dispatcher reconciles only runs it launched.
-        image: ${PROW_IMAGES_REPO_URI}:add-resource-0.0.33
+        image: ${PROW_IMAGES_REPO_URI}:add-resource-0.0.30
         command: ["/app/triage-job.sh"]
         required_args: ["service", "resource", "field", "finding-class", "detector-work", "change-class", "sdk-to", "work-item"]
         optional_args: ["model", "server-default"]
