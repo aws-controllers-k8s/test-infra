@@ -114,7 +114,12 @@ func runSDKBump(ctx context.Context, f sdkBumpFlags, getenv func(string) string,
 	if !sdkbump.ValidProwJobID(jobID) {
 		jobID = ""
 	}
+	// A dispatched run knows its work item from the start, so even the
+	// placeholder a killed job leaves names it (ParseResult checks it).
 	workItem := ""
+	if sdkbump.ValidWorkItem(f.workItem) {
+		workItem = f.workItem
+	}
 	record := func(r sdkbump.Result) error {
 		if err := sdkbump.WriteResult(resultPath, workItem, jobID, r); err != nil {
 			return exitError{code: 2, err: err}
