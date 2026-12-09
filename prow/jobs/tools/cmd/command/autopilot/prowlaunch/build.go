@@ -170,7 +170,11 @@ func (c *Catalog) Build(cfg Config, req dispatcher.LaunchRequest) (*ProwJob, err
 		Name: "workflow-runner", Image: w.Image, Command: w.Command, Args: args, Env: env,
 		VolumeMounts: []VolumeMount{{Name: w.pod.SecretsVolume, MountPath: w.pod.SecretsMount, ReadOnly: true}},
 	}
-	if r := w.Resources; r != nil {
+	r := w.Resources
+	if w.pod.RefreshResources != nil && req.Args["mode"] == ModeRefresh {
+		r = w.pod.RefreshResources
+	}
+	if r != nil {
 		for _, q := range []string{r.CPU, r.Memory} {
 			if q != "" && !quantityRE.MatchString(q) {
 				return nil, fmt.Errorf("resource quantity %q is not canonical", q)

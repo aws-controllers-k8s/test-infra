@@ -110,6 +110,9 @@ type podShape struct {
 	// DoNotDisrupt annotates the job (and so its pod) with
 	// karpenter.sh/do-not-disrupt: "true".
 	DoNotDisrupt bool
+	// RefreshResources, when set, replaces Resources for a --mode refresh
+	// run, which regenerates nothing.
+	RefreshResources *Resources
 	// CensorSecret, when set, is a Kubernetes secret mounted read-only at
 	// /etc/github-censor only so that Prow's sidecar censors its value in the
 	// logs (the sidecar censors secret volumes, not a CSI mount).
@@ -276,6 +279,9 @@ func SDKBump(image, org string, write bool) Workflow {
 			// As the sdk-bump periodic (autopilot-sdk-bump.tpl): a 3h run that
 			// Karpenter must not consolidate away, and the PAT censored.
 			GracePeriod: 10 * time.Minute, DoNotDisrupt: true, CensorSecret: "prowjob-github-pat-token",
+			// A refresh clones the ledger and the controller and builds
+			// ack-build-tools only (scripts/autopilot-sdk-bump.sh).
+			RefreshResources: &Resources{CPU: "2", Memory: "4Gi"},
 		},
 	}
 }
