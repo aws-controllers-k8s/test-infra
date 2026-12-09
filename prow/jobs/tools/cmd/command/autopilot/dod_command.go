@@ -151,8 +151,8 @@ func init() {
 	f.StringVar(&dodOpts.checks, "checks", dod.CheckSetAll, "all, static (runs no PR code: no regeneration, no go; build and regen-clean delegated) or exec (build and regen-clean only; writes --exec-result-out, no verdict)")
 	f.StringVar(&dodOpts.delegatedRef, "delegated-ref", "", "with --checks static: where the delegated checks run, recorded as delegated_ref")
 	f.StringVar(&dodOpts.execResultOut, "exec-result-out", "", "with --checks exec: write the unsigned exec result here")
-	f.StringVar(&dodOpts.buildSandbox, "build-sandbox", "", "run every build step as <path> go <args> (an unprivileged sandbox); a sandbox that cannot run fails the build check")
-	f.StringVar(&dodOpts.signKey, "sign-key", "", "Ed25519 seed file (base64, mode 0600 or tighter) to sign the verdict bytes with; needs --signature-out")
+	f.StringVar(&dodOpts.buildSandbox, "build-sandbox", "", "with --checks all or exec: run every build step as <path> go <args> (an unprivileged sandbox); a sandbox that cannot run fails the build check")
+	f.StringVar(&dodOpts.signKey, "sign-key", "", "Ed25519 seed file (base64, mode 0600 or tighter) to sign the verdict bytes with; needs --signature-out, not with --checks exec")
 	f.StringVar(&dodOpts.signatureOut, "signature-out", "", "write the verdict's signature (base64) here; needs --sign-key")
 	f.DurationVar(&dodOpts.timeout, "timeout", 90*time.Minute, "give up (exit 2) after this long")
 	for _, name := range []string{"service", "base-ref", "change-class"} {

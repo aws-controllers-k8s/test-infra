@@ -68,7 +68,9 @@ type Options struct {
 	// the delegated checks run (for example the exec job's launch and head).
 	DelegatedRef string
 	// BuildSandbox is a command prefix the build check runs every go step
-	// through, so PR code cannot write the verdict. Empty runs go directly.
+	// through, so PR code cannot write the exec result or reach what the
+	// job's root process holds. Empty runs go directly. A static run, which
+	// builds nothing, refuses it.
 	BuildSandbox []string
 	ToolRevision string
 	Run          Runner
@@ -107,6 +109,10 @@ func (o *Options) normalize() error {
 		// a static run never does.
 		if o.CodegenDir != "" || o.RuntimeDir != "" {
 			return errors.New("--checks static regenerates nothing: drop --codegen-dir and --runtime-dir")
+		}
+		// It runs no go either, so there is nothing to sandbox.
+		if len(o.BuildSandbox) > 0 {
+			return errors.New("--checks static builds nothing: drop --build-sandbox")
 		}
 	case CheckSetExec:
 		if o.ACKGenerate != "" || o.CRDCompatJSON != nil || o.SDKModelPath != "" || o.PRBody != nil {
