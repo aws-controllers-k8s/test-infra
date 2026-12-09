@@ -209,7 +209,8 @@ holds the token too); it never writes.
   escalated `INVALID_LAUNCH_ARGS` at once (`dispatcher.ErrLaunchInvalid`) and
   gives its lane slot back, so it cannot hold a slot tick after tick. A triage
   launch fails the same way: the item stays `DETECTED` with its triage failed
-  `INVALID_LAUNCH_ARGS`, for a person.
+  `INVALID_LAUNCH_ARGS`, for a person. A dod gate launch the launcher calls
+  invalid escalates the item `INVALID_LAUNCH_ARGS` too.
 - **Names**: the job name is the launch id
   (`autopilot-<16 hex>-g<gen>-(r<run>|f<8 hex>|t<run>|d<run>)`), so Launch is
   idempotent and adopts a job only when its `ack-autopilot/request` digest
