@@ -1394,6 +1394,26 @@ def test_triage_answer_checks():
           (len(calls), missing.doc["items"][0]["invalid"], missing.tokens["total"]), (0, ["ITEM_NOT_IN_MODEL"], 0))
 
 
+def test_triage_reason_format_chars():
+    """Format characters (bidi overrides, zero-width) never reach a reason: the
+    answer is undecided, the cleaner drops them and the contract rejects them."""
+    print("triage reason format characters:")
+    import json
+    from workflows import result
+    from workflows import triage as tg
+
+    hostile = "ok \u202eevil\u202c \u200b\u2066x done"
+    check("clean_reason drops them", tg.clean_reason(hostile), "ok evil x done")
+    check("plain_text rejects them", result.plain_text(hostile), False)
+    check("plain_text keeps plain text", result.plain_text("ok evil x done"), True)
+    good = json.loads((TRIAGE_FIXTURES / "answer-field-hook.json").read_text())
+    out = tg.triage(_triage_pack(), lambda s, u: (json.dumps({**good, "reason": hostile}), {}))
+    item = out.doc["items"][0]
+    check("answer is undecided", (item["decision"], item["invalid"]), ("undecided", ["REASON_FORMAT_CHARS"]))
+    check("kept reason is clean", result.plain_text(item["reason"]), True)
+    check("passes the result contract", result.validate_triage(out.doc, "sha256:0123456789abcdef"), [])
+
+
 def test_triage_tool_less_call():
     """converse_text sends no toolConfig and refuses a tool_use stop."""
     print("triage tool-less call:")
@@ -2213,6 +2233,7 @@ def main():
                test_triage_evidence,
                test_triage_prompt_framing,
                test_triage_answer_checks,
+               test_triage_reason_format_chars,
                test_triage_tool_less_call,
                test_triage_cli_offline,
                test_triage_workflow_manifest,

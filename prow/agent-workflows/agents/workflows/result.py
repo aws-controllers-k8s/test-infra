@@ -155,10 +155,10 @@ _TRIAGE_REQUIRED = ("item_key", "decision", "reason", "evidence_refs", "invalid"
 
 
 def plain_text(value: object, limit: int = TRIAGE_MAX_REASON) -> bool:
-    """One line of text: no control characters or surrogates, at most limit UTF-8 bytes."""
+    """One line of text: no control, format (Cf) or surrogate characters, at most limit UTF-8 bytes."""
     if not isinstance(value, str):
         return False
-    if any(unicodedata.category(c) in ("Cc", "Cs") for c in value):
+    if any(unicodedata.category(c) in ("Cc", "Cf", "Cs") for c in value):
         return False
     return len(value.encode("utf-8")) <= limit
 

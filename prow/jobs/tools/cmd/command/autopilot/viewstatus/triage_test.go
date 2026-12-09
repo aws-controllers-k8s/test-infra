@@ -33,7 +33,7 @@ func pendingAt(key, decision, class string, clamped bool) *ledger.WorkItem {
 	w.Generation, w.ChangeClass, w.DetectorWork = 1, "config-only", "create-only"
 	w.Triage = &ledger.Triage{Mode: ledger.TriageModeAPI, Proposal: &ledger.TriageProposal{
 		LaunchID: ledger.TriageLaunchID(w, 1), Decision: decision, Class: class, Clamped: clamped,
-		Reason: "use `is_immutable` @team\nnow", EvidenceRefs: []string{"op:CreateBucket"}, TS: "2026-11-12T09:30:00Z",
+		Reason: "use `is_immutable` @team\nnow\u202e", EvidenceRefs: []string{"op:CreateBucket"}, TS: "2026-11-12T09:30:00Z",
 	}}
 	return w
 }
