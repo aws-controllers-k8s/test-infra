@@ -101,8 +101,8 @@ type fakeLauncher struct {
 	// launchErrFor fails the launch of one launch id.
 	launchErrFor map[string]error
 	launched     []LaunchRequest
-	abortErr  error
-	aborted   []string
+	abortErr     error
+	aborted      []string
 	// active, when set, makes the fake an Inventory.
 	active    []ActiveJob
 	activeErr error
