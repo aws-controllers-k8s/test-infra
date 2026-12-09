@@ -222,9 +222,11 @@ func triageLaunchInvalid(w *ledger.WorkItem, req LaunchRequest, now time.Time) {
 }
 
 // abortInflightTriage stops every triage run in flight (the policy
-// abort_inflight). An item in DETECTED stays there with that run used
-// (TRIAGE_FAILED ABORTED_BY_POLICY), so it is triaged again once the switch
-// is off and a run is left. An item that has left DETECTED (its claim
+// abort_inflight). An item in DETECTED stays there (TRIAGE_FAILED
+// ABORTED_BY_POLICY) and gets the run back: the abort is the policy's, not
+// the run's or the environment's, so it is triaged again once the switch is
+// off. The launch counter still moves, so no launch id is reused, and the
+// daily cap still counts the launch. An item that has left DETECTED (its claim
 // survived a failed abort in reconcileTriage) keeps its state; the run is
 // discarded as reconcileTriage would have. A shadow or dry-run launcher stops nothing and
 // changes no item; one problem line says how many it would stop.
@@ -256,6 +258,7 @@ func abortInflightTriage(ctx context.Context, items map[string]*ledger.WorkItem,
 			discardTriage(w, ts)
 			continue
 		}
+		w.Triage.Runs = max(w.Triage.Runs-1, 0)
 		triageFailed(w, "ABORTED_BY_POLICY", true, maxRuns, now)
 	}
 	return problems

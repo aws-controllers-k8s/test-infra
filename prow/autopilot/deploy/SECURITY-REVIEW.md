@@ -234,7 +234,7 @@ minutes), and the inventory counts it against the caps.
 | `AUTOPILOT_SDK_BUMP_WRITE_ENABLED` in `autopilot-dispatch.tpl` | test-infra PR | not `"true"`: sdk-bump runs (bump and refresh) are dry runs; nothing pushed, no PR edited |
 | `launcher: shadow` in `policy/autopilot.yaml` | ack-private PR | no runs start; runs in flight report unknown and are reaped after deadline + grace |
 | `paused: true` | ack-private PR | no launches (runs in flight continue) |
-| `abort_inflight: true` | ack-private PR | every run in flight (and every orphan) is aborted on the next tick, its item ESCALATED `ABORTED_BY_POLICY`; every triage run in flight is aborted too (its item returns to `DETECTED`, `TRIAGE_FAILED ABORTED_BY_POLICY`); nothing launches |
+| `abort_inflight: true` | ack-private PR | every run in flight (and every orphan) is aborted on the next tick, its item ESCALATED `ABORTED_BY_POLICY`; every triage run in flight is aborted too (its item returns to `DETECTED`, `TRIAGE_FAILED ABORTED_BY_POLICY`, and gets the run back); nothing launches |
 | `paused_repos`, `services` | ack-private PR | per repo / per service |
 | delete the RoleBinding | cluster admin | every create, read and abort fails; the tick reports problems and changes nothing |
 
