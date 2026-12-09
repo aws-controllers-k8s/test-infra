@@ -15,8 +15,8 @@
 
 package prowlaunch
 
-// Run only by hand against a throwaway kind cluster,
-// never against a real cluster:
+// Run only by hand against a throwaway kind cluster, never against a real
+// cluster:
 //   AUTOPILOT_KIND_SERVER=https://127.0.0.1:<port> AUTOPILOT_KIND_TOKEN_FILE=... \
 //   AUTOPILOT_KIND_CA_FILE=... go test -tags kindintegration -run Kind ./prow/jobs/tools/cmd/command/autopilot/prowlaunch/
 
@@ -180,8 +180,8 @@ func TestKindAdmitsOnlyTheTriageJobBuildMakes(t *testing.T) {
 }
 
 // TestKindAdmitsTheAddResourceAndDodJobs: add-resource has add-field's shape, and the dod
-// job holds no secret but its signing key (read-only, 0400),
-// no other volume and no other repo.
+// job holds no secret but its signing key (read-only, 0400), no other volume
+// and no other repo, and runs only the static checks.
 func TestKindAdmitsTheAddResourceAndDodJobs(t *testing.T) {
 	ctx := context.Background()
 	k := kindKube(t, Namespace)
@@ -253,7 +253,6 @@ func TestKindAdmitsTheAddResourceAndDodJobs(t *testing.T) {
 			refs := m["spec"].(map[string]any)["extra_refs"].([]any)
 			refs[len(refs)-1].(map[string]any)["repo"] = "iam-controller"
 		},
-		// An env var Build never sets.
 		"a BASH_ENV env var": func(m map[string]any) {
 			container(m)["env"] = append(container(m)["env"].([]any), map[string]any{"name": "BASH_ENV", "value": "/tmp/x"})
 		},
@@ -269,12 +268,35 @@ func TestKindAdmitsTheAddResourceAndDodJobs(t *testing.T) {
 			refs := m["spec"].(map[string]any)["extra_refs"].([]any)
 			refs[len(refs)-1].(map[string]any)["pulls"] = []any{map[string]any{"number": 7, "sha": "1111111111111111111111111111111111111111", "author": "x"}}
 		},
+		// The signing job runs no PR code.
+		"the exec checks": func(m map[string]any) {
+			for _, e := range container(m)["env"].([]any) {
+				if e.(map[string]any)["name"] == "AUTOPILOT_DOD_CHECKS" {
+					e.(map[string]any)["value"] = "exec"
+				}
+			}
+		},
+		"no delegated ref": func(m map[string]any) {
+			var env []any
+			for _, e := range container(m)["env"].([]any) {
+				if e.(map[string]any)["name"] != "AUTOPILOT_DOD_DELEGATED_REF" {
+					env = append(env, e)
+				}
+			}
+			container(m)["env"] = env
+		},
+		"a runtime checkout": func(m map[string]any) {
+			refs := m["spec"].(map[string]any)["extra_refs"].([]any)
+			m["spec"].(map[string]any)["extra_refs"] = append(refs, map[string]any{"org": "aws-controllers-k8s", "repo": "runtime", "base_ref": "main",
+				"path_alias": "github.com/aws-controllers-k8s/runtime"})
+		},
 	} {
 		assert.Error(t, rawCreate(t, k, dod, nextDod(), edit), name)
 	}
 	ar, err := cat.Build(testConfig, goldenAddResource)
 	require.NoError(t, err)
 	assert.Error(t, rawCreate(t, k, ar, "autopilot-00000000000000ff-g1-d1", func(map[string]any) {}), "a dod id on an add-resource job")
+	assert.Error(t, rawCreate(t, k, ar, "autopilot-00000000000000fd-g1-x1", func(map[string]any) {}), "a dod-exec id on an add-resource job")
 	assert.Error(t, rawCreate(t, k, ar, "autopilot-00000000000000fe-g1-r1", func(m map[string]any) {
 		container(m)["image"] = "docker.io/evil/image:latest"
 	}), "add-resource with another image")
@@ -367,4 +389,80 @@ func TestKindDeniesWhatBuildNeverSets(t *testing.T) {
 			assert.Error(t, rawCreate(t, k, pj, next(), edit), "%s: %s", job, name)
 		}
 	}
+}
+
+// The dod-exec job runs the PR's code: the policy admits it only as Build
+// makes it, on the build cluster with nothing to steal (no key, token, secret
+// or volume), and never with the signing job's shape.
+func TestKindAdmitsOnlyTheDodExecJobBuildMakes(t *testing.T) {
+	ctx := context.Background()
+	k := kindKube(t, Namespace)
+	cat := testCatalog(t)
+	l, err := New(cat, testConfig, k, &fakeArtifacts{})
+	require.NoError(t, err)
+	require.NoError(t, l.Launch(ctx, goldenDodExec))
+	require.NoError(t, l.Launch(ctx, goldenDodExec), "adopt")
+	require.NoError(t, l.Abort(ctx, goldenDodExec.LaunchID))
+
+	podSpec := func(m map[string]any) map[string]any {
+		return m["spec"].(map[string]any)["pod_spec"].(map[string]any)
+	}
+	container := func(m map[string]any) map[string]any { return podSpec(m)["containers"].([]any)[0].(map[string]any) }
+	setEnv := func(name, value string) func(map[string]any) {
+		return func(m map[string]any) {
+			for _, e := range container(m)["env"].([]any) {
+				if e.(map[string]any)["name"] == name {
+					e.(map[string]any)["value"] = value
+				}
+			}
+		}
+	}
+	exec, err := cat.Build(testConfig, goldenDodExec)
+	require.NoError(t, err)
+	n := 400
+	next := func() string { n++; return fmt.Sprintf("autopilot-%016x-g1-x1", n) }
+	require.NoError(t, rawCreate(t, k, exec, next(), func(map[string]any) {}), "as Build makes it")
+	for name, edit := range map[string]func(map[string]any){
+		"the signing key": func(m map[string]any) {
+			podSpec(m)["volumes"] = []any{map[string]any{"name": "autopilot-dod-signing", "secret": map[string]any{
+				"secretName": "autopilot-dod-signing-key", "defaultMode": 0o400}}}
+			container(m)["volumeMounts"] = []any{map[string]any{"name": "autopilot-dod-signing", "mountPath": "/etc/autopilot-dod-signing", "readOnly": true}}
+		},
+		"a token": func(m map[string]any) {
+			container(m)["env"] = append(container(m)["env"].([]any), map[string]any{"name": "GITHUB_TOKEN",
+				"valueFrom": map[string]any{"secretKeyRef": map[string]any{"name": "agent-github-pat-token", "key": "token"}}})
+		},
+		"secrets volume": func(m map[string]any) {
+			podSpec(m)["volumes"] = []any{map[string]any{"name": "agent-secrets", "csi": map[string]any{
+				"driver": "secrets-store.csi.k8s.io", "volumeAttributes": map[string]any{"secretProviderClass": "agent-secrets"}}}}
+			container(m)["volumeMounts"] = []any{map[string]any{"name": "agent-secrets", "mountPath": "/mnt/secrets-store"}}
+		},
+		"an emptyDir": func(m map[string]any) {
+			podSpec(m)["volumes"] = []any{map[string]any{"name": "scratch", "emptyDir": map[string]any{}}}
+		},
+		"a ServiceAccount token": func(m map[string]any) { podSpec(m)["automountServiceAccountToken"] = true },
+		"the dod ServiceAccount": func(m map[string]any) { podSpec(m)["serviceAccountName"] = "autopilot-dod" },
+		"workflow-runner":        func(m map[string]any) { podSpec(m)["serviceAccountName"] = "workflow-runner" },
+		"the default cluster":    func(m map[string]any) { m["spec"].(map[string]any)["cluster"] = "default" },
+		"privileged":             func(m map[string]any) { container(m)["securityContext"] = map[string]any{"privileged": true} },
+		"the static checks":      setEnv("AUTOPILOT_DOD_CHECKS", "static"),
+		"a delegated ref": func(m map[string]any) {
+			container(m)["env"] = append(container(m)["env"].([]any), map[string]any{"name": "AUTOPILOT_DOD_DELEGATED_REF",
+				"value": "autopilot-0123456789abcdef-g1-x1@1111111111111111111111111111111111111111"})
+		},
+		"a BASH_ENV env var": func(m map[string]any) {
+			container(m)["env"] = append(container(m)["env"].([]any), map[string]any{"name": "BASH_ENV", "value": "/tmp/x"})
+		},
+		"other command": func(m map[string]any) { container(m)["command"] = []any{"/bin/sh", "-c", "env"} },
+		"another controller": func(m map[string]any) {
+			refs := m["spec"].(map[string]any)["extra_refs"].([]any)
+			refs[len(refs)-1].(map[string]any)["repo"] = "iam-controller"
+		},
+	} {
+		assert.Error(t, rawCreate(t, k, exec, next(), edit), name)
+	}
+	dod, err := cat.Build(testConfig, goldenDod)
+	require.NoError(t, err)
+	assert.Error(t, rawCreate(t, k, dod, "autopilot-00000000000001ff-g1-x1", func(map[string]any) {}), "a dod-exec id on the signing job")
+	assert.Error(t, rawCreate(t, k, exec, "autopilot-00000000000001fe-g1-d1", func(map[string]any) {}), "a dod id on the exec job")
 }

@@ -1,14 +1,15 @@
-# ACK Autopilot: what the autopilot-dispatcher ServiceAccount may put
-# in a ProwJob. RBAC (rbac.yaml) cannot look inside an object, and a ProwJob
-# is a pod spec Prow runs as its own identity: without this policy the
+# ACK Autopilot: what the autopilot-dispatcher ServiceAccount may put in a
+# ProwJob. RBAC (rbac.yaml) cannot look inside an object, and a ProwJob is a
+# pod spec Prow runs as its own identity: without this policy the
 # ServiceAccount could run any image with any secret in test-pods. This policy
 # applies only to that ServiceAccount's requests and allows:
-#   CREATE: the five allowlisted jobs (prowlaunch.Allowed), each with exactly
-#           the pod prowlaunch.Build makes for it (including
-#           agent-workflow-add-resource and autopilot-dod, where the policy
-#           gives autopilot-dod one volume, its verdict signing key). The
-#           dod and triage jobs run as their own ServiceAccounts
-#           (serviceaccount.yaml), with no Kubernetes API token;
+#   CREATE: the six allowlisted jobs (prowlaunch.Allowed), each with exactly
+#           the pod prowlaunch.Build makes for it. autopilot-dod has one
+#           volume, its verdict signing key, and runs no PR code;
+#           autopilot-dod-exec runs the PR's code on the build cluster with
+#           no volume at all. The dod, dod-exec and triage jobs run as their
+#           own ServiceAccounts (serviceaccount.yaml,
+#           serviceaccount-build.yaml), with no Kubernetes API token;
 #   UPDATE: an abort of a running job it made (status.state=aborted), with
 #           no other change (spec, metadata or any other status field).
 # Apply (a human, after SECURITY-REVIEW.md) with the three values resolved:
@@ -55,17 +56,22 @@ spec:
     expression: "variables.job == 'agent-workflow-add-resource'"
   - name: dod
     expression: "variables.job == 'autopilot-dod'"
+  - name: dodExec
+    expression: "variables.job == 'autopilot-dod-exec'"
   # add-field and add-resource have agent-plugin's agent pod.
   - name: agentJob
     expression: "variables.addField || variables.addResource"
   # The only environment variables the dod job may have: exactly what
-  # prowlaunch.Build gives it (deploy_test.go checks it).
-  # Nothing else, so no BASH_ENV, GOFLAGS or the like reaches its script.
+  # prowlaunch.Build gives it (deploy_test.go checks it). Nothing else, so no
+  # BASH_ENV, GOFLAGS or the like reaches its script. dodExecEnv is the same
+  # for the exec job, which delegates nothing.
   - name: dodEnv
-    expression: "['WORKFLOW_NAME', 'ISSUE_NUMBER', 'REPO_OWNER', 'REPO_NAME', 'ISSUE_AUTHOR', 'TEST_INFRA_ORG', 'SERVICE', 'AUTOPILOT_DOD_PR', 'AUTOPILOT_DOD_HEAD_SHA', 'AUTOPILOT_DOD_BASE_SHA', 'AUTOPILOT_DOD_PR_AUTHOR', 'AUTOPILOT_DOD_WORK_ITEM', 'AUTOPILOT_DOD_CLASS']"
-  # The environment variable names prowlaunch.Build
-  # gives each other job (deploy_test.go checks each list against Build), as
-  # dodEnv does for dod. agentEnv is agent-plugin's job: the workflow's
+    expression: "['WORKFLOW_NAME', 'ISSUE_NUMBER', 'REPO_OWNER', 'REPO_NAME', 'ISSUE_AUTHOR', 'TEST_INFRA_ORG', 'AUTOPILOT_DOD_CHECKS', 'SERVICE', 'AUTOPILOT_DOD_PR', 'AUTOPILOT_DOD_HEAD_SHA', 'AUTOPILOT_DOD_BASE_SHA', 'AUTOPILOT_DOD_PR_AUTHOR', 'AUTOPILOT_DOD_WORK_ITEM', 'AUTOPILOT_DOD_CLASS', 'AUTOPILOT_DOD_DELEGATED_REF']"
+  - name: dodExecEnv
+    expression: "['WORKFLOW_NAME', 'ISSUE_NUMBER', 'REPO_OWNER', 'REPO_NAME', 'ISSUE_AUTHOR', 'TEST_INFRA_ORG', 'AUTOPILOT_DOD_CHECKS', 'SERVICE', 'AUTOPILOT_DOD_PR', 'AUTOPILOT_DOD_HEAD_SHA', 'AUTOPILOT_DOD_BASE_SHA', 'AUTOPILOT_DOD_PR_AUTHOR', 'AUTOPILOT_DOD_WORK_ITEM', 'AUTOPILOT_DOD_CLASS']"
+  # The environment variable names prowlaunch.Build gives each other job
+  # (deploy_test.go checks each list against Build), as dodEnv does for dod.
+  # agentEnv is agent-plugin's job: the workflow's
   # environment and extra-ref variables in agent-workflows.yaml, its token and
   # the e2e switches.
   - name: agentEnv
@@ -75,14 +81,14 @@ spec:
   - name: triageEnv
     expression: "['WORKFLOW_NAME', 'ISSUE_NUMBER', 'REPO_OWNER', 'REPO_NAME', 'ISSUE_AUTHOR', 'GITHUB_ORG']"
   - name: jobEnv
-    expression: "variables.agentJob ? variables.agentEnv : (variables.sdkBump ? variables.sdkBumpEnv : (variables.triage ? variables.triageEnv : variables.dodEnv))"
+    expression: "variables.agentJob ? variables.agentEnv : (variables.sdkBump ? variables.sdkBumpEnv : (variables.triage ? variables.triageEnv : (variables.dodExec ? variables.dodExecEnv : variables.dodEnv)))"
   - name: workflowName
-    expression: "variables.addField ? 'add-field' : (variables.addResource ? 'add-resource' : (variables.sdkBump ? 'sdk-bump' : (variables.triage ? 'triage' : 'dod')))"
+    expression: "variables.addField ? 'add-field' : (variables.addResource ? 'add-resource' : (variables.sdkBump ? 'sdk-bump' : (variables.triage ? 'triage' : (variables.dodExec ? 'dod-exec' : 'dod'))))"
   # The shape of every environment variable's value, by name (GITHUB_TOKEN,
   # the one secret, has none). The organisation is pinned to the Dispatcher's.
   - name: envPins
     expression: >-
-      {'WORKFLOW_NAME': '^(add-field|add-resource|sdk-bump|triage|dod)$', 'ISSUE_NUMBER': '^0$',
+      {'WORKFLOW_NAME': '^(add-field|add-resource|sdk-bump|triage|dod|dod-exec)$', 'ISSUE_NUMBER': '^0$',
        'ISSUE_AUTHOR': '^ack-autopilot$', 'REPO_OWNER': '^${TEST_INFRA_ORG}$', 'GITHUB_ORG': '^${TEST_INFRA_ORG}$',
        'TEST_INFRA_ORG': '^${TEST_INFRA_ORG}$', 'AUTOPILOT_ORG': '^${TEST_INFRA_ORG}$',
        'REPO_NAME': '^[a-z0-9][a-z0-9-]{0,62}-controller$', 'SERVICE': '^[a-z0-9][a-z0-9-]{0,62}$',
@@ -99,9 +105,12 @@ spec:
        'AUTOPILOT_DOD_BASE_SHA': '^[0-9a-f]{40}$',
        'AUTOPILOT_DOD_PR_AUTHOR': '^[A-Za-z0-9]([A-Za-z0-9-]{0,37}[A-Za-z0-9])?([[]bot[]])?$',
        'AUTOPILOT_DOD_WORK_ITEM': '^sha256:[0-9a-f]{16}$',
-       'AUTOPILOT_DOD_CLASS': '^(SDK-bump|config-only|new-resource)$'}
+       'AUTOPILOT_DOD_CLASS': '^(SDK-bump|config-only|new-resource)$',
+       'AUTOPILOT_DOD_CHECKS': '^(static|exec)$',
+       'AUTOPILOT_DOD_DELEGATED_REF': '^autopilot-[0-9a-f]{16}-g[0-9]{1,4}-x[1-9][0-9]{0,2}@[0-9a-f]{40}$'}
   # The container args flags prowlaunch.Build passes (add-field, add-resource
-  # and triage; sdk-bump and dod take theirs as environment variables).
+  # and triage; sdk-bump, dod and dod-exec take theirs as environment
+  # variables).
   - name: argFlags
     expression: "['--service', '--resource', '--field', '--work-item', '--change-class', '--detector-work', '--server-default', '--finding-class', '--sdk-to', '--model']"
   - name: pod
@@ -116,7 +125,7 @@ spec:
       request.operation != 'CREATE' ||
       ('ack-autopilot/managed-by' in variables.labels &&
        variables.labels['ack-autopilot/managed-by'] == 'autopilot-dispatcher' &&
-       object.metadata.name.matches('^autopilot-[0-9a-f]{16}-g[0-9]{1,4}-(r[1-9][0-9]{0,2}|f[0-9a-f]{8}|t[1-9][0-9]{0,2}|d[1-9][0-9]{0,2})$'))
+       object.metadata.name.matches('^autopilot-[0-9a-f]{16}-g[0-9]{1,4}-(r[1-9][0-9]{0,2}|f[0-9a-f]{8}|t[1-9][0-9]{0,2}|d[1-9][0-9]{0,2}|x[1-9][0-9]{0,2})$'))
     message: "a Dispatcher ProwJob is named by a launch id and labelled ack-autopilot/managed-by=autopilot-dispatcher"
   - expression: >-
       request.operation != 'CREATE' ||
@@ -127,11 +136,11 @@ spec:
   - expression: >-
       request.operation != 'CREATE' ||
       (object.spec.type == 'periodic' && object.spec.agent == 'kubernetes' &&
-       (variables.addField || variables.sdkBump || variables.triage || variables.addResource || variables.dod) &&
+       (variables.addField || variables.sdkBump || variables.triage || variables.addResource || variables.dod || variables.dodExec) &&
        !has(object.spec.refs) && !has(object.spec.namespace) &&
        !has(object.spec.jenkins_spec) && !has(object.spec.pipeline_run_spec) &&
        !has(object.spec.tekton_pipeline_run_spec))
-    message: "only the periodic kubernetes jobs agent-workflow-add-field, agent-workflow-add-resource, autopilot-sdk-bump, autopilot-dod and agent-workflow-triage, with no refs, namespace or other agent"
+    message: "only the periodic kubernetes jobs agent-workflow-add-field, agent-workflow-add-resource, autopilot-sdk-bump, autopilot-dod, autopilot-dod-exec and agent-workflow-triage, with no refs, namespace or other agent"
   - expression: >-
       request.operation != 'CREATE' ||
       (has(object.spec.pod_spec) && size(variables.pod.containers) == 1 &&
@@ -285,12 +294,36 @@ spec:
        variables.container.env.exists(e, e.name == 'SERVICE') &&
        variables.container.env.all(e, e.name != 'SERVICE' ||
          (has(e.value) && e.value.matches('^[a-z0-9][a-z0-9-]{0,62}$'))) &&
+       variables.container.env.exists(e, e.name == 'AUTOPILOT_DOD_CHECKS' && has(e.value) && e.value == 'static') &&
+       variables.container.env.exists(e, e.name == 'AUTOPILOT_DOD_DELEGATED_REF') &&
+       has(object.spec.extra_refs) && object.spec.extra_refs.all(r, r.repo != 'runtime' && r.repo != 'ack-dev-skills') &&
        object.metadata.name.matches('-g[0-9]{1,4}-d[1-9][0-9]{0,2}$'))
-    message: "autopilot-dod runs scripts/autopilot-dod.sh from the auto-generate-controllers image, unprivileged, as autopilot-dod (Pod Identity: its own logs prefix only) with no ServiceAccount token, with one volume (the secret autopilot-dod-signing-key, mode 0400, mounted read-only at /etc/autopilot-dod-signing) and no other secret, only the environment variables prowlaunch.Build sets and a service alias for SERVICE, named by a dod launch id"
+    message: "autopilot-dod runs scripts/autopilot-dod.sh with AUTOPILOT_DOD_CHECKS=static (no PR code; no runtime checkout) from the auto-generate-controllers image, unprivileged, as autopilot-dod (Pod Identity: its own logs prefix only) with no ServiceAccount token, with one volume (the secret autopilot-dod-signing-key, mode 0400, mounted read-only at /etc/autopilot-dod-signing) and no other secret, only the environment variables prowlaunch.Build sets, a delegated-ref and a service alias for SERVICE, named by a dod launch id"
   - expression: >-
       request.operation != 'CREATE' || variables.dod ||
       !object.metadata.name.matches('-d[0-9]+$')
     message: "a dod launch id names only an autopilot-dod job"
+  # The exec job runs the PR's code: on the build cluster, as its own
+  # ServiceAccount, holding nothing (no volume, no secret, no API token).
+  - expression: >-
+      request.operation != 'CREATE' || !variables.dodExec ||
+      (object.spec.cluster == 'build' &&
+       variables.pod.serviceAccountName == 'autopilot-dod-exec' &&
+       has(variables.pod.automountServiceAccountToken) && variables.pod.automountServiceAccountToken == false &&
+       variables.container.image.startsWith('${PROW_IMAGES_REPO_URI}:prow-auto-generate-controllers-') &&
+       variables.container.command == ['/bin/bash', '-c', './scripts/autopilot-dod.sh'] &&
+       !has(variables.container.args) && !has(variables.container.securityContext) &&
+       !has(variables.pod.volumes) && !has(variables.container.volumeMounts) &&
+       has(variables.container.env) && variables.container.env.all(e, !has(e.valueFrom)) &&
+       variables.container.env.all(e, e.name in variables.dodExecEnv) &&
+       variables.container.env.exists(e, e.name == 'SERVICE') &&
+       variables.container.env.exists(e, e.name == 'AUTOPILOT_DOD_CHECKS' && has(e.value) && e.value == 'exec') &&
+       object.metadata.name.matches('-g[0-9]{1,4}-x[1-9][0-9]{0,2}$'))
+    message: "autopilot-dod-exec runs scripts/autopilot-dod.sh with AUTOPILOT_DOD_CHECKS=exec from the auto-generate-controllers image on the build cluster, unprivileged, as autopilot-dod-exec (Pod Identity: its own logs prefix only) with no ServiceAccount token, no volume and no secret, only the environment variables prowlaunch.Build sets, named by a dod-exec launch id"
+  - expression: >-
+      request.operation != 'CREATE' || variables.dodExec ||
+      !object.metadata.name.matches('-x[0-9]+$')
+    message: "a dod-exec launch id names only an autopilot-dod-exec job"
   - expression: >-
       request.operation != 'CREATE' || !variables.sdkBump ||
       ((!has(object.spec.cluster) || object.spec.cluster == 'default') &&
@@ -344,11 +377,11 @@ spec:
       request.operation != 'CREATE' || !has(object.spec.extra_refs) ||
       object.spec.extra_refs.all(r, r.org in ['aws-controllers-k8s', '${TEST_INFRA_ORG}'] &&
         (r.repo in ['code-generator', 'runtime', 'ack-dev-skills', 'test-infra'] ||
-         (variables.dod && 'ack-autopilot/service' in variables.labels &&
+         ((variables.dod || variables.dodExec) && 'ack-autopilot/service' in variables.labels &&
           r.repo == variables.labels['ack-autopilot/service'] + '-controller')) &&
         has(r.base_ref) && r.base_ref == 'main' && !has(r.clone_uri) &&
         !has(r.pulls) && !has(r.base_sha))
-    message: "extra_refs: main of code-generator, runtime, ack-dev-skills or test-infra, and for autopilot-dod its service's controller; no pulls or pinned SHA"
+    message: "extra_refs: main of code-generator, runtime, ack-dev-skills or test-infra, and for autopilot-dod and autopilot-dod-exec their service's controller; no pulls or pinned SHA"
   - expression: >-
       request.operation != 'CREATE' ||
       (has(object.spec.decoration_config) && has(variables.dc.gcs_configuration) &&

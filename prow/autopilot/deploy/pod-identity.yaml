@@ -4,25 +4,30 @@
 #   - read the ack-bot token the prow-secrets SecretProviderClass mounts for
 #     preset-github-secrets (the ledger and issue reads; the ack-autopilot App replaces it);
 #   - read one file per run: agent-result.json of the four agent and sdk-bump
-#     jobs, verdict.json of sdk-bump and autopilot-dod (for GATING), and
-#     autopilot-dod's verdict.sig; and list those jobs' log
-#     prefixes, so that S3 answers 404 (not 403) for a result that is
-#     missing: a 403 then always means this role is wrong;
+#     jobs, verdict.json of sdk-bump and autopilot-dod (GATING), and
+#     autopilot-dod's verdict.sig; and list those jobs' log prefixes, so that
+#     S3 answers 404 (not 403) for a result that is missing: a 403 then
+#     always means this role is wrong. Nothing of autopilot-dod-exec, whose
+#     pod runs the PR's code: the gate reads only that job's ProwJob state;
 #   - write its own Prow logs (Prow's initupload and sidecar use the pod's
 #     credentials).
 # Nothing else: no other secret, no other bucket prefix, no AWS test account.
 #
-# Below it, two job roles. Prow's initupload and sidecar upload a job's logs
-# and artifacts with the pod's own credentials, so each job needs a write
-# grant for its own logs prefix, and nothing more:
+# Below it, three job roles. Prow's initupload and sidecar upload a job's
+# logs and artifacts with the pod's own credentials, so each job needs a
+# write grant for its own logs prefix, and nothing more:
 #   - autopilot-dod-role (autopilot-dod, default cluster): s3:PutObject (and
 #     s3:AbortMultipartUpload, for a large upload that fails) on
 #     logs/autopilot-dod/* only. No read, no delete, no secret.
+#   - autopilot-dod-exec-role (autopilot-dod-exec, build cluster;
+#     serviceaccount-build.yaml): the same write grant on
+#     logs/autopilot-dod-exec/* only.
 #   - autopilot-triage-role (autopilot-triage, build cluster;
 #     serviceaccount-build.yaml): Bedrock invoke on Anthropic models, and the
 #     same write grant on logs/agent-workflow-triage/* only.
-# Both jobs are periodics the Dispatcher starts (the admission policy allows
-# nothing else), so Prow writes them under logs/<job>/, never pr-logs/.
+# All three jobs are periodics the Dispatcher starts (the admission policy
+# allows nothing else), so Prow writes them under logs/<job>/, never
+# pr-logs/.
 # Apply (a human, after SECURITY-REVIEW.md) with the three values resolved:
 #   envsubst '${STACK_NAME} ${ACCOUNT_ID} ${REGION}' < pod-identity.yaml | kubectl apply -f -
 # (ack-system is where the ack-pod-identity-roles and ack-pod-identities charts
@@ -192,11 +197,9 @@ spec:
   serviceAccount: autopilot-triage
   roleARN: arn:aws:iam::${ACCOUNT_ID}:role/${STACK_NAME}-autopilot-triage-role
 ---
-# The dod gate job's AWS identity: its own logs only. The
-# PR code its build check runs (sandboxed as uid 65532, but in the same pod)
-# can reach these credentials too: at most it writes under
-# logs/autopilot-dod/, and it cannot forge a verdict there, which counts only
-# with a valid Ed25519 signature (SECURITY-REVIEW.md).
+# The dod gate job's AWS identity: its own logs only. The job runs no PR code
+# (its build and regen-clean run in autopilot-dod-exec), and a verdict counts
+# only with a valid Ed25519 signature (SECURITY-REVIEW.md).
 apiVersion: iam.services.k8s.aws/v1alpha1
 kind: Role
 metadata:
@@ -242,3 +245,57 @@ spec:
   namespace: test-pods
   serviceAccount: autopilot-dod
   roleARN: arn:aws:iam::${ACCOUNT_ID}:role/${STACK_NAME}-autopilot-dod-role
+---
+# The dod-exec gate job's AWS identity: its own logs only. The PR code its
+# build check runs (sandboxed as uid 65532, but in the same pod) can reach
+# these credentials: at most it writes under logs/autopilot-dod-exec/, which
+# the Dispatcher never reads (the gate takes the job's ProwJob state), and it
+# cannot reach logs/autopilot-dod/, where the signed verdicts are.
+apiVersion: iam.services.k8s.aws/v1alpha1
+kind: Role
+metadata:
+  name: autopilot-dod-exec-role
+  namespace: ack-system
+  labels:
+    app.kubernetes.io/part-of: ack-autopilot
+spec:
+  name: ${STACK_NAME}-autopilot-dod-exec-role
+  assumeRolePolicyDocument: |
+    {
+      "Version": "2012-10-17",
+      "Statement": [
+        {
+          "Effect": "Allow",
+          "Principal": {"Service": "pods.eks.amazonaws.com"},
+          "Action": ["sts:AssumeRole", "sts:TagSession"]
+        }
+      ]
+    }
+  inlinePolicies:
+    OwnLogs: |
+      {
+        "Version": "2012-10-17",
+        "Statement": [
+          {
+            "Effect": "Allow",
+            "Action": ["s3:PutObject", "s3:AbortMultipartUpload"],
+            "Resource": "arn:aws:s3:::${STACK_NAME}-prow-logs-${ACCOUNT_ID}/logs/autopilot-dod-exec/*"
+          }
+        ]
+      }
+---
+# Bound on the build cluster, like autopilot-triage-pod-identity.
+apiVersion: eks.services.k8s.aws/v1alpha1
+kind: PodIdentityAssociation
+metadata:
+  name: autopilot-dod-exec-pod-identity
+  namespace: ack-system
+  labels:
+    app.kubernetes.io/part-of: ack-autopilot
+spec:
+  clusterRef:
+    from:
+      name: build-cluster
+  namespace: test-pods
+  serviceAccount: autopilot-dod-exec
+  roleARN: arn:aws:iam::${ACCOUNT_ID}:role/${STACK_NAME}-autopilot-dod-exec-role

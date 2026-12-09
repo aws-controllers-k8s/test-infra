@@ -17,6 +17,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -46,6 +47,19 @@ var goldenDod = dispatcher.LaunchRequest{
 		"service": "s3", "pr": "7", "head-sha": "1111111111111111111111111111111111111111",
 		"base-sha": "2222222222222222222222222222222222222222", "pr-author": "ack-agent",
 		"work-item": "sha256:0123456789abcdef", "change-class": "config-only",
+		"delegated-ref": "autopilot-0123456789abcdef-g1-x1@1111111111111111111111111111111111111111",
+	},
+	Timeout: 2 * time.Hour,
+}
+
+// goldenDodExec is goldenDod's exec job: the same gate, n and head.
+var goldenDodExec = dispatcher.LaunchRequest{
+	LaunchID: "autopilot-0123456789abcdef-g1-x1",
+	Workflow: "dod-exec",
+	Args: map[string]string{
+		"service": "s3", "pr": "7", "head-sha": "1111111111111111111111111111111111111111",
+		"base-sha": "2222222222222222222222222222222222222222", "pr-author": "ack-agent",
+		"work-item": "sha256:0123456789abcdef", "change-class": "config-only",
 	},
 	Timeout: 2 * time.Hour,
 }
@@ -57,19 +71,58 @@ func TestAddResourceMatchesAgentPlugin(t *testing.T) {
 }
 
 func TestDodGolden(t *testing.T) {
-	path := filepath.Join("testdata", "prowjob-dod.golden.json")
-	got := normalize(t, buildJSON(t, goldenDod))
-	if *update {
-		require.NoError(t, os.WriteFile(path, got, 0o644))
+	for file, req := range map[string]dispatcher.LaunchRequest{
+		"prowjob-dod.golden.json":      goldenDod,
+		"prowjob-dod-exec.golden.json": goldenDodExec,
+	} {
+		path := filepath.Join("testdata", file)
+		got := normalize(t, buildJSON(t, req))
+		if *update {
+			require.NoError(t, os.WriteFile(path, got, 0o644))
+		}
+		want, err := os.ReadFile(path)
+		require.NoError(t, err)
+		assert.Equal(t, string(want), string(got), file)
 	}
-	want, err := os.ReadFile(path)
-	require.NoError(t, err)
-	assert.Equal(t, string(want), string(got))
+}
+
+// The dod-exec job runs the PR's code on the build cluster and holds
+// nothing: no volume at all, no env valueFrom, no ServiceAccount token, its
+// own ServiceAccount. It runs exec checks only and gets no delegated-ref.
+func TestDodExecJobHoldsNothing(t *testing.T) {
+	var pj ProwJob
+	require.NoError(t, json.Unmarshal(buildJSON(t, goldenDodExec), &pj))
+	pod := pj.Spec.PodSpec
+	assert.Equal(t, "autopilot-dod-exec", pj.Spec.Job)
+	assert.Equal(t, "build", pj.Spec.Cluster)
+	assert.Equal(t, "autopilot-dod-exec", pod.ServiceAccountName)
+	assert.Empty(t, pod.Volumes)
+	require.NotNil(t, pod.AutomountServiceAccountToken)
+	assert.False(t, *pod.AutomountServiceAccountToken)
+	c := pod.Containers[0]
+	assert.Empty(t, c.VolumeMounts)
+	assert.Nil(t, c.SecurityContext, "unprivileged")
+	assert.Empty(t, c.Args)
+	env := map[string]string{}
+	for _, e := range c.Env {
+		assert.Nil(t, e.ValueFrom, e.Name)
+		assert.NotContains(t, strings.ToUpper(e.Name), "TOKEN", e.Name)
+		assert.NotContains(t, strings.ToUpper(e.Name), "SIGNING", e.Name)
+		env[e.Name] = e.Value
+	}
+	assert.Equal(t, "exec", env["AUTOPILOT_DOD_CHECKS"])
+	assert.NotContains(t, env, "AUTOPILOT_DOD_DELEGATED_REF")
+	var repos []string
+	for _, r := range pj.Spec.ExtraRefs {
+		repos = append(repos, r.Repo)
+	}
+	assert.Equal(t, []string{"code-generator", "runtime", "test-infra", "s3-controller"}, repos)
+	assert.Equal(t, "true", pj.Metadata.Annotations[AnnotationDoNotDisrupt])
 }
 
 // TestDodJobHoldsOnlyItsSigningKey: the dod job's one volume is the verdict
-// signing key: a secret volume of mode 0400, mounted read
-// only. It has no other secret, no env valueFrom and no ServiceAccount token.
+// signing key: a secret volume of mode 0400, mounted read only. It has no
+// other secret, no env valueFrom and no ServiceAccount token.
 func TestDodJobHoldsOnlyItsSigningKey(t *testing.T) {
 	var pj ProwJob
 	require.NoError(t, json.Unmarshal(buildJSON(t, goldenDod), &pj))
@@ -106,11 +159,13 @@ func TestDodJobHoldsOnlyItsSigningKey(t *testing.T) {
 	assert.Equal(t, "1111111111111111111111111111111111111111", env["AUTOPILOT_DOD_HEAD_SHA"])
 	assert.Equal(t, "config-only", env["AUTOPILOT_DOD_CLASS"])
 	assert.Equal(t, "ack-agent", env["AUTOPILOT_DOD_PR_AUTHOR"])
+	assert.Equal(t, "static", env["AUTOPILOT_DOD_CHECKS"])
+	assert.Equal(t, goldenDod.Args["delegated-ref"], env["AUTOPILOT_DOD_DELEGATED_REF"])
 	var repos []string
 	for _, r := range pj.Spec.ExtraRefs {
 		repos = append(repos, r.Repo)
 	}
-	assert.Equal(t, []string{"code-generator", "runtime", "test-infra", "s3-controller"}, repos)
+	assert.Equal(t, []string{"code-generator", "test-infra", "s3-controller"}, repos, "no runtime: nothing regenerates")
 	assert.Equal(t, "true", pj.Metadata.Annotations[AnnotationDoNotDisrupt])
 }
 
@@ -124,6 +179,43 @@ func TestBuildRefusesMismatchedDodIDs(t *testing.T) {
 	notDod.LaunchID = "autopilot-0123456789abcdef-g1-d1"
 	_, err = c.Build(testConfig, notDod)
 	assert.ErrorContains(t, err, "d<n>")
+	exec := goldenDodExec
+	exec.LaunchID = "autopilot-0123456789abcdef-g1-d1"
+	_, err = c.Build(testConfig, exec)
+	assert.ErrorContains(t, err, "d<n>")
+	exec.LaunchID = "autopilot-0123456789abcdef-g1-r1"
+	_, err = c.Build(testConfig, exec)
+	assert.ErrorContains(t, err, "x<n>")
+	dod := goldenDod
+	dod.LaunchID = "autopilot-0123456789abcdef-g1-x1"
+	_, err = c.Build(testConfig, dod)
+	assert.ErrorContains(t, err, "d<n>")
+}
+
+// The dod job's delegated-ref must name its own gate's exec job (x<n> for
+// its d<n>, same key hash and generation) on its own head.
+func TestBuildChecksTheDelegatedRef(t *testing.T) {
+	c := testCatalog(t)
+	head := goldenDod.Args["head-sha"]
+	for name, ref := range map[string]string{
+		"another n":          "autopilot-0123456789abcdef-g1-x2@" + head,
+		"another generation": "autopilot-0123456789abcdef-g2-x1@" + head,
+		"another item":       "autopilot-fedcba9876543210-g1-x1@" + head,
+		"another head":       "autopilot-0123456789abcdef-g1-x1@3333333333333333333333333333333333333333",
+		"a dod id":           "autopilot-0123456789abcdef-g1-d1@" + head,
+		"no head":            "autopilot-0123456789abcdef-g1-x1",
+	} {
+		req := goldenDod
+		req.Args = maps.Clone(goldenDod.Args)
+		req.Args["delegated-ref"] = ref
+		_, err := c.Build(testConfig, req)
+		assert.ErrorIs(t, err, dispatcher.ErrLaunchInvalid, name)
+	}
+	exec := goldenDodExec
+	exec.Args = maps.Clone(goldenDodExec.Args)
+	exec.Args["delegated-ref"] = goldenDod.Args["delegated-ref"]
+	_, err := c.Build(testConfig, exec)
+	assert.ErrorIs(t, err, dispatcher.ErrLaunchInvalid, "the exec job delegates nothing")
 }
 
 func TestBuildChecksTheAddResourceAndDodArgs(t *testing.T) {
@@ -162,6 +254,20 @@ func TestStatusOfADodJobReadsNoResult(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, dispatcher.Status{Phase: dispatcher.PhaseFinished, Job: dispatcher.JobSucceeded}, st)
 	assert.Empty(t, art.keys)
+
+	// The exec job's state is the ProwJob's alone: no file is read, even if
+	// the pod left an agent-result.json.
+	require.NoError(t, l.Launch(context.Background(), goldenDodExec))
+	art.objects["logs/autopilot-dod-exec/44/artifacts/agent-result.json"] = []byte(`{"outcome":"succeeded"}`)
+	for state, want := range map[string]dispatcher.JobState{"success": dispatcher.JobSucceeded, "failure": dispatcher.JobFailed} {
+		finish(api, goldenDodExec.LaunchID, state, "44")
+		st, err = l.Status(context.Background(), goldenDodExec.LaunchID)
+		require.NoError(t, err)
+		assert.Equal(t, dispatcher.Status{Phase: dispatcher.PhaseFinished, Job: want}, st, state)
+	}
+	assert.Empty(t, art.keys)
+	_, _, err = l.Verdict(context.Background(), goldenDodExec.LaunchID)
+	assert.ErrorContains(t, err, "not a Dispatcher sdk-bump or dod job", "the exec pod could write a verdict.json")
 }
 
 func TestVerdictReadsTheJobsVerdict(t *testing.T) {
