@@ -61,7 +61,7 @@ type CommitStatus struct {
 type Forge interface {
 	// Writes reports whether the forge changes GitHub; only --write may use one.
 	Writes() bool
-	// PRsForBranch lists the PRs in any state whose head is <owner>:branch,
+	// PRsForBranch lists the PRs in any state, against any base, whose head is <owner>:branch,
 	// newest first.
 	PRsForBranch(ctx context.Context, repo, branch string) ([]PR, error)
 	CreatePR(ctx context.Context, repo string, p NewPR) (PR, error)

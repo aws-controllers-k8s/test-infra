@@ -51,8 +51,10 @@ func TestPickPR(t *testing.T) {
 		"other base":     {[]PR{{URL: "u", State: "open", BaseRef: "release", Author: "ack-bot"}}, Result{OutcomeNeedsHuman, "BRANCH_MISMATCH", "u"}},
 		"closed, same item": {[]PR{{URL: "u", State: "closed", Body: "x\n\nWork-Item: " + wi + "\n"}},
 			Result{OutcomeNeedsHuman, "PR_CLOSED_BY_HUMAN", "u"}},
-		"merged, same item": {[]PR{{URL: "u", State: "closed", Merged: true, Body: "x\n\nWork-Item: " + wi}},
+		"merged, same item": {[]PR{{URL: "u", State: "closed", Merged: true, BaseRef: "main", Body: "x\n\nWork-Item: " + wi}},
 			Result{OutcomeNoChange, "ALREADY_MERGED", "u"}},
+		"merged into another branch": {[]PR{{URL: "u", State: "closed", Merged: true, BaseRef: "release", Body: "x\n\nWork-Item: " + wi}},
+			Result{OutcomeNeedsHuman, "PR_CLOSED_BY_HUMAN", "u"}},
 	} {
 		open, r := pickPR(c.prs, o)
 		assert.Nil(t, open, name)

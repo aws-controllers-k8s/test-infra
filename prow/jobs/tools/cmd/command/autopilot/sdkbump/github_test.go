@@ -43,7 +43,7 @@ func TestGitHubForgePRsForBranch(t *testing.T) {
 		q := r.URL.Query()
 		assert.Equal(t, "aws-controllers-k8s:autopilot/s3/sdk-bump", q.Get("head"))
 		assert.Equal(t, "all", q.Get("state"))
-		assert.Equal(t, "main", q.Get("base"))
+		assert.Empty(t, q.Get("base"), "a PR retargeted off main is still the branch's PR")
 		io.WriteString(w, `[{"number":3,"html_url":"https://github.com/aws-controllers-k8s/s3-controller/pull/3","node_id":"N3",
 		  "state":"closed","merged_at":"2026-11-01T00:00:00Z","draft":false,"head":{"sha":"a","ref":"autopilot/s3/sdk-bump"},
 		  "base":{"ref":"main"},"user":{"login":"ack-bot"},"title":"t3","body":"b3","labels":[{"name":"prow/auto-gen"}]},

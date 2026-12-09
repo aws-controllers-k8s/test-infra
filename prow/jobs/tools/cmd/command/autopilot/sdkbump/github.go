@@ -57,7 +57,7 @@ func (f *GitHubForge) PRsForBranch(ctx context.Context, repo, branch string) ([]
 		return nil, err
 	}
 	prs, _, err := f.Client.PullRequests.List(ctx, owner, name, &github.PullRequestListOptions{
-		State: "all", Head: owner + ":" + branch, Base: "main", ListOptions: github.ListOptions{PerPage: 50},
+		State: "all", Head: owner + ":" + branch, ListOptions: github.ListOptions{PerPage: 50},
 	})
 	if err != nil {
 		return nil, err
