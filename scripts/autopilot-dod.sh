@@ -7,9 +7,9 @@
 # verdict, 3 pending (static: the checks that ran passed; build and regen-clean
 # are delegated and must pass in their own job).
 #
-# The Dispatcher's autopilot-dod job runs it in dispatched mode (below); the
-# default (AUTOPILOT_DOD_CHECKS=all) is for running every check by hand on a
-# checkout.
+# The Dispatcher's autopilot-dod-exec and autopilot-dod jobs run it in
+# dispatched mode (below); the default (AUTOPILOT_DOD_CHECKS=all) is for
+# running every check by hand on a checkout.
 #
 # Environment:
 #   SERVICE                    service alias (required)
@@ -24,9 +24,10 @@
 #   AUTOPILOT_DOD_CLASS        change class (required)
 #   AUTOPILOT_DOD_WORK_ITEM    ledger key hash (required)
 #                              Both come from the ledger through the job's
-#                              trigger, never from the PR's commits
-#                              or body, which the PR author controls. Until
-#                              the launcher supplies them, the job gives no verdict.
+#                              trigger (the Dispatcher's launch), never from
+#                              the PR's commits or body, which the PR author
+#                              controls. Without them the job gives no
+#                              verdict.
 #   AUTOPILOT_DOD_BOT_LOGIN    GitHub login of the autopilot bot (default
 #                              ack-bot); the PR author decides "autopilot PR"
 #   AUTOPILOT_DOD_BOT_EMAIL    author email of autopilot commits
@@ -56,9 +57,10 @@
 #                              static only: where the delegated checks run,
 #                              recorded in the verdict (dod --delegated-ref)
 #
-# Dispatched mode: the Dispatcher's autopilot-dod job is a periodic with the
-# controller at main as an extra ref, so Prow sets no PULL_* variables and
-# JOB_SPEC has no refs. It passes the PR instead, all read from the GitHub API:
+# Dispatched mode: the Dispatcher's gate is two periodics on one PR head, each
+# with the controller at main as an extra ref, so Prow sets no PULL_* variables
+# and JOB_SPEC has no refs. They pass the PR instead, all read from the GitHub
+# API:
 #   AUTOPILOT_DOD_PR           PR number
 #   AUTOPILOT_DOD_HEAD_SHA     the PR head to gate (40 hex)
 #   AUTOPILOT_DOD_BASE_SHA     the PR's base commit (40 hex)
@@ -68,27 +70,35 @@
 #                              <SERVICE>-controller
 # The script fetches pull/<pr>/head and gives no verdict (exit 2) unless it is
 # AUTOPILOT_DOD_HEAD_SHA: the head moved, and the Dispatcher gates the new one.
-# In dispatched mode the build check runs the PR's code as an unprivileged uid
-# (autopilot-dod-sandbox.sh), $ARTIFACTS must be owned by
-# this (root) uid and is made 0755, and the verdict and trailer are written to
-# a private directory first and copied into $ARTIFACTS after dod exits.
+# Dispatched, AUTOPILOT_DOD_CHECKS must be static or exec:
+#   - exec (autopilot-dod-exec, build cluster) runs the PR's code. Every build
+#     step runs as an unprivileged uid (autopilot-dod-sandbox.sh), $ARTIFACTS
+#     must be owned by this (root) uid and is made 0755, and exec-result.json
+#     is written to a private directory first and copied into $ARTIFACTS after
+#     dod exits. It holds no key: the Dispatcher reads only its ProwJob's state.
+#   - static (autopilot-dod, default cluster) runs no PR code and signs its
+#     verdict with:
 #   AUTOPILOT_DOD_SIGNING_KEY  the verdict signing key (default
 #                              /etc/autopilot-dod-signing/key, the secret
 #                              autopilot-dod-signing-key mounted 0400, root
 #                              only). dod signs the exact verdict bytes into
 #                              verdict.sig; the Dispatcher trusts a dod verdict
 #                              only with a valid signature, because presubmits
-#                              can write the logs bucket. No
-#                              key, no verdict (exit 2).
+#                              can write the logs bucket. No key, no verdict
+#                              (exit 2).
+#     Its AUTOPILOT_DOD_DELEGATED_REF names the exec job's launch and the
+#     head (<launch id>@<head sha>), so the verdict says which job ran build
+#     and regen-clean.
 #
 # dod itself needs no credentials. With all or exec the build check runs the
 # PR's code (go build/vet/test) with whatever the caller's environment holds,
 # in the same container that writes the verdict or exec result. An unsigned
 # verdict from all is therefore advisory, and the Dispatcher never trusts it.
-# An exec result is never trusted, whoever runs it. The dispatched job runs as
-# its own ServiceAccount, autopilot-dod (whose AWS role can only write
-# logs/autopilot-dod/*; no API token), and mounts only the signing key, which
-# the sandboxed build uid cannot read.
+# An exec result is never trusted, whoever runs it. The dispatched jobs run as
+# their own ServiceAccounts, autopilot-dod and autopilot-dod-exec (whose AWS
+# roles can only write logs/autopilot-dod/* and logs/autopilot-dod-exec/*; no
+# API token). Only autopilot-dod mounts a secret, the signing key, and it runs
+# no PR code.
 set -euo pipefail
 
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -120,20 +130,32 @@ OUT_DIR="$ARTIFACTS"
 sandbox_args=()
 sign_args=()
 if [ -n "${AUTOPILOT_DOD_HEAD_SHA:-}" ]; then
-  # Sign the verdict. A Kubernetes secret volume's file is a
-  # symlink into ..data/, and dod refuses a symlinked key, so resolve it.
-  SIGN_KEY_PATH="${AUTOPILOT_DOD_SIGNING_KEY:-/etc/autopilot-dod-signing/key}"
-  [ -f "$SIGN_KEY_PATH" ] || die "no verdict signing key at $SIGN_KEY_PATH"
-  SIGN_KEY="$(realpath -e "$SIGN_KEY_PATH")" || die "could not resolve $SIGN_KEY_PATH"
-  # The sandboxed build must not be able to write here.
-  [ "$(stat -c %u "$ARTIFACTS")" = "$(id -u)" ] || die "$ARTIFACTS is not owned by uid $(id -u)"
-  chmod 0755 "$ARTIFACTS" || die "could not chmod $ARTIFACTS"
-  OUT_DIR="$(mktemp -d)" || die "could not create a private verdict directory"
-  chmod 0700 "$OUT_DIR"
-  sandbox_args=(--build-sandbox "$DIR/autopilot-dod-sandbox.sh")
-  sign_args=(--sign-key "$SIGN_KEY" --signature-out "$OUT_DIR/verdict.sig")
+  case "$CHECKS" in
+    static)
+      # A Kubernetes secret volume's file is a symlink into ..data/, and dod
+      # refuses a symlinked key, so resolve it.
+      SIGN_KEY_PATH="${AUTOPILOT_DOD_SIGNING_KEY:-/etc/autopilot-dod-signing/key}"
+      [ -f "$SIGN_KEY_PATH" ] || die "no verdict signing key at $SIGN_KEY_PATH"
+      SIGN_KEY="$(realpath -e "$SIGN_KEY_PATH")" || die "could not resolve $SIGN_KEY_PATH"
+      sign_args=(--sign-key "$SIGN_KEY" --signature-out "$OUT_DIR/verdict.sig")
+      ;;
+    exec)
+      [ -z "${AUTOPILOT_DOD_SIGNING_KEY:-}" ] || die "the exec job holds no signing key"
+      # The sandboxed build must not be able to write here.
+      [ "$(stat -c %u "$ARTIFACTS")" = "$(id -u)" ] || die "$ARTIFACTS is not owned by uid $(id -u)"
+      chmod 0755 "$ARTIFACTS" || die "could not chmod $ARTIFACTS"
+      OUT_DIR="$(mktemp -d)" || die "could not create a private result directory"
+      chmod 0700 "$OUT_DIR"
+      sandbox_args=(--build-sandbox "$DIR/autopilot-dod-sandbox.sh")
+      ;;
+    *) die "the Dispatcher's jobs run AUTOPILOT_DOD_CHECKS=static or exec, not $CHECKS" ;;
+  esac
   [[ "${AUTOPILOT_DOD_PR:-}" =~ ^[1-9][0-9]{0,9}$ ]] || die "AUTOPILOT_DOD_PR must be a PR number"
   [[ "$AUTOPILOT_DOD_HEAD_SHA" =~ ^[0-9a-f]{40}$ ]] || die "AUTOPILOT_DOD_HEAD_SHA must be a full commit SHA"
+  if [ "$CHECKS" = static ]; then
+    [[ "${AUTOPILOT_DOD_DELEGATED_REF:-}" =~ ^autopilot-[0-9a-f]{16}-g[0-9]{1,4}-x[1-9][0-9]{0,2}@${AUTOPILOT_DOD_HEAD_SHA}$ ]] \
+      || die "AUTOPILOT_DOD_DELEGATED_REF must be <exec launch id>@AUTOPILOT_DOD_HEAD_SHA"
+  fi
   [[ "${AUTOPILOT_DOD_BASE_SHA:-}" =~ ^[0-9a-f]{40}$ ]] || die "AUTOPILOT_DOD_BASE_SHA must be a full commit SHA"
   [[ "${AUTOPILOT_DOD_PR_AUTHOR:-}" =~ ^[A-Za-z0-9][A-Za-z0-9-]{0,38}$ ]] || die "AUTOPILOT_DOD_PR_AUTHOR must be a GitHub login"
   [[ "$ORG" =~ ^[A-Za-z0-9][A-Za-z0-9-]{0,38}$ ]] || die "TEST_INFRA_ORG must be a GitHub org"
@@ -209,15 +231,14 @@ case "$CHECKS" in
       --exec-result-out "$OUT_DIR/exec-result.json")
     ;;
 esac
-args+=(${sandbox_args[@]+"${sandbox_args[@]}"})
-args+=(${sign_args[@]+"${sign_args[@]}"})
+args+=(${sandbox_args[@]+"${sandbox_args[@]}"} ${sign_args[@]+"${sign_args[@]}"})
 
 set +e
 /tmp/ack-build-tools "${args[@]}"
 code=$?
 set -e
 if [ "$OUT_DIR" != "$ARTIFACTS" ]; then
-  for f in verdict.json gate-verdict.txt verdict.sig exec-result.json; do
+  for f in exec-result.json; do
     if [ -f "$OUT_DIR/$f" ]; then
       cp "$OUT_DIR/$f" "$ARTIFACTS/$f" || die "could not copy $f into $ARTIFACTS"
     fi

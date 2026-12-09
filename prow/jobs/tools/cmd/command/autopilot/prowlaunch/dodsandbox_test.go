@@ -28,9 +28,9 @@ import (
 // scriptsDir holds the job scripts the dod job runs.
 var scriptsDir = filepath.Join("..", "..", "..", "..", "..", "..", "..", "scripts")
 
-// TestDodBuildSandboxScript: the dod job's build runs as
-// an unprivileged uid through scripts/autopilot-dod-sandbox.sh, which fails
-// closed (125) unless it runs as root.
+// The dod-exec job's build runs as an unprivileged uid through
+// scripts/autopilot-dod-sandbox.sh, which fails closed (125) unless it runs as
+// root. The signing dod job builds nothing and has no sandbox.
 func TestDodBuildSandboxScript(t *testing.T) {
 	sb := filepath.Join(scriptsDir, "autopilot-dod-sandbox.sh")
 	fi, err := os.Stat(sb)
@@ -45,7 +45,7 @@ func TestDodBuildSandboxScript(t *testing.T) {
 	for _, want := range []string{
 		"setpriv --reuid=65532 --regid=65532 --clear-groups --no-new-privs",
 		"env -i", `chmod -R go+rX "$PWD"`,
-		"AUTOPILOT_DOD_SANDBOX_DIR:-/tmp/dod-sandbox", "PR code must not be able to write the verdict",
+		"AUTOPILOT_DOD_SANDBOX_DIR:-/tmp/dod-sandbox", "autopilot-dod-exec",
 		// The dod image (Debian slim) has no procps: the kill scans
 		// /proc/<pid>/status (the real uid survives PR_SET_DUMPABLE).
 		`/^Uid:/`, "kill -9",
@@ -69,16 +69,26 @@ func TestDodBuildSandboxScript(t *testing.T) {
 	require.NoError(t, err)
 	for _, want := range []string{
 		`--build-sandbox "$DIR/autopilot-dod-sandbox.sh"`, `chmod 0755 "$ARTIFACTS"`, "mktemp -d",
-		// The dispatched verdict is signed with the mounted key.
+		// The static verdict is signed with the mounted key.
 		"${AUTOPILOT_DOD_SIGNING_KEY:-/etc/autopilot-dod-signing/key}",
 		`--sign-key "$SIGN_KEY"`, `--signature-out "$OUT_DIR/verdict.sig"`,
-		"verdict.json gate-verdict.txt verdict.sig",
+		"for f in exec-result.json; do",
 		// Staging e2e: clonerefs checkouts have no "origin" remote, so the
 		// PR head is fetched from the repository URL.
 		`fetch --quiet --no-tags "https://github.com/${ORG}/${SERVICE}-controller.git" "pull/${AUTOPILOT_DOD_PR}/head"`,
 	} {
 		assert.True(t, strings.Contains(string(d), want), "autopilot-dod.sh has %q", want)
 	}
+	// Dispatched, the sandbox belongs to exec and the key to static.
+	ds := string(d)
+	static := strings.Index(ds, "    static)\n      # A Kubernetes secret")
+	exec := strings.Index(ds, "    exec)\n      [ -z \"${AUTOPILOT_DOD_SIGNING_KEY:-}\" ]")
+	end := strings.Index(ds, "the Dispatcher's jobs run AUTOPILOT_DOD_CHECKS=static or exec")
+	require.True(t, static > 0 && exec > static && end > exec, "the dispatched case block")
+	assert.Contains(t, ds[static:exec], "sign_args=(")
+	assert.NotContains(t, ds[static:exec], "sandbox_args=(")
+	assert.Contains(t, ds[exec:end], "sandbox_args=(")
+	assert.NotContains(t, ds[exec:end], "sign_args=(")
 	assert.False(t, strings.Contains(string(d), `origin "pull/`), "no fetch from origin: clonerefs adds no remote")
 }
 
