@@ -36,7 +36,7 @@ type sdkBumpFlags struct {
 	service, sdkTo, workItem, changeClass, mode                               string
 	fromLedger, write                                                         bool
 	controllerDir, codegenRepo, runtimeRepo, ackGenerate, cacheDir, ledgerDir string
-	attributionGen                                                            string
+	attributionGen, crdCompatRef, crdCompatRev                                string
 	org, remote, botName, botEmail, botLogin                                  string
 	artifactsDir, resultFile                                                  string
 	timeout                                                                   time.Duration
@@ -72,7 +72,9 @@ func init() {
 	f.StringVar(&sdkBumpOpts.controllerDir, "controller-dir", "", "clean clone of <org>/<service>-controller with main checked out")
 	f.StringVar(&sdkBumpOpts.codegenRepo, "codegen-repo", "", "full clone of code-generator (the run checks out the controller's pin)")
 	f.StringVar(&sdkBumpOpts.runtimeRepo, "runtime-repo", "", "full clone of runtime (the run checks out go.mod's version)")
-	f.StringVar(&sdkBumpOpts.ackGenerate, "ack-generate", "", "ack-generate with crd-compat-check --output json")
+	f.StringVar(&sdkBumpOpts.ackGenerate, "ack-generate", "", "ack-generate with crd-compat-check --output json; a bump without it records needs_human CRD_COMPAT_UNPINNED")
+	f.StringVar(&sdkBumpOpts.crdCompatRef, "crd-compat-ref", "", "code-generator ref --ack-generate was built from (shown on the card)")
+	f.StringVar(&sdkBumpOpts.crdCompatRev, "crd-compat-rev", "", "code-generator commit --ack-generate was built from (shown on the card)")
 	f.StringVar(&sdkBumpOpts.attributionGen, "attribution-gen", "", "attribution-gen binary that regenerates ATTRIBUTION.md (a bump without it records needs_human)")
 	f.StringVar(&sdkBumpOpts.cacheDir, "cache-dir", "", "ack-generate model cache (ACK_GENERATE_CACHE_DIR)")
 	f.StringVar(&sdkBumpOpts.ledgerDir, "ledger-dir", "", "ack-private autopilot/ checkout, read only; without it the merge stays blocked")
@@ -173,11 +175,11 @@ func runSDKBump(ctx context.Context, f sdkBumpFlags, getenv func(string) string,
 	rep := sdkbump.Run(ctx, sdkbump.Options{
 		Inputs: in, Mode: f.mode, Org: f.org,
 		ControllerDir: f.controllerDir, CodegenRepo: f.codegenRepo, RuntimeRepo: f.runtimeRepo,
-		ACKGenerate: f.ackGenerate, AttributionGen: f.attributionGen, CacheDir: f.cacheDir, LedgerDir: f.ledgerDir,
+		ACKGenerate: f.ackGenerate, CRDCompatRef: f.crdCompatRef, CRDCompatRev: f.crdCompatRev, AttributionGen: f.attributionGen, CacheDir: f.cacheDir, LedgerDir: f.ledgerDir,
 		BotName: f.botName, BotEmail: f.botEmail, BotLogin: f.botLogin,
 		Remote: f.remote, Write: f.write, ArtifactsDir: f.artifactsDir,
 		JobURL: getenv("AUTOPILOT_JOB_URL"),
-		Forge: forge, Run: dod.ExecRunner, Gate: dod.Run, Log: out,
+		Forge:  forge, Run: dod.ExecRunner, Gate: dod.Run, Log: out,
 	})
 	planned := rep.Planned
 	if d, ok := forge.(*sdkbump.DryRunForge); ok {

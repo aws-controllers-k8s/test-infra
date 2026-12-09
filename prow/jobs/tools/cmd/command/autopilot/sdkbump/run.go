@@ -108,6 +108,10 @@ func bump(ctx context.Context, o Options, t Target) Report {
 		}
 	}
 
+	if o.ACKGenerate == "" {
+		o.logf("no ack-generate with crd-compat-check --output json: no code-generator release is pinned for it yet (code-generator#768)")
+		return stop(OutcomeNeedsHuman, "CRD_COMPAT_UNPINNED", url)
+	}
 	if o.AttributionGen == "" {
 		o.logf("no attribution-gen: ATTRIBUTION.md would go stale with go.mod")
 		return stop(OutcomeNeedsHuman, "ATTRIBUTION_FAILED", url)
@@ -174,7 +178,8 @@ func bump(ctx context.Context, o Options, t Target) Report {
 	crdJSON, crd := crdCompat(ctx, o, base, head)
 	gen, _ := g.showIfExists(ctx, head, "generator.yaml")
 	deps := loadDependents(o, gen)
-	card := RenderCard(CardInput{Service: o.Service, Target: t, Before: before, After: after, CRD: crd, Deps: deps})
+	card := RenderCard(CardInput{Service: o.Service, Target: t, Before: before, After: after, CRD: crd,
+		CRDCompatRef: o.CRDCompatRef, CRDCompatRev: o.CRDCompatRev, Deps: deps})
 
 	do := dod.Options{
 		RepoDir: o.ControllerDir, Repo: o.repo(), Service: o.Service,

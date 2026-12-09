@@ -45,8 +45,11 @@ type Options struct {
 	// CodegenRepo and RuntimeRepo are full clones; the run checks the
 	// controller's pins out of them in temporary worktrees.
 	CodegenRepo, RuntimeRepo string
-	// ACKGenerate has crd-compat-check --output json.
-	ACKGenerate string
+	// ACKGenerate has crd-compat-check --output json, built
+	// from code-generator CRDCompatRef at CRDCompatRev. A bump without it
+	// records needs_human CRD_COMPAT_UNPINNED.
+	ACKGenerate                string
+	CRDCompatRef, CRDCompatRev string
 	// AttributionGen regenerates ATTRIBUTION.md from go.mod (the script
 	// installs a pinned version).
 	AttributionGen string
