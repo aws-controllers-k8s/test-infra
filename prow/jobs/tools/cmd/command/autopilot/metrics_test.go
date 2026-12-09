@@ -75,8 +75,8 @@ func TestTickMetricsContract(t *testing.T) {
 		GateFirstPass: 1, GateFirstFail: 2, RunsCompleted: 4, RunsFailed: 5, ItemsEscalated: 6,
 		RunsFailedInfra: 2, ItemsEscalatedInfra: 1, TokensSpent: 1500, E2ERuns: 2},
 		Problems: []string{"status of x: timeout", "launch y: denied"},
-		Launched: []dispatcher.Launch{{Workflow: "add-field"}, {Workflow: "dod"}, {Workflow: "dod"},
-			{Workflow: "triage", Shadow: true}, {Workflow: "next-lane"}}}
+		Launched: []dispatcher.Launch{{Workflow: "add-field"}, {Workflow: "dod"}, {Workflow: "dod-exec"}, {Workflow: "dod"},
+			{Workflow: "dod-exec"}, {Workflow: "triage", Shadow: true}, {Workflow: "next-lane"}}}
 	fake := &fakeMetricPutter{}
 	var regions []string
 	var out strings.Builder
@@ -103,6 +103,7 @@ func TestTickMetricsContract(t *testing.T) {
 		{"RunsStarted", 0, lane("add-resource")},
 		{"RunsStarted", 0, lane("sdk-bump")},
 		{"RunsStarted", 2, lane("dod")},
+		{"RunsStarted", 2, lane("dod-exec")},
 		{"RunsStarted", 0, lane("triage")},
 		{"RunsStarted", 1, lane("next-lane")},
 		{"TokensSpent", 1500, none},
@@ -114,7 +115,7 @@ func TestTickMetricsContract(t *testing.T) {
 		assert.Equal(t, tickTime, aws.ToTime(d.Timestamp))
 	}
 	assert.Equal(t, "metrics RunSucceeded=1 WorkItemsReapedToday=3 GateFirstPass=1 GateFirstFail=2 RunsCompleted=4 RunsFailed=5 ItemsEscalated=6 RunsFailedInfra=2 ItemsEscalatedInfra=1 TickProblems=2 "+
-		"RunsStarted=4 RunsStarted{Lane=add-field}=1 RunsStarted{Lane=add-resource}=0 RunsStarted{Lane=sdk-bump}=0 RunsStarted{Lane=dod}=2 RunsStarted{Lane=triage}=0 RunsStarted{Lane=next-lane}=1 "+
+		"RunsStarted=4 RunsStarted{Lane=add-field}=1 RunsStarted{Lane=add-resource}=0 RunsStarted{Lane=sdk-bump}=0 RunsStarted{Lane=dod}=2 RunsStarted{Lane=dod-exec}=2 RunsStarted{Lane=triage}=0 RunsStarted{Lane=next-lane}=1 "+
 		"TokensSpent=1500 E2ERuns=2 RunsOverdue=1 (published to ACK/Autopilot)\n", out.String())
 }
 
@@ -124,7 +125,7 @@ func TestTickMetricsZerosArePublished(t *testing.T) {
 	publishTickMetrics(metricsOptions{Namespace: "ns", Region: "r"}, &dispatcher.Result{}, nil, false, tickTime, &strings.Builder{}, putterFor(fake, &regions))
 	require.Len(t, fake.calls, 1)
 	got := data(fake.calls[0])
-	require.Len(t, got, 19)
+	require.Len(t, got, 20)
 	assert.Equal(t, 1.0, got[0].Value)
 	for _, d := range got[1:] {
 		assert.Equal(t, 0.0, d.Value, d.Name)
@@ -210,7 +211,7 @@ func TestDispatchDryRunComputesMetrics(t *testing.T) {
 		return nil, nil
 	})
 	assert.Equal(t, "metrics RunSucceeded=1 WorkItemsReapedToday=0 GateFirstPass=0 GateFirstFail=0 RunsCompleted=0 RunsFailed=0 ItemsEscalated=0 RunsFailedInfra=0 ItemsEscalatedInfra=0 TickProblems=0 "+
-		"RunsStarted=0 RunsStarted{Lane=add-field}=0 RunsStarted{Lane=add-resource}=0 RunsStarted{Lane=sdk-bump}=0 RunsStarted{Lane=dod}=0 RunsStarted{Lane=triage}=0 "+
+		"RunsStarted=0 RunsStarted{Lane=add-field}=0 RunsStarted{Lane=add-resource}=0 RunsStarted{Lane=sdk-bump}=0 RunsStarted{Lane=dod}=0 RunsStarted{Lane=dod-exec}=0 RunsStarted{Lane=triage}=0 "+
 		"TokensSpent=0 E2ERuns=0 RunsOverdue=0 (dry run: only RunSucceeded, WorkItemsReapedToday and TickProblems are published) (not published: --metrics-namespace is empty)\n", out.String())
 
 	// A tick that fails before Tick runs has no result.
@@ -280,7 +281,7 @@ func TestSaveAndPublishJobMetrics(t *testing.T) {
 		publishJobMetrics(metricsOptions{Namespace: "ns", Region: "r"}, path, tc.code, tickTime, &out, putterFor(fake, &regions))
 		require.Len(t, fake.calls, 1)
 		got := data(fake.calls[0])
-		require.Len(t, got, 19)
+		require.Len(t, got, 20)
 		assert.Equal(t, datum{"RunSucceeded", tc.want, map[string]string{"Job": "autopilot-dispatch"}}, got[0])
 		assert.Equal(t, datum{"RunsCompleted", 2, map[string]string{}}, got[4])
 		assert.Contains(t, out.String(), fmt.Sprintf("(job exit code %d) (published to ns)", tc.code))
