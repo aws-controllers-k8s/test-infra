@@ -282,13 +282,19 @@ if ! resolve_github_identity; then
   exit 1
 fi
 echo "$SCRIPT_NAME][INFO] GitHub account: $GITHUB_ACTOR"
-# The agent's token must not be able to write the org's repository (#1235
-# review): the agent has a shell and the token, so an org writer's token
-# would let it push to the controller itself. A token that can is a
-# deployment error every rerun repeats: a person fixes it.
-if ! ORG_WRITE=$(gh api "repos/$GITHUB_ORG/$SERVICE_REPO" --jq '.permissions | (.push or .maintain or .admin)'); then
+# The agent's token must not be able to write the org's repository: the
+# agent has a shell and the token, so an org writer's token would let it push
+# to the controller itself. A token that can is a deployment error every
+# rerun repeats: a person fixes it. Only an explicit false passes; a response
+# without permissions ("unknown") cannot show the token is read-only.
+if ! ORG_WRITE=$(gh api "repos/$GITHUB_ORG/$SERVICE_REPO" --jq '.permissions | if . == null or .push == null then "unknown" else (.push or .maintain or .admin) end'); then
   echo "$SCRIPT_NAME][ERROR] could not read the token's permissions on $GITHUB_ORG/$SERVICE_REPO" >&2
   set_result failed IDENTITY_LOOKUP_FAILED
+  exit 1
+fi
+if [ "$ORG_WRITE" = "unknown" ]; then
+  echo "$SCRIPT_NAME][ERROR] GitHub returned no permissions for $GITHUB_ACTOR on $GITHUB_ORG/$SERVICE_REPO, so the token cannot be shown not to write it; refusing to run the agent with it" >&2
+  set_result needs_human IDENTITY_TOO_PRIVILEGED
   exit 1
 fi
 if [ "$ORG_WRITE" != "false" ]; then
