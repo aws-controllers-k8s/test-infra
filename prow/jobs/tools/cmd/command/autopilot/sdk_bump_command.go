@@ -38,7 +38,7 @@ type sdkBumpFlags struct {
 	controllerDir, codegenRepo, runtimeRepo, ackGenerate, cacheDir, ledgerDir string
 	attributionGen, crdCompatRef, crdCompatRev                                string
 	org, remote, botName, botEmail, botLogin                                  string
-	artifactsDir, resultFile                                                  string
+	artifactsDir, resultFile, resolveTo                                       string
 	timeout                                                                   time.Duration
 }
 
@@ -68,6 +68,7 @@ func init() {
 	f.StringVar(&sdkBumpOpts.workItem, "work-item", "", "the SDK-bump item's key hash (sha256:<16 hex>)")
 	f.StringVar(&sdkBumpOpts.changeClass, "change-class", "", "the item's change class; only SDK-bump")
 	f.BoolVar(&sdkBumpOpts.fromLedger, "from-ledger", false, "take --sdk-to and --work-item from the service's one open SDK-bump item in --ledger-dir")
+	f.StringVar(&sdkBumpOpts.resolveTo, "resolve-to", "", "with --from-ledger: write the open item's sdk_to and work_item to this file and stop, so the script skips the clones and builds when there is nothing to bump")
 	f.StringVar(&sdkBumpOpts.mode, "mode", sdkbump.ModeBump, "bump, or refresh (re-evaluate the open PR's merge block only)")
 	f.StringVar(&sdkBumpOpts.controllerDir, "controller-dir", "", "clean clone of <org>/<service>-controller with main checked out")
 	f.StringVar(&sdkBumpOpts.codegenRepo, "codegen-repo", "", "full clone of code-generator (the run checks out the controller's pin)")
@@ -146,6 +147,9 @@ func runSDKBump(ctx context.Context, f sdkBumpFlags, getenv func(string) string,
 	}
 
 	in := sdkbump.Inputs{Service: f.service, SDKTo: f.sdkTo, WorkItem: f.workItem, ChangeClass: f.changeClass}
+	if f.resolveTo != "" && !f.fromLedger {
+		return invalid("--resolve-to needs --from-ledger")
+	}
 	if f.fromLedger {
 		if f.sdkTo != "" || f.workItem != "" || f.changeClass != "" {
 			return invalid("--from-ledger excludes --sdk-to, --work-item and --change-class")
@@ -172,6 +176,18 @@ func runSDKBump(ctx context.Context, f sdkBumpFlags, getenv func(string) string,
 	}
 	if sdkbump.ValidWorkItem(in.WorkItem) {
 		workItem = in.WorkItem
+	}
+	if f.resolveTo != "" {
+		// The run that follows records the result; until then the
+		// placeholder stands, now with the item.
+		if err := record(sdkbump.Result{Outcome: sdkbump.OutcomeFailed, Reason: "JOB_INCOMPLETE"}); err != nil {
+			return err
+		}
+		if err := os.WriteFile(f.resolveTo, []byte("sdk_to="+in.SDKTo+"\nwork_item="+in.WorkItem+"\n"), 0o644); err != nil {
+			return exitError{code: 2, err: err}
+		}
+		fmt.Fprintf(out, "sdk-bump: open item %s %s\n", in.WorkItem, in.SDKTo)
+		return nil
 	}
 
 	if job := strings.TrimSpace(getenv("JOB_NAME") + " " + getenv("BUILD_ID")); job != "" {
