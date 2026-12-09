@@ -37,6 +37,9 @@ import (
 // them as files and never talk to a cluster.
 var deployDir = filepath.Join("..", "..", "..", "..", "..", "..", "autopilot", "deploy")
 
+// repoRoot is the test-infra checkout, relative to this package.
+var repoRoot = filepath.Join("..", "..", "..", "..", "..", "..", "..")
+
 func docs(t *testing.T, name string) []map[string]any {
 	t.Helper()
 	b, err := os.ReadFile(filepath.Join(deployDir, name))
@@ -327,6 +330,41 @@ func TestPodIdentityMetricsAreScoped(t *testing.T) {
 		}
 	}
 	assert.Equal(t, 1, found)
+}
+
+// TestSharedRolesHaveNoAutopilotMetricsGrant: every
+// periodic and the sdk-bump pods run as periodic-service-account, so a
+// PutMetricData grant on ACK/Autopilot there would let any of them forge
+// RunSucceeded. The flux chart's roles have none; only
+// autopilot-dispatcher-role does (TestPodIdentityMetricsAreScoped), and the
+// periodic sets the namespace only once it runs as autopilot-dispatcher.
+func TestSharedRolesHaveNoAutopilotMetricsGrant(t *testing.T) {
+	b, err := os.ReadFile(filepath.Join(repoRoot, "flux", "ack", "charts", "ack-pod-identity-roles", "templates", "prow-iam-roles.yaml"))
+	require.NoError(t, err)
+	assert.NotContains(t, string(b), "ACK/Autopilot")
+	assert.NotContains(t, string(b), "CloudWatchAutopilotMetrics")
+
+	env := regexp.MustCompile(`- name: AUTOPILOT_METRICS_NAMESPACE\n\s+value: "([^"]*)"`)
+	sa := regexp.MustCompile(`(?m)^\s+serviceAccountName: (\S+)$`)
+	for _, f := range []string{filepath.Join("prow", "jobs", "templates", "periodics", "autopilot-dispatch.tpl"), filepath.Join("prow", "jobs", "jobs.yaml")} {
+		b, err := os.ReadFile(filepath.Join(repoRoot, f))
+		require.NoError(t, err)
+		text := string(b)
+		if f == filepath.Join("prow", "jobs", "jobs.yaml") {
+			i := strings.Index(text, "- name: autopilot-dispatch\n")
+			require.GreaterOrEqual(t, i, 0)
+			text = text[i:]
+			if j := strings.Index(text[1:], "\n  - name: "); j >= 0 {
+				text = text[:j+1]
+			}
+		}
+		m, s := env.FindStringSubmatch(text), sa.FindStringSubmatch(text)
+		require.NotNil(t, m, f)
+		require.NotNil(t, s, f)
+		if s[1] != "autopilot-dispatcher" {
+			assert.Empty(t, m[1], "%s: no metrics namespace while the job runs as %s", f, s[1])
+		}
+	}
 }
 
 // TestLedgerTokenIsDispatcherOnly: the ledger token (ack-autopilot's PAT)
