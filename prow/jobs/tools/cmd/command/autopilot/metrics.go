@@ -72,12 +72,14 @@ const (
 	// lasting problem repeats every tick. Statistic: Minimum over N periods
 	// (a problem in every tick), or Maximum.
 	MetricTickProblems = "TickProblems"
-	// MetricRunsStarted counts the jobs the tick started (not shadow
-	// launches): lane runs, sdk-bump refreshes, dod gate jobs and triage
-	// runs. It is published once without dimensions (the total) and once per
-	// lane with dimension Lane (the workflow: add-field, add-resource,
-	// sdk-bump, dod, triage). Statistic: Sum; a runaway lane shows here
-	// before it shows as failures.
+	// MetricRunsStarted counts the runs the tick started (not shadow
+	// launches): lane runs, sdk-bump refreshes, dod gates and triage runs.
+	// It is published once without dimensions (the total) and once per lane
+	// with dimension Lane (the workflow: add-field, add-resource, sdk-bump,
+	// dod, dod-exec, triage). A dod gate is two jobs, its dod job and its
+	// dod-exec job: Lane=dod counts gates, Lane=dod-exec their exec jobs,
+	// and the total counts each gate once (the dod job). Statistic: Sum; a
+	// runaway lane shows here before it shows as failures.
 	MetricRunsStarted = "RunsStarted"
 	// MetricTokensSpent and MetricE2ERuns are what the runs reconciled this
 	// tick spent (the growth of the items' usage.tokens and usage.e2e_runs).
@@ -97,7 +99,11 @@ const (
 
 // startLanes are the Lane values RunsStarted is always published for, 0
 // included, so each lane's metric exists before its first run.
-var startLanes = []string{"add-field", "add-resource", "sdk-bump", "dod", "triage"}
+var startLanes = []string{"add-field", "add-resource", "sdk-bump", "dod", execLane, "triage"}
+
+// execLane is the dod gate's exec job: a second job of the same gate,
+// counted under its own Lane and left out of RunsStarted's total.
+const execLane = "dod-exec"
 
 // dryRunMetrics are the metrics a dry run publishes: the job's outcome and
 // two signals read from the ledger's state, not from changes the dry run
@@ -170,8 +176,11 @@ func tickMetrics(res *dispatcher.Result, runErr error) []metricValue {
 	byLane := map[string]int{}
 	total := 0
 	for _, l := range res.Launched {
-		if !l.Shadow {
-			byLane[l.Workflow]++
+		if l.Shadow {
+			continue
+		}
+		byLane[l.Workflow]++
+		if l.Workflow != execLane {
 			total++
 		}
 	}
