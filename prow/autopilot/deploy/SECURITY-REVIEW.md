@@ -160,6 +160,14 @@ holds the token too); it never writes.
   `BUILD_SANDBOX_FAILED`, nothing runs unsandboxed, and the Dispatcher counts
   it as an environment failure (RETRY_ENV: dod relaunched after 1h, 4h, then
   1d, 3d and 7d, then ESCALATED); it never passes.
+  regen-clean's `make build-controller` runs as root, outside the sandbox, in
+  the pod that holds the signing key. It reads the PR's tree but runs none of
+  its code: ack-generate (from code-generator, not the PR) executes the PR's
+  `generator.yaml` and hook templates (Go text/template with ack-generate's
+  functions, no exec), and controller-gen loads the PR's packages through
+  `go list`. It runs with `CGO_ENABLED=0` (no C compiler or pkg-config with
+  the PR's `#cgo` flags) and `GOTOOLCHAIN=local` (no toolchain a `go.mod`
+  directive asks for).
 - **Why the dod verdict is signed** (owner decision
   2026-11-18): the Prow logs bucket is writable by presubmits. In staging
   `pre-submit-service-account` has Pod Identity with `s3:Put*` and
