@@ -225,14 +225,19 @@ func ValidEvidenceRef(s string) bool { return evidenceRefRE.MatchString(s) }
 // ValidInvalidCode reports whether s has the triage/v1 invalid-code form.
 func ValidInvalidCode(s string) bool { return invalidCodeRE.MatchString(s) }
 
+// IsFormatRune reports whether r is a Unicode format character (Cf).
+func IsFormatRune(r rune) bool { return unicode.Is(unicode.Cf, r) }
+
 // CleanTriageText makes untrusted text safe to keep and show: valid UTF-8
-// without U+FFFD, every control character a space, runs of white space one
-// space, trimmed, and at most max bytes (cut at a rune boundary).
+// without U+FFFD or format characters (Cf: bidi overrides and isolates,
+// zero-width characters, which change how the text displays), every control
+// character a space, runs of white space one space, trimmed, and at most max
+// bytes (cut at a rune boundary).
 func CleanTriageText(s string, max int) string {
 	s = strings.ToValidUTF8(s, "")
 	s = strings.Map(func(r rune) rune {
 		switch {
-		case r == utf8.RuneError:
+		case r == utf8.RuneError, IsFormatRune(r):
 			return -1
 		case unicode.IsControl(r):
 			return ' '

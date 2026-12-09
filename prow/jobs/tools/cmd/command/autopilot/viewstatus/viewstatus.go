@@ -105,7 +105,8 @@ func Render(items []*ledger.WorkItem) string {
 }
 
 // code makes s safe inside a single-backtick code span on one line: backticks
-// become apostrophes and every control character (a newline, say) a space.
+// become apostrophes, every control character (a newline, say) a space, and
+// format characters (bidi overrides, zero-width characters) are dropped.
 func code(s string) string {
 	return strings.Map(func(r rune) rune {
 		switch {
@@ -113,6 +114,8 @@ func code(s string) string {
 			return '\''
 		case unicode.IsControl(r):
 			return ' '
+		case unicode.Is(unicode.Cf, r):
+			return -1
 		}
 		return r
 	}, s)
