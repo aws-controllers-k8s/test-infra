@@ -228,6 +228,9 @@ func scheduleTriageWith(items map[string]*ledger.WorkItem, p policy.Policy, now 
 			continue
 		}
 		args, _ := triageArgs(w)
+		if tp.Model != "" {
+			args["model"] = tp.Model
+		}
 		picks = append(picks, triagePick{w, args})
 		running++
 		today++

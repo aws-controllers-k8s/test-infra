@@ -27,6 +27,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -100,7 +101,15 @@ type Triage struct {
 	// SDK-bump launches leave free while a triaged item is
 	// QUEUED.
 	ReservedReviewSlotsTriaged int `yaml:"reserved_review_slots_triaged"`
+	// Model is the Bedrock model id triage runs use (the job's --model), the
+	// only optional key. Empty: the job's default (Claude Opus).
+	Model string `yaml:"model,omitempty"`
 }
+
+// TriageModelRE is the shape of policy/triage.yaml's model: an Anthropic
+// model id on Bedrock, optionally with a cross-region inference prefix. It
+// is stricter than the job's own check (validation.py MODEL_ID_RE).
+var TriageModelRE = regexp.MustCompile(`^(?:(?:us|eu|apac|global)\.)?anthropic\.claude-[a-z0-9][a-z0-9.:-]{0,99}$`)
 
 func (t Triage) ModeEnabled(mode string) bool { return slices.Contains(t.Modes, mode) }
 func (t Triage) JobTimeout() time.Duration {
@@ -296,6 +305,9 @@ func (p Policy) validate() []error {
 		}
 		if t.JobTimeoutMinutes < minTriageTimeoutMinutes || t.JobTimeoutMinutes > maxTriageTimeoutMinutes {
 			bad(TriageFile, "job_timeout_minutes must be %d..%d", minTriageTimeoutMinutes, maxTriageTimeoutMinutes)
+		}
+		if t.Model != "" && !TriageModelRE.MatchString(t.Model) {
+			bad(TriageFile, "model %q is not an Anthropic model id on Bedrock", t.Model)
 		}
 		if t.ReservedReviewSlotsTriaged < 0 || t.ReservedReviewSlotsTriaged > b.MaxPRsAwaitingReview {
 			bad(TriageFile, "reserved_review_slots_triaged must be 0..max_prs_awaiting_review (%d)", b.MaxPRsAwaitingReview)

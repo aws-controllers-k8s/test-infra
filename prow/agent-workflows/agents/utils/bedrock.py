@@ -132,7 +132,9 @@ def converse_text(
 
     No toolConfig is sent, so the model has nothing to call and can only
     answer with text: ACK Autopilot's triage workflow relies on this
-    for the untrusted-input firewall. Returns the reply text and
+    for the untrusted-input firewall. No temperature is sent:
+    newer Claude models, the default included, reject sampling parameters
+    (config/defaults.py). Returns the reply text and
     the token counts as {"input", "output", "total"}. A reply that stops for
     tool use is an error.
     """

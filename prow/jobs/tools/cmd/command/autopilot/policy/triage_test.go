@@ -61,6 +61,13 @@ func TestLoadTriagePolicy(t *testing.T) {
 	assert.True(t, p.Triage.ModeEnabled("api"))
 	assert.False(t, p.Triage.ModeEnabled("e2e-flake"))
 	assert.Empty(t, Lint(root))
+
+	// model is the one optional key.
+	root = withTriage(t, [2]string{"# model: us.anthropic.claude-opus-5-5", "model: us.anthropic.claude-sonnet-4-5-20250929-v1:0"})
+	p, err = Load(root)
+	require.NoError(t, err)
+	assert.Equal(t, "us.anthropic.claude-sonnet-4-5-20250929-v1:0", p.Triage.Model)
+	assert.Empty(t, Lint(root))
 }
 
 func TestTriagePolicyFailsClosed(t *testing.T) {
@@ -72,6 +79,8 @@ func TestTriagePolicyFailsClosed(t *testing.T) {
 		"timeout too short":            {"job_timeout_minutes: 30", "job_timeout_minutes: 4"},
 		"reservation above review cap": {"reserved_review_slots_triaged: 2", "reserved_review_slots_triaged: 7"},
 		"missing key":                  {"max_triage_launches_per_day: 10\n", ""},
+		"model not Anthropic":          {"reserved_review_slots_triaged: 2", "reserved_review_slots_triaged: 2\nmodel: meta.llama3"},
+		"model with a space":           {"reserved_review_slots_triaged: 2", "reserved_review_slots_triaged: 2\nmodel: anthropic.claude x"},
 		// Phase 1 has no auto-accept, so there is no key for it.
 		"unknown key": {"modes: [api]", "modes: [api]\nauto_accept: [api/field-config]"},
 	} {

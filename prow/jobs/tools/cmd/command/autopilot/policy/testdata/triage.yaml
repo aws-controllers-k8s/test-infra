@@ -14,3 +14,6 @@ job_timeout_minutes: 30
 # Review slots (max_prs_awaiting_review) SDK-bump launches leave free while a
 # triaged item is QUEUED.
 reserved_review_slots_triaged: 2
+# Optional: the Bedrock model triage runs use (an Anthropic model id). Without
+# it the job's default, Claude Opus, is used.
+# model: us.anthropic.claude-opus-5-5
