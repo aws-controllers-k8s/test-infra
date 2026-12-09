@@ -349,3 +349,44 @@ func TestRunDodSigningFlagErrors(t *testing.T) {
 	assert.NoFileExists(t, f.verdictOut)
 	assert.NoFileExists(t, f.signatureOut)
 }
+
+// The Dispatcher's gate signs a static run's pending verdict. An exec run has
+// no verdict to sign, and a static run builds nothing to sandbox.
+func TestRunDodSignsAStaticVerdictOnly(t *testing.T) {
+	ctx := context.Background()
+	r, base := mechanicalRepo(t)
+	dir := t.TempDir()
+	seed, pubB64, err := dod.GenerateKey()
+	require.NoError(t, err)
+	key := filepath.Join(dir, "key")
+	require.NoError(t, os.WriteFile(key, []byte(seed+"\n"), 0o600))
+	f := dodFlags{repoDir: r.Dir, service: "c", baseRef: base, headRef: "HEAD", changeClass: "mechanical", output: "json",
+		checks: dod.CheckSetStatic, delegatedRef: "autopilot-0123456789abcdef-g1-x1@" + r.Git("rev-parse", "HEAD"),
+		verdictOut: filepath.Join(dir, "verdict.json"), signKey: key, signatureOut: filepath.Join(dir, "verdict.sig")}
+	assert.Equal(t, 3, exitCodeOf(t, runDod(ctx, f, strings.NewReader(""), io.Discard, io.Discard)))
+	b, err := os.ReadFile(f.verdictOut)
+	require.NoError(t, err)
+	sig, err := os.ReadFile(f.signatureOut)
+	require.NoError(t, err)
+	pub, err := dod.ParsePublicKey(pubB64)
+	require.NoError(t, err)
+	require.NoError(t, dod.VerifySignature(pub, b, sig))
+	v, err := dod.ParseVerdict(b)
+	require.NoError(t, err)
+	assert.Equal(t, dod.StatusPending, v.Verdict)
+	assert.Equal(t, f.delegatedRef, v.DelegatedRef)
+
+	for name, mut := range map[string]func(*dodFlags){
+		"exec with sign-key": func(f *dodFlags) {
+			f.checks, f.delegatedRef, f.verdictOut = dod.CheckSetExec, "", ""
+			f.execResultOut = filepath.Join(dir, "x.json")
+		},
+		"static with a build sandbox": func(f *dodFlags) { f.buildSandbox = "/bin/true" },
+	} {
+		g := f
+		g.signatureOut = filepath.Join(dir, "other.sig")
+		mut(&g)
+		assert.Equal(t, 2, exitCodeOf(t, runDod(ctx, g, strings.NewReader(""), io.Discard, io.Discard)), name)
+		assert.NoFileExists(t, g.signatureOut, name)
+	}
+}

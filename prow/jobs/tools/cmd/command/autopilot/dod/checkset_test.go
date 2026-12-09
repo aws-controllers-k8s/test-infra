@@ -292,6 +292,7 @@ func TestRunCheckSetRejectsOptions(t *testing.T) {
 		"static with both documents":  {staticOptions, func(o *Options) { o.ACKGenerate = "/x/ack-generate" }, false},
 		"static with codegen":         {staticOptions, func(o *Options) { o.CodegenDir = f.codegen }, false},
 		"static with runtime":         {staticOptions, func(o *Options) { o.RuntimeDir = f.codegen }, false},
+		"static with a sandbox":       {staticOptions, func(o *Options) { o.BuildSandbox = []string{"/x/sandbox"} }, false},
 		"static skips build":          {staticOptions, func(o *Options) { o.Skip = []string{CheckBuild} }, false},
 		"static bad delegated ref":    {staticOptions, func(o *Options) { o.DelegatedRef = "a b" }, false},
 		"all with delegated ref":      {options, func(o *Options) { o.DelegatedRef = "launch:1" }, false},
