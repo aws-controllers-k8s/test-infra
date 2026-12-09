@@ -62,8 +62,8 @@ spec:
       request.operation != 'CREATE' ||
       (variables.annotations.all(k, k in variables.annotationKeys) &&
        (!('karpenter.sh/do-not-disrupt' in variables.annotations) ||
-        (variables.sdkBump && object.metadata.annotations['karpenter.sh/do-not-disrupt'] == 'true')))
-    message: "only the annotations prowlaunch.Build sets; karpenter.sh/do-not-disrupt only as \"true\" on autopilot-sdk-bump"
+        object.metadata.annotations['karpenter.sh/do-not-disrupt'] == 'true'))
+    message: "only the annotations prowlaunch.Build sets; karpenter.sh/do-not-disrupt only as \"true\""
   - expression: >-
       request.operation != 'CREATE' ||
       (object.spec.type == 'periodic' && object.spec.agent == 'kubernetes' &&

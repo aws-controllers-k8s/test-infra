@@ -170,6 +170,11 @@ func (g *DefaultGenerator) CreateWorkflowProwJob(
 				"prow.k8s.io/refs.org":         repo.Owner.Login,
 				"prow.k8s.io/refs.repo":        repo.Name,
 				"prow.k8s.io/refs.pull":        strconv.Itoa(issue.Number),
+				// Jobs created through the API miss Prow's
+				// default_decoration_configs, which set this for every job
+				// Prow loads (config-ConfigMap.yaml): without it Karpenter
+				// may consolidate a long e2e pod away mid-run.
+				"karpenter.sh/do-not-disrupt": "true",
 			},
 		},
 		Status: k8s.ProwJobStatus{
