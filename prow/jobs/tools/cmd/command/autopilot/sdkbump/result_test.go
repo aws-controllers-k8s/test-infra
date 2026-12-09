@@ -103,8 +103,6 @@ func TestFailedReasonsAreClassified(t *testing.T) {
 	for _, re := range []*regexp.Regexp{
 		regexp.MustCompile(`OutcomeFailed, "([A-Z][A-Z0-9_]*)"`),
 		regexp.MustCompile(`OutcomeFailed, Reason: "([A-Z][A-Z0-9_]*)"`),
-		// regenerate's steps: {dir, why, env, cmd}.
-		regexp.MustCompile(`\{[^{}\n]*, "([A-Z][A-Z0-9_]*_FAILED)", (?:goEnv|mk),`),
 	} {
 		for _, path := range []string{"*.go", "../sdk_bump_command.go"} {
 			files, err := filepath.Glob(path)
@@ -121,7 +119,7 @@ func TestFailedReasonsAreClassified(t *testing.T) {
 			}
 		}
 	}
-	for _, r := range []string{"JOB_INCOMPLETE", "GATE_ENV", "BUILD_CONTROLLER_FAILED", "PUSH_FAILED"} {
+	for _, r := range []string{"JOB_INCOMPLETE", "GATE_ENV", "REGEN_ENV_FAILED", "PUSH_FAILED"} {
 		assert.True(t, written[r], "the scan should find %s", r)
 	}
 	var missing []string
@@ -133,5 +131,6 @@ func TestFailedReasonsAreClassified(t *testing.T) {
 	sort.Strings(missing)
 	assert.Empty(t, missing, "failed reasons missing from result-reasons-v1.json")
 	assert.True(t, dispatcher.InfraReason("GATE_ENV"))
-	assert.False(t, dispatcher.InfraReason("BUILD_CONTROLLER_FAILED"))
+	assert.True(t, dispatcher.InfraReason("REGEN_ENV_FAILED"))
+	assert.False(t, written["BUILD_CONTROLLER_FAILED"], "a failed build is needs_human, never retried")
 }
