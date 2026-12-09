@@ -33,7 +33,9 @@ const (
 	// or DONE). sdk-bump's failed GATE_ENV with a PR also lands here: the run
 	// opened its PR and only the in-process gate's environment failed, which
 	// the gate retries without charging an attempt. So does an LLM lane's
-	// completed_no_change, which goes to a person (ESCALATED), and a rerun
+	// run that found nothing to change and goes to a person (ESCALATED
+	// NO_CODE_CHANGE: completed_no_change from an older image, or the
+	// Dispatcher-run needs_human NO_CODE_CHANGE that replaced it), and a rerun
 	// that found nothing to change in its open PR (NO_CHANGE_PR_OPEN).
 	RunCompleted
 	// RunFailed: failed or needs_human, and every run the Dispatcher ended
@@ -72,7 +74,7 @@ func RunEnd(w *ledger.WorkItem, i int) RunClass {
 		return RunWontFix
 	case e.To == ledger.Escalated && e.Reason == "ABORTED_BY_POLICY":
 		return RunNone
-	case e.To == ledger.Escalated && e.Reason == "NO_CHANGE_PR_OPEN":
+	case e.To == ledger.Escalated && (e.Reason == "NO_CHANGE_PR_OPEN" || e.Reason == "NO_CODE_CHANGE"):
 		return RunCompleted
 	case e.To == ledger.Escalated:
 		switch o := RunOutcome(w, i); {
