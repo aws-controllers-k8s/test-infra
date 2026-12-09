@@ -60,8 +60,11 @@ type Options struct {
 	BotName, BotEmail, BotLogin string
 	// Remote overrides the push remote; only a file:// path is accepted
 	// besides the org repository.
-	Remote       string
-	Write        bool
+	Remote string
+	Write  bool
+	// PushToken authenticates git push, and only it: the push gets it as an
+	// http.extraHeader through GIT_CONFIG_* in its own environment.
+	PushToken    string
 	ArtifactsDir string
 	// JobURL links the run from the commit statuses (never the PR body).
 	JobURL string

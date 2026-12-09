@@ -57,7 +57,9 @@ func pushRefspec(service, sha string) (string, error) {
 }
 
 // canonicalRemote is the only remote --write may push to. The token comes
-// from GIT_ASKPASS; the user name is GitHub's placeholder, not a secret.
+// from the push's own header (pushAuth); the user name is GitHub's
+// placeholder, not a secret. This limits what this binary pushes, not what
+// the token can do.
 func canonicalRemote(org, service string) string {
 	return "https://x-access-token@github.com/" + org + "/" + service + "-controller.git"
 }

@@ -19,10 +19,18 @@
 #   AUTOPILOT_CRD_COMPAT_REF       code-generator ref with crd-compat-check
 #                                  --output json (default CRD_COMPAT_RELEASE)
 #   AUTOPILOT_GIT_NAME/EMAIL/LOGIN default ack-bot / ack-bot@users.noreply.github.com / ack-bot
-#   GITHUB_TOKEN                   ack-bot's token (preset-github-secrets)
+#   GITHUB_TOKEN                   ack-bot's token (preset-github-secrets);
+#                                  moved to a 0600 file and unset first
 #   ARTIFACTS                      set by Prow
 #
-# Do not add `set -x`: GIT_ASKPASS hands the token to git.
+# The clones, builds and the gate run code this job does not control, so the
+# token is in no environment they inherit: ack-build-tools reads the file
+# (--github-token-file) and hands it to the GitHub API client and git push
+# alone. The push guard limits what ack-build-tools pushes; it does not limit
+# what the token can do. Same-uid isolation of the builds is the sandbox
+# (autopilot-dod-sandbox.sh).
+#
+# Do not add `set -x`: the ledger clone's header carries the token.
 set -euo pipefail
 unset GIT_TRACE GIT_TRACE_CURL GIT_CURL_VERBOSE GIT_TRACE_PACKET GIT_TRACE_SETUP \
   GIT_TRACE2 GIT_TRACE2_EVENT GIT_TRACE2_PERF
@@ -48,19 +56,25 @@ TEST_INFRA_DIR="$(cd "$DIR/.." && pwd)"
 WORK="$(mktemp -d)"
 mkdir -p "$ARTIFACTS"
 
-askdir="$(mktemp -d)"
-trap 'rm -rf "$askdir"' EXIT
+secrets="$(mktemp -d)"
+chmod 700 "$secrets"
+trap 'rm -rf "$secrets"' EXIT
+token=()
 if [ -n "${GITHUB_TOKEN:-}" ]; then
-  # shellcheck disable=SC2016  # expands when git runs the helper
-  printf '#!/bin/sh\nprintf "%%s\\n" "$GITHUB_TOKEN"\n' > "$askdir/askpass.sh"
-  chmod 700 "$askdir/askpass.sh"
-  export GIT_ASKPASS="$askdir/askpass.sh" GIT_TERMINAL_PROMPT=0
+  ( umask 077; printf '%s' "$GITHUB_TOKEN" > "$secrets/token" )
+  token=(--github-token-file "$secrets/token")
 fi
+unset GITHUB_TOKEN GH_TOKEN GIT_ASKPASS
+export GIT_TERMINAL_PROMPT=0
 clone() { git -c credential.helper= clone -q "$@"; }
 
 (cd "$TEST_INFRA_DIR" && go build -mod=mod -o /tmp/ack-build-tools ./prow/jobs/tools/cmd)
 ledger=()
-if [ -n "${GITHUB_TOKEN:-}" ] && clone --depth 1 "https://x-access-token@github.com/$ORG/$LEDGER_REPO_NAME.git" "$WORK/ledger"; then
+# The header goes in this one git's environment (GIT_CONFIG_*), never on a
+# command line.
+if [ -s "$secrets/token" ] && GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader \
+  GIT_CONFIG_VALUE_0="Authorization: Basic $(printf 'x-access-token:%s' "$(cat "$secrets/token")" | base64 | tr -d '\n')" \
+  git -c credential.helper= clone -q --depth 1 "https://github.com/$ORG/$LEDGER_REPO_NAME.git" "$WORK/ledger"; then
   ledger=(--ledger-dir "$WORK/ledger/autopilot")
 elif [ -n "${SDK_TO:-}" ]; then
   echo "autopilot-sdk-bump: ledger not readable; server-default dependents are unknown and the merge stays blocked" >&2
@@ -108,7 +122,7 @@ if [ "$WRITE" = "true" ]; then
 fi
 
 set +e
-/tmp/ack-build-tools "${args[@]}"
+/tmp/ack-build-tools "${args[@]}" ${token[@]+"${token[@]}"}
 code=$?
 set -e
 echo "autopilot-sdk-bump: exit code $code (0 pr_opened/no change, 1 needs_human/failed, 2 no result)"

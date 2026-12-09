@@ -92,6 +92,29 @@ func TestSDKBumpWriteNeedsAToken(t *testing.T) {
 	assert.Equal(t, [2]string{"needs_human", "INVALID_INPUT"}, [2]string{rr.Outcome, rr.Reason})
 }
 
+func TestSDKBumpReadsTheTokenFile(t *testing.T) {
+	f := bumpFlags(t)
+	f.write, f.changeClass = true, "SDK-bump"
+	f.workItem = ledger.KeyHash(issuefinder.BumpKey("s3", f.sdkTo))
+	f.tokenFile = filepath.Join(t.TempDir(), "token")
+	err := runSDKBump(context.Background(), f, env(nil), &bytes.Buffer{})
+	assert.Equal(t, 1, sdkBumpExitCode(err))
+	assert.Equal(t, "INVALID_INPUT", readRecorded(t, f).Reason, "no such file")
+
+	require.NoError(t, os.WriteFile(f.tokenFile, []byte("ghp_x\n"), 0o600))
+	err = runSDKBump(context.Background(), f, env(nil), &bytes.Buffer{})
+	assert.Equal(t, 1, sdkBumpExitCode(err))
+	rr := readRecorded(t, f)
+	assert.Equal(t, [2]string{"failed", "CHECKOUT_UNREADABLE"}, [2]string{rr.Outcome, rr.Reason}, "past the token check: the empty checkout fails")
+}
+
+func TestLookupIn(t *testing.T) {
+	get := lookupIn([]string{"GITHUB_TOKEN=a=b", "JOB_NAME=j", "bad"})
+	assert.Equal(t, "a=b", get("GITHUB_TOKEN"))
+	assert.Equal(t, "j", get("JOB_NAME"))
+	assert.Equal(t, "", get("bad"))
+}
+
 func TestSDKBumpDefaultIsADryRun(t *testing.T) {
 	f := bumpFlags(t) // an empty controller dir: the run fails early, still a dry run
 	var out bytes.Buffer
