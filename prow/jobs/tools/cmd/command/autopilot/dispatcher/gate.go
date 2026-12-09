@@ -148,6 +148,15 @@ func gateOne(ctx context.Context, w *ledger.WorkItem, e prEnv) error {
 		finish(w, ledger.Escalated, e.ts, "PR_AUTHOR_MISMATCH", &ledger.Verdict{Outcome: OutcomeNeedsHuman, Reason: "PR_AUTHOR_MISMATCH"})
 		return nil
 	}
+	if !prIdentity(w, pr) {
+		// links.pr comes from the run's agent-result.json, which any job
+		// that can write the logs bucket could forge (SECURITY-REVIEW
+		// "Results are untrusted"): the PR must also come from the lane's
+		// branch for this item and carry its Work-Item trailer.
+		abortClaim(ctx, w, e)
+		finish(w, ledger.Escalated, e.ts, "PR_IDENTITY_MISMATCH", &ledger.Verdict{Outcome: OutcomeNeedsHuman, Reason: "PR_IDENTITY_MISMATCH"})
+		return nil
+	}
 	if w.State == ledger.RetryEnv {
 		// The verdict comes from a dod job on the head, once the back-off
 		// after the environment failure has passed.
@@ -625,6 +634,39 @@ func nextDodID(w *ledger.WorkItem) (string, bool) {
 		return "", false
 	}
 	return prefix + strconv.Itoa(n), true
+}
+
+// laneBranch is the head branch the lane's PR for w comes from: sdk-bump's
+// autopilot/<svc>/sdk-bump (sdkbump.Branch), or prow-job.sh's
+// <svc>-add-<Resource> (add-resource) and <svc>-add-<Resource>-<Field>
+// (add-field). Empty for a lane with no PR.
+func laneBranch(w *ledger.WorkItem) string {
+	switch laneWorkflow(w) {
+	case "sdk-bump":
+		return "autopilot/" + w.Service + "/sdk-bump"
+	case "add-field":
+		return w.Service + "-add-" + w.Resource + "-" + w.FieldPath
+	case "add-resource":
+		return w.Service + "-add-" + w.Resource
+	}
+	return ""
+}
+
+// prIdentity reports whether pr is the PR the lane opens for w: its
+// head branch is laneBranch(w) and its body has the trailer line
+// "Work-Item: <w's key hash>". Both are the PR's own fields on GitHub, which
+// a forged result file cannot change.
+func prIdentity(w *ledger.WorkItem, pr PR) bool {
+	branch := laneBranch(w)
+	if branch == "" || pr.HeadRef != branch {
+		return false
+	}
+	for _, line := range strings.Split(pr.Body, "\n") {
+		if strings.TrimRight(line, "\r") == "Work-Item: "+w.KeyHash {
+			return true
+		}
+	}
+	return false
 }
 
 // laneWorkflow is the workflow the item's lane runs.

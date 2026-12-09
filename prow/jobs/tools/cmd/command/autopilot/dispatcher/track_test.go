@@ -41,8 +41,8 @@ func inReview(w *ledger.WorkItem, author string) *ledger.WorkItem {
 	return w
 }
 
-func readyPR(author string) PR {
-	p := openPR(author)
+func readyPR(w *ledger.WorkItem, author string) PR {
+	p := openPR(w, author)
 	p.Draft = false
 	return p
 }
@@ -55,7 +55,7 @@ func TestTrackMergedPRIsDoneAndUnblocksDependents(t *testing.T) {
 	field.DependsOn = []string{bumpKey}
 	field.History = append(field.History, ledger.Transition{TS: t0, To: ledger.Blocked, By: actor, Reason: "DEPENDS_ON x"})
 	gh := newFakeGH()
-	p := readyPR("ack-bot")
+	p := readyPR(bump, "ack-bot")
 	p.State, p.Merged, p.MergedAt, p.MergeSHA = "closed", true, "2026-11-12T08:50:00Z", head2
 	gh.prs[7] = p
 	gh.commits[7] = []PRCommit{{SHA: head1, Author: "ack-bot", Date: "2026-11-12T07:30:00Z"}}
@@ -90,7 +90,7 @@ func TestTrackMergedFreesTheReviewSlot(t *testing.T) {
 	require.Len(t, waits, 1)
 	assert.Equal(t, CapReview, waits[0].cap)
 
-	merged := readyPR("ack-bot")
+	merged := readyPR(ws[0], "ack-bot")
 	merged.State, merged.Merged, merged.MergedAt = "closed", true, "2026-11-12T08:50:00Z"
 	gh.prs[7] = merged
 	// Only the first item's PR is 7 in its repo; the others' repos differ, but
@@ -103,7 +103,7 @@ func TestTrackMergedFreesTheReviewSlot(t *testing.T) {
 func TestTrackClosedPRIsEscalated(t *testing.T) {
 	w := inReview(item(bumpKey, "SDK-bump", ledger.Queued), "ack-bot")
 	gh := newFakeGH()
-	p := readyPR("ack-bot")
+	p := readyPR(w, "ack-bot")
 	p.State, p.ClosedAt = "closed", "2026-11-12T08:55:00Z"
 	gh.prs[7] = p
 	items := ledgerOf(w)
@@ -117,7 +117,7 @@ func TestTrackClosedPRIsEscalated(t *testing.T) {
 func TestTrackMergeWhileGatingAbortsTheDodJob(t *testing.T) {
 	w := gating(running(item(fieldKey, "config-only", ledger.Queued), "2026-11-12T08:30:00Z", 1, 3))
 	gh := newFakeGH()
-	gh.prs[7] = openPR("ack-agent")
+	gh.prs[7] = openPR(w, "ack-agent")
 	l := gateLauncher{fakeLauncher: &fakeLauncher{statuses: map[string]Status{}}, verdicts: map[string][]byte{}, sigs: map[string][]byte{}}
 	gate(context.Background(), ledgerOf(w), testEnv(gh, l, true))
 	dod := w.Claim.LaunchID
@@ -134,7 +134,7 @@ func TestTrackMergeWhileGatingAbortsTheDodJob(t *testing.T) {
 func TestTrackReviewRoundMovesToFeedbackAndPins(t *testing.T) {
 	w := inReview(item(fieldKey, "config-only", ledger.Queued), "ack-agent")
 	gh := newFakeGH()
-	gh.prs[7] = readyPR("ack-agent")
+	gh.prs[7] = readyPR(w, "ack-agent")
 	gh.reviews[7] = []PRReview{
 		{ID: 1, Author: "alice", State: "APPROVED", SubmittedAt: "2026-11-12T08:10:00Z"},
 		{ID: 2, Author: "mallory", State: "CHANGES_REQUESTED", SubmittedAt: "2026-11-12T08:20:00Z"},
@@ -161,7 +161,7 @@ func TestTrackReviewRoundMovesToFeedbackAndPins(t *testing.T) {
 func TestTrackHeadMoveRegates(t *testing.T) {
 	w := inReview(item(fieldKey, "config-only", ledger.Queued), "ack-agent")
 	gh := newFakeGH()
-	p := readyPR("ack-agent")
+	p := readyPR(w, "ack-agent")
 	p.HeadSHA = head2
 	gh.prs[7] = p
 	gh.commits[7] = []PRCommit{
@@ -183,7 +183,7 @@ func TestTrackHeadMoveRegates(t *testing.T) {
 func TestTrackWaitsWhileAddressFeedbackRuns(t *testing.T) {
 	w := inReview(item(fieldKey, "config-only", ledger.Queued), "ack-agent")
 	gh := newFakeGH()
-	p := readyPR("ack-agent")
+	p := readyPR(w, "ack-agent")
 	p.HeadSHA = head2
 	gh.prs[7] = p
 	l := gateLauncher{fakeLauncher: &fakeLauncher{statuses: map[string]Status{}}, feedback: true}
@@ -196,7 +196,7 @@ func TestTrackWaitsWhileAddressFeedbackRuns(t *testing.T) {
 func TestTrackStaleRequeuesOnceThenEscalates(t *testing.T) {
 	w := inReview(item(bumpKey, "SDK-bump", ledger.Queued), "ack-bot")
 	gh := newFakeGH()
-	gh.prs[7] = readyPR("ack-bot")
+	gh.prs[7] = readyPR(w, "ack-bot")
 	e := trackEnv(gh, &fakeLauncher{})
 	e.now = now.Add(15 * 24 * time.Hour)
 	e.ts = e.now.Format(time.RFC3339)
@@ -222,7 +222,7 @@ func TestTrackStaleAfterReviewEscalates(t *testing.T) {
 	w := inReview(item(fieldKey, "config-only", ledger.Queued), "ack-agent")
 	w.Review.PinnedHumanMerge, w.Review.WouldMerge = true, ledger.WouldMergeNo
 	gh := newFakeGH()
-	gh.prs[7] = readyPR("ack-agent")
+	gh.prs[7] = readyPR(w, "ack-agent")
 	e := trackEnv(gh, &fakeLauncher{})
 	e.now = now.Add(15 * 24 * time.Hour)
 	e.ts = e.now.Format(time.RFC3339)
@@ -235,7 +235,7 @@ func TestTrackMarksReadyOnceTheBlockLifts(t *testing.T) {
 	w := inReview(item(bumpKey, "SDK-bump", ledger.Queued), "ack-bot")
 	w.Review.ReadyAt = ""
 	gh := newFakeGH()
-	p := openPR("ack-bot")
+	p := openPR(w, "ack-bot")
 	p.Labels = []string{LabelBlockedServerDefault}
 	gh.prs[7] = p
 	trackPRs(context.Background(), ledgerOf(w), trackEnv(gh, &fakeLauncher{}))
@@ -275,7 +275,7 @@ func TestTrackReReadiesABotDraft(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			w := inReview(item(bumpKey, "SDK-bump", ledger.Queued), "ack-bot") // ReadyAt set
 			gh := newFakeGH()
-			gh.prs[7] = readyPR("ack-bot")
+			gh.prs[7] = readyPR(w, "ack-bot")
 			items := ledgerOf(w)
 			assert.Empty(t, trackPRs(context.Background(), items, trackEnv(gh, &fakeLauncher{})))
 			assert.Zero(t, gh.drafterReads, "a ready PR needs no events")
@@ -316,7 +316,7 @@ func TestTrackReReadiesABotDraft(t *testing.T) {
 func TestTrackBotDraftWaitsForTheServerDefaultStatus(t *testing.T) {
 	w := inReview(item(bumpKey, "SDK-bump", ledger.Queued), "ack-bot")
 	gh := newFakeGH()
-	gh.prs[7] = openPR("ack-bot") // a draft again
+	gh.prs[7] = openPR(w, "ack-bot") // a draft again
 	gh.drafter[7] = "ack-bot"
 	items := ledgerOf(w)
 	for _, state := range []string{"failure", "pending", "error"} {
@@ -340,7 +340,7 @@ func TestTrackBotDraftWaitsForTheServerDefaultStatus(t *testing.T) {
 func TestTrackDraftActorErrorIsAProblem(t *testing.T) {
 	w := inReview(item(bumpKey, "SDK-bump", ledger.Queued), "ack-bot")
 	gh := newFakeGH()
-	gh.prs[7] = openPR("ack-bot")
+	gh.prs[7] = openPR(w, "ack-bot")
 	events := failingDrafter{gh}
 	e := trackEnv(gh, &fakeLauncher{})
 	e.gh = events
@@ -375,7 +375,7 @@ func TestTrackMarksReadyAgainAfterANewGate(t *testing.T) {
 	w := inReview(item(fieldKey, "config-only", ledger.Queued), "ack-agent")
 	gh := newFakeGH()
 	gh.trees[head2] = tree1
-	p := openPR("ack-agent")
+	p := openPR(w, "ack-agent")
 	p.HeadSHA = head2
 	gh.prs[7] = p
 	gh.commits[7] = []PRCommit{
@@ -416,7 +416,7 @@ func TestTrackHeadMoveTurnsAReadyPRBackToDraft(t *testing.T) {
 			w := inReview(item(fieldKey, "config-only", ledger.Queued), "ack-agent")
 			gh := newFakeGH()
 			gh.draftErr = tc.draftErr
-			p := readyPR("ack-agent")
+			p := readyPR(w, "ack-agent")
 			p.HeadSHA = head2
 			gh.prs[7] = p
 			l := gateLauncher{fakeLauncher: &fakeLauncher{statuses: map[string]Status{}}, verdicts: map[string][]byte{}, feedback: tc.feedback}
@@ -437,7 +437,7 @@ func TestTrackHeadMoveTurnsAReadyPRBackToDraft(t *testing.T) {
 	w := inReview(item(fieldKey, "config-only", ledger.Queued), "ack-agent")
 	w.Review.ReadyAt = ""
 	gh := newFakeGH()
-	p := readyPR("ack-agent")
+	p := readyPR(w, "ack-agent")
 	p.HeadSHA = head2
 	gh.prs[7] = p
 	l := gateLauncher{fakeLauncher: &fakeLauncher{statuses: map[string]Status{}}, verdicts: map[string][]byte{}, sigs: map[string][]byte{}}
@@ -450,7 +450,7 @@ func TestTrackHeadMoveTurnsAReadyPRBackToDraft(t *testing.T) {
 func TestTrackBotPushRegatesWithoutPinning(t *testing.T) {
 	w := inReview(item(fieldKey, "config-only", ledger.Queued), "ack-agent")
 	gh := newFakeGH()
-	p := readyPR("ack-agent")
+	p := readyPR(w, "ack-agent")
 	p.HeadSHA = head2
 	gh.prs[7] = p
 	gh.commits[7] = []PRCommit{
@@ -502,7 +502,7 @@ func TestTrackParkedItemsPR(t *testing.T) {
 		t.Run(string(st), func(t *testing.T) {
 			w := parked()
 			gh := newFakeGH()
-			p := readyPR("ack-agent")
+			p := readyPR(w, "ack-agent")
 			p.State, p.Merged, p.MergedAt, p.MergeSHA = "closed", true, "2026-11-12T08:50:00Z", head2
 			gh.prs[7] = p
 			items := ledgerOf(w)
@@ -522,7 +522,7 @@ func TestTrackParkedItemsPR(t *testing.T) {
 
 			// Open, with a new head and a change request: nothing else.
 			w = parked()
-			p = readyPR("ack-agent")
+			p = readyPR(w, "ack-agent")
 			p.HeadSHA = head2
 			gh.prs[7] = p
 			gh.reviews[7] = []PRReview{{ID: 9, Author: "alice", State: "CHANGES_REQUESTED", SubmittedAt: "2026-11-12T08:50:00Z"}}
@@ -549,7 +549,7 @@ func TestTrackParkedItemsPR(t *testing.T) {
 func TestTrackIgnoresFutureCommitDates(t *testing.T) {
 	w := inReview(item(bumpKey, "SDK-bump", ledger.Queued), "ack-bot")
 	gh := newFakeGH()
-	gh.prs[7] = readyPR("ack-bot")
+	gh.prs[7] = readyPR(w, "ack-bot")
 	gh.commits[7] = []PRCommit{{SHA: head1, Author: "ack-bot", Date: "2030-01-01T00:00:00Z"}}
 	e := trackEnv(gh, &fakeLauncher{})
 	trackPRs(context.Background(), ledgerOf(w), e)
