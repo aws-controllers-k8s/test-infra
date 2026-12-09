@@ -146,6 +146,9 @@ type gateLauncher struct {
 	// sigs are the dod jobs' verdict.sig files; a missing one is nil.
 	sigs     map[string][]byte
 	feedback bool
+	// feedbackDone is when an address-feedback job last finished; zero is
+	// never.
+	feedbackDone time.Time
 }
 
 func (g gateLauncher) Verdict(_ context.Context, id string) ([]byte, []byte, error) {
@@ -157,6 +160,10 @@ func (g gateLauncher) Verdict(_ context.Context, id string) ([]byte, []byte, err
 
 func (g gateLauncher) FeedbackActive(context.Context, string, int) (bool, error) {
 	return g.feedback, nil
+}
+
+func (g gateLauncher) FeedbackFinished(_ context.Context, _ string, _ int, since time.Time) (bool, error) {
+	return !g.feedbackDone.IsZero() && !g.feedbackDone.Before(since), nil
 }
 
 // openPR is PR 7 of s3-controller at head1, a draft by author from w's

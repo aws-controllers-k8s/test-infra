@@ -18,6 +18,7 @@ import (
 	"errors"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/aws-controllers-k8s/test-infra/prow/jobs/tools/cmd/command/autopilot/ledger"
 )
@@ -112,6 +113,9 @@ type VerdictReader interface {
 // in FEEDBACK.
 type FeedbackJobs interface {
 	FeedbackActive(ctx context.Context, repo string, number int) (bool, error)
+	// FeedbackFinished reports whether an address-feedback job for the PR
+	// finished at or after since (a run that pushed nothing).
+	FeedbackFinished(ctx context.Context, repo string, number int, since time.Time) (bool, error)
 }
 
 // MaxVerdictBytes bounds a verdict.json read. A real verdict is a few KiB;

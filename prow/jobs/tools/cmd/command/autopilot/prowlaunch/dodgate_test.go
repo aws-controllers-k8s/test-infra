@@ -263,3 +263,39 @@ func TestFeedbackActiveSelectsAgentPluginsJob(t *testing.T) {
 	_, err = l.FeedbackActive(ctx, "a,b/c", 7)
 	assert.Error(t, err)
 }
+
+// TestFeedbackFinishedReadsTheCompletionTime.
+func TestFeedbackFinishedReadsTheCompletionTime(t *testing.T) {
+	l, api, _ := testLauncher(t)
+	ctx := context.Background()
+	since := time.Date(2026, 11, 12, 9, 0, 0, 0, time.UTC)
+	job := func(state, done string) map[string]any {
+		return map[string]any{
+			"metadata": map[string]any{"name": "feedback-1", "labels": map[string]any{
+				"workflow-type": "address-feedback", "prow.k8s.io/refs.org": "aws-controllers-k8s",
+				"prow.k8s.io/refs.repo": "s3-controller", "workflow-agent/issue-number": "7",
+			}},
+			"spec": map[string]any{}, "status": map[string]any{"state": state, "completionTime": done},
+		}
+	}
+	for name, tc := range map[string]struct {
+		state, done string
+		want        bool
+	}{
+		"finished after":  {"success", "2026-11-12T09:30:00Z", true},
+		"failed after":    {"failure", "2026-11-12T09:30:00Z", true},
+		"finished before": {"success", "2026-11-12T08:30:00Z", false},
+		"running":         {"pending", "", false},
+		"no time":         {"success", "", false},
+	} {
+		api.jobs["feedback-1"] = job(tc.state, tc.done)
+		got, err := l.FeedbackFinished(ctx, "aws-controllers-k8s/s3-controller", 7, since)
+		require.NoError(t, err, name)
+		assert.Equal(t, tc.want, got, name)
+	}
+	got, err := l.FeedbackFinished(ctx, "aws-controllers-k8s/s3-controller", 8, since)
+	require.NoError(t, err)
+	assert.False(t, got, "another PR's job")
+	_, err = l.FeedbackFinished(ctx, "a,b/c", 7, since)
+	assert.Error(t, err)
+}

@@ -217,14 +217,18 @@ func (d *dryRun) Status(ctx context.Context, id string) (Status, error) {
 }
 func (d *dryRun) Abort(ctx context.Context, id string) error { return d.shadow.Abort(ctx, id) }
 
-// Verdict and FeedbackActive are reads: a dry run makes them through the
-// real launcher, like Status.
+// Verdict, FeedbackActive and FeedbackFinished are reads: a dry run makes
+// them through the real launcher, like Status.
 func (d *dryRun) Verdict(ctx context.Context, id string) (verdict, signature []byte, err error) {
 	return readVerdict(ctx, d.real, id)
 }
 
 func (d *dryRun) FeedbackActive(ctx context.Context, repo string, n int) (bool, error) {
 	return feedbackActive(ctx, d.real, repo, n)
+}
+
+func (d *dryRun) FeedbackFinished(ctx context.Context, repo string, n int, since time.Time) (bool, error) {
+	return feedbackFinished(ctx, d.real, repo, n, since)
 }
 func (d *dryRun) Shadow() bool { return true }
 
