@@ -90,7 +90,7 @@ func TestReconcileTriageServerDefault(t *testing.T) {
 	marked := needsConfig(fieldKey, "config-only", "create-only")
 	marked.ServerDefault = true
 	triaging(marked)
-	st = triageDone(verdictJSON(marked.KeyHash, "resource", "new-resource", "op:CreateBucket"))
+	st = triageDone(verdictJSON(marked.KeyHash, "resource", "new-resource", "op:CreateBucket", "op:DeleteBucket"))
 	reconcileTriageWith(t, marked, &st, "2026-11-12T09:00:00Z")
 	assert.Equal(t, "undecided", marked.Triage.Proposal.Decision, "the mark, not the work name, limits the decisions")
 }

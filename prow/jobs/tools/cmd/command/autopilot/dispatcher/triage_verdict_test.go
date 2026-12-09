@@ -148,7 +148,11 @@ func TestParseTriageFailsClosed(t *testing.T) {
 		"resource without op": {func(d map[string]any) {
 			it := itemOf(d)
 			it["decision"], it["class"], it["evidence_refs"] = "resource", "new-resource", []any{"field:Mode"}
-		}, "RESOURCE_WITHOUT_OPERATION"},
+		}, "RESOURCE_WITHOUT_CREATE_DELETE"},
+		"resource without a delete": {func(d map[string]any) {
+			it := itemOf(d)
+			it["decision"], it["class"], it["evidence_refs"] = "resource", "new-resource", []any{"op:CreateBucket", "op:DescribeThing"}
+		}, "RESOURCE_WITHOUT_CREATE_DELETE"},
 		"bidi override in the reason": {func(d map[string]any) { itemOf(d)["reason"] = "ok \u202eevil\u202c done" }, "REASON_FORMAT_CHARS"},
 		"zero-width in the reason":    {func(d map[string]any) { itemOf(d)["reason"] = "ok\u200bdone \u2066x" }, "REASON_FORMAT_CHARS"},
 	} {
