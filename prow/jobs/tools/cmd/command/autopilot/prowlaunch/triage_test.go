@@ -185,6 +185,13 @@ func TestNewCatalogRefusesATriageWithSecretsE2EOrRefs(t *testing.T) {
 	aw["add-field"] = af
 	_, err = NewCatalog(aw, SDKBump("r:t", "o", false), DOD("r:t", "o"))
 	assert.ErrorContains(t, err, "add-field must not be dispatcher_only")
+	af.DispatcherOnly = false
+	aw["add-field"] = af
+	ar := aw["add-resource"]
+	ar.DispatcherOnly = true
+	aw["add-resource"] = ar
+	_, err = NewCatalog(aw, SDKBump("r:t", "o", false), DOD("r:t", "o"))
+	assert.ErrorContains(t, err, "add-resource must not be dispatcher_only")
 }
 
 // TestTheRealAgentWorkflowsHaveTriage reads the generated file this repo
