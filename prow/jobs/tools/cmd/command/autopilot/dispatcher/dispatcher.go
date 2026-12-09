@@ -95,7 +95,8 @@ type Result struct {
 	Skipped []string
 	// TriageOff: the policy has no triage lane for mode api.
 	TriageOff bool
-	// TriageStats are the TriageAcceptRate inputs, for the metrics.
+	// TriageStats are the TriageAcceptRate inputs: printed as
+	// triage-stat lines and tabulated in the health report, not published.
 	TriageStats []TriageStat
 	// Reaped is ReapedToday after the tick (WorkItemsReaped).
 	Reaped int
