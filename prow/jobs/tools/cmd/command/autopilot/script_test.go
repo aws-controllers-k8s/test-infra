@@ -250,7 +250,8 @@ func TestDispatchScriptPassesThePRAuthors(t *testing.T) {
 			require.NoError(t, err, string(out))
 			got, err := os.ReadFile(args)
 			require.NoError(t, err, string(out))
-			assert.Contains(t, string(got), "--agent-author "+tc.agent+" --sdk-bump-author "+tc.bumpr+" --dry-run")
+			assert.Contains(t, string(got), "--agent-author "+tc.agent+" --sdk-bump-author "+tc.bumpr+" ")
+			assert.True(t, strings.HasSuffix(string(got), " --dry-run\n"), string(got))
 		})
 	}
 }

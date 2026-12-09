@@ -16,6 +16,7 @@ package dispatcher
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -269,8 +270,14 @@ func gateCounts(t *testing.T, w *ledger.WorkItem, gh *fakeGH, l gateLauncher) Co
 }
 
 func TestCountsGateFirstVerdicts(t *testing.T) {
-	t.Run("first pass", func(t *testing.T) {
+	t.Run("sdk-bump's in-pod pass is not a verdict", func(t *testing.T) {
+		// It only launches the Dispatcher's dod job.
 		w, gh, l := bumpGating(t, dod.StatusPass, "")
+		assert.Equal(t, Counts{}, gateCounts(t, w, gh, l))
+		assert.Contains(t, last(w).Reason, "GATE_SDK_BUMP_ADVISORY")
+	})
+	t.Run("first pass", func(t *testing.T) {
+		w, gh, l := bumpPassed(t)
 		assert.Equal(t, Counts{GateFirstPass: 1}, gateCounts(t, w, gh, l))
 	})
 	t.Run("first fail", func(t *testing.T) {
@@ -294,7 +301,7 @@ func TestCountsGateFirstVerdicts(t *testing.T) {
 		assert.Contains(t, states(w), ledger.RetryEnv)
 	})
 	t.Run("second verdict is not first", func(t *testing.T) {
-		w, gh, l := bumpGating(t, dod.StatusPass, "")
+		w, gh, l := bumpPassed(t)
 		// An earlier gate on the same PR failed and the item was rerun.
 		earlier := []ledger.Transition{to(ledger.Gating, "PR_OPENED"), to(ledger.Queued, "RETRY GATE_FAILED")}
 		w.History = append(w.History[:1], append(earlier, w.History[1:]...)...)
@@ -318,26 +325,38 @@ func TestCountsGateFirstVerdicts(t *testing.T) {
 	})
 }
 
-// TestTickCountsLifecycle: the gating lifecycle tick (run reconciled, then
-// gated and passed in the same tick) counts one completed run and one first
-// pass.
+// TestTickCountsLifecycle: the gating lifecycle ticks. The first reconciles
+// the bump run and its in-pod pass only launches the Dispatcher's dod job
+// : one completed run, no gate verdict yet. The second reads
+// the dod job's signed pass: one first pass.
 func TestTickCountsLifecycle(t *testing.T) {
 	p := testPolicy(t)
 	bump := running(item(bumpKey, "SDK-bump", ledger.Queued), "2026-11-12T08:30:00Z", 1, 3)
 	v := verdictFor(t, bump, dod.StatusPass, "")
 	gh := newFakeGH()
-	pr := openPR("ack-bot")
-	pr.Body = "card\n\n" + dod.Trailer(v)
+	pr := openPR(bump, "ack-bot")
+	pr.Body = "card\n\nWork-Item: " + bump.KeyHash + "\n" + dod.Trailer(v)
 	gh.prs[7] = pr
 	run := bump.Claim.LaunchID
 	l := gateLauncher{fakeLauncher: &fakeLauncher{statuses: map[string]Status{
 		run: *finishedAs(JobSucceeded, "pr_opened", "", s3PR),
-	}}, verdicts: map[string][]byte{run: v}}
-	cfg := Config{Now: now, Policy: &p, Launcher: l, GitHub: gh, DryRun: true,
-		PRAuthors: map[string]string{"sdk-bump": "ack-bot"}, BotLogins: []string{"ack-bot"}}
-	res := Tick(context.Background(), cfg, ledgerOf(bump))
+	}}, verdicts: map[string][]byte{run: v}, sigs: map[string][]byte{}}
+	cfg := Config{Now: now, Policy: &p, Launcher: l, GitHub: gh, PRWriter: gh, Team: map[string]bool{"alice": true},
+		DodPublicKey: testDodPub(), PRAuthors: map[string]string{"sdk-bump": "ack-bot"}, BotLogins: []string{"ack-bot"}}
+	items := ledgerOf(bump)
+	res := Tick(context.Background(), cfg, items)
+	require.Equal(t, ledger.Gating, bump.State)
+	require.Equal(t, dodWorkflow, bump.Claim.Workflow)
+	assert.Equal(t, Counts{RunsCompleted: 1}, res.Counts)
+
+	d := bump.Claim.LaunchID
+	l.statuses[d] = Status{Phase: PhaseFinished, Job: JobSucceeded}
+	l.verdicts[d] = verdictFor(t, bump, dod.StatusPass, "")
+	l.sigs[d] = signFor(t, l.verdicts[d])
+	cfg.Now = now.Add(time.Hour)
+	res = Tick(context.Background(), cfg, items)
 	require.Equal(t, ledger.HumanReview, bump.State)
-	assert.Equal(t, Counts{RunsCompleted: 1, GateFirstPass: 1}, res.Counts)
+	assert.Equal(t, Counts{GateFirstPass: 1}, res.Counts)
 }
 
 // TestTickCountsLLMDecisionsAndBackoff: an LLM lane's escalated decisions
