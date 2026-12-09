@@ -36,16 +36,20 @@
 #                              read with AUTOPILOT_DOD_CHECKS=exec)
 #   AUTOPILOT_DOD_CHECKS       dod --checks (default all, which the presubmit
 #                              uses): all runs every check here; static runs
-#                              only the checks that read git objects, builds
-#                              no code-generator and delegates build and
-#                              regen-clean; exec runs only those two and
+#                              no PR code (no regeneration, no go over the
+#                              PR; besides git only crd-compat-check, and the
+#                              SDK model fetched as data) and delegates build
+#                              and regen-clean; exec runs only those two and
 #                              writes an unsigned exec-result.json that no
 #                              gate trusts
+#   AUTOPILOT_DOD_ACK_GENERATE
+#                              static only: a prebuilt ack-generate for
+#                              crd-compat-check (default: built from the
+#                              code-generator checkout, as all does)
 #   AUTOPILOT_DOD_CRD_COMPAT_JSON
 #                              static only: the ack.crd-compat/v1 document
-#                              for this head (dod --crd-compat-json); without
-#                              it crd-diff and sensitive-field skip, which
-#                              fails every class that binds them
+#                              for this head (dod --crd-compat-json), instead
+#                              of running crd-compat-check
 #   AUTOPILOT_DOD_DELEGATED_REF
 #                              static only: where the delegated checks run,
 #                              recorded in the verdict (dod --delegated-ref)
@@ -71,8 +75,11 @@ case "$CHECKS" in
   all|static|exec) ;;
   *) die "AUTOPILOT_DOD_CHECKS must be all, static or exec, not '$CHECKS'" ;;
 esac
-if [ "$CHECKS" != static ] && { [ -n "${AUTOPILOT_DOD_CRD_COMPAT_JSON:-}" ] || [ -n "${AUTOPILOT_DOD_DELEGATED_REF:-}" ]; }; then
-  die "AUTOPILOT_DOD_CRD_COMPAT_JSON and AUTOPILOT_DOD_DELEGATED_REF are for AUTOPILOT_DOD_CHECKS=static"
+if [ "$CHECKS" != static ] && { [ -n "${AUTOPILOT_DOD_CRD_COMPAT_JSON:-}" ] || [ -n "${AUTOPILOT_DOD_DELEGATED_REF:-}" ] || [ -n "${AUTOPILOT_DOD_ACK_GENERATE:-}" ]; }; then
+  die "AUTOPILOT_DOD_ACK_GENERATE, AUTOPILOT_DOD_CRD_COMPAT_JSON and AUTOPILOT_DOD_DELEGATED_REF are for AUTOPILOT_DOD_CHECKS=static"
+fi
+if [ -n "${AUTOPILOT_DOD_ACK_GENERATE:-}" ] && [ -n "${AUTOPILOT_DOD_CRD_COMPAT_JSON:-}" ]; then
+  die "give AUTOPILOT_DOD_ACK_GENERATE or AUTOPILOT_DOD_CRD_COMPAT_JSON, not both"
 fi
 [ -n "${SERVICE:-}" ] || die "SERVICE must be set"
 [ -n "${PULL_BASE_SHA:-}" ] || die "PULL_BASE_SHA must be set"
@@ -119,10 +126,19 @@ case "$CHECKS" in
       --verdict-out "$ARTIFACTS/verdict.json" --trailer-out "$ARTIFACTS/gate-verdict.txt")
     ;;
   static)
-    # No code-generator: nothing in a static run executes over the PR.
+    # No regeneration and no go over the PR: no --codegen-dir/--runtime-dir.
+    # crd-compat-check (a code-generator build, not PR code) only parses the
+    # PR's CRD YAML; dod fetches the SDK model into its cache as data.
     args+=(--pr-body-file "$PR_BODY"
       --verdict-out "$ARTIFACTS/verdict.json" --trailer-out "$ARTIFACTS/gate-verdict.txt")
-    [ -z "${AUTOPILOT_DOD_CRD_COMPAT_JSON:-}" ] || args+=(--crd-compat-json "$AUTOPILOT_DOD_CRD_COMPAT_JSON")
+    if [ -n "${AUTOPILOT_DOD_CRD_COMPAT_JSON:-}" ]; then
+      args+=(--crd-compat-json "$AUTOPILOT_DOD_CRD_COMPAT_JSON")
+    elif [ -n "${AUTOPILOT_DOD_ACK_GENERATE:-}" ]; then
+      args+=(--ack-generate "$AUTOPILOT_DOD_ACK_GENERATE")
+    else
+      make -C "$CODEGEN_DIR" build-ack-generate || die "could not build ack-generate"
+      args+=(--ack-generate "$CODEGEN_DIR/bin/ack-generate")
+    fi
     [ -z "${AUTOPILOT_DOD_DELEGATED_REF:-}" ] || args+=(--delegated-ref "$AUTOPILOT_DOD_DELEGATED_REF")
     ;;
   exec)
