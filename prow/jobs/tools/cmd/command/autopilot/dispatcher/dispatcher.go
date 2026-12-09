@@ -180,26 +180,46 @@ func Tick(ctx context.Context, cfg Config, items map[string]*ledger.WorkItem) Re
 		break
 	}
 	res.Problems = append(res.Problems, refreshBumps(ctx, items, launcher, p.Switches, refreshing, &res)...)
-	// The triage lane: tool-less runs that only propose.
-	tpicks, twaits := scheduleTriageWith(items, p, cfg.Now, triageOrphans, adopt)
-	for _, c := range twaits {
-		wt := Wait{Key: c.item.Key, KeyHash: c.item.KeyHash, Cap: c.cap}
-		if c.cap == CapRetryBackoff {
-			wt.Until = c.item.Triage.NotBefore
+	// The triage lane: tool-less runs that only propose. As
+	// above, a request the launcher calls invalid ends the item's triage
+	// (triageLaunchInvalid) and gives its slot back in this tick.
+	triedTriage := map[string]bool{}
+	for {
+		tpicks, twaits := scheduleTriageWith(items, p, cfg.Now, triageOrphans, adopt)
+		invalid := false
+		for _, c := range tpicks {
+			w := c.item
+			if triedTriage[w.Key] {
+				continue
+			}
+			triedTriage[w.Key] = true
+			req := LaunchRequest{LaunchID: nextTriageLaunchID(w), Workflow: triageWorkflow, Args: c.args, Timeout: p.Triage.JobTimeout()}
+			if err := launcher.Launch(ctx, req); err != nil {
+				if errors.Is(err, ErrLaunchInvalid) && !launcher.Shadow() {
+					res.Problems = append(res.Problems, fmt.Sprintf("launch %s for %s: %v; triage failed %s", req.LaunchID, w.Key, err, ReasonInvalidLaunchArgs))
+					triageLaunchInvalid(w, req, cfg.Now)
+					invalid = true
+					continue
+				}
+				res.Problems = append(res.Problems, fmt.Sprintf("launch %s for %s: %v", req.LaunchID, w.Key, err))
+				continue
+			}
+			res.Launched = append(res.Launched, Launch{Key: w.Key, KeyHash: w.KeyHash, Workflow: req.Workflow, LaunchID: req.LaunchID, Shadow: launcher.Shadow()})
+			if !launcher.Shadow() {
+				startTriage(w, req, cfg.Now)
+			}
 		}
-		res.Waiting = append(res.Waiting, wt)
-	}
-	for _, c := range tpicks {
-		w := c.item
-		req := LaunchRequest{LaunchID: nextTriageLaunchID(w), Workflow: triageWorkflow, Args: c.args, Timeout: p.Triage.JobTimeout()}
-		if err := launcher.Launch(ctx, req); err != nil {
-			res.Problems = append(res.Problems, fmt.Sprintf("launch %s for %s: %v", req.LaunchID, w.Key, err))
+		if invalid {
 			continue
 		}
-		res.Launched = append(res.Launched, Launch{Key: w.Key, KeyHash: w.KeyHash, Workflow: req.Workflow, LaunchID: req.LaunchID, Shadow: launcher.Shadow()})
-		if !launcher.Shadow() {
-			startTriage(w, req, cfg.Now)
+		for _, c := range twaits {
+			wt := Wait{Key: c.item.Key, KeyHash: c.item.KeyHash, Cap: c.cap}
+			if c.cap == CapRetryBackoff {
+				wt.Until = c.item.Triage.NotBefore
+			}
+			res.Waiting = append(res.Waiting, wt)
 		}
+		break
 	}
 	return res
 }
