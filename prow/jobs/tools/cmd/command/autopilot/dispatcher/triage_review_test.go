@@ -32,7 +32,7 @@ func proposed(t *testing.T, w *ledger.WorkItem, decision string) *ledger.WorkIte
 	triaging(w)
 	var refs []string
 	if decision == ledger.DecisionResource {
-		refs = []string{"op:CreateBucketMode"}
+		refs = []string{"op:CreateBucketMode", "op:DeleteBucketMode"}
 	}
 	f := &fakeLauncher{statuses: map[string]Status{
 		w.Triage.Claim.LaunchID: triageDone(verdictJSON(w.KeyHash, decision, ledger.DecisionClass[decision], refs...)),

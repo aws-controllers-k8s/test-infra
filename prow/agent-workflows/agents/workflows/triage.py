@@ -71,6 +71,13 @@ def clean_reason(value: object) -> str:
     return text.encode("utf-8")[: result.TRIAGE_MAX_REASON].decode("utf-8", "ignore").strip()
 
 
+def resource_ops(refs: list) -> bool:
+    """Whether refs name a create (Create* or Put*) and a delete (Delete*)
+    operation, which a separate resource has (Go: dispatcher.resourceOps)."""
+    ops = [r[len("op:"):] for r in refs if isinstance(r, str) and r.startswith("op:")]
+    return any(o.startswith(("Create", "Put")) for o in ops) and any(o.startswith("Delete") for o in ops)
+
+
 def parse_answer(text: object) -> tuple[dict | None, str]:
     """The answer as a JSON object, or None and why not."""
     if not isinstance(text, str) or len(text) > MAX_RESPONSE_CHARS:
@@ -115,8 +122,8 @@ def check_answer(doc: dict | None, problem: str, pack: EvidencePack) -> dict:
                 invalid.append(f"UNKNOWN_REF {ref}")
             elif ref not in refs:
                 refs.append(ref)
-        if decision == "resource" and not any(r.startswith("op:") for r in refs):
-            invalid.append("RESOURCE_WITHOUT_OPERATION")
+        if decision == "resource" and not resource_ops(refs):
+            invalid.append("RESOURCE_WITHOUT_CREATE_DELETE")
         if pack.item.server_default and decision in ("resource", "not-worth-modelling"):
             invalid.append("DECISION_NOT_ALLOWED_FOR_SERVER_DEFAULT")
     invalid = sorted(set(invalid))[: result.TRIAGE_MAX_REFS]

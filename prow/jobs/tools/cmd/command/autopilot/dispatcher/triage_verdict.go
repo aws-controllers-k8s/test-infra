@@ -117,8 +117,8 @@ func ParseTriage(raw json.RawMessage, keyHash string) TriageVerdict {
 	if strings.ContainsFunc(*it.Reason, ledger.IsFormatRune) {
 		return undecided("REASON_FORMAT_CHARS")
 	}
-	if it.Decision == ledger.DecisionResource && !slices.ContainsFunc(it.EvidenceRefs, func(r string) bool { return strings.HasPrefix(r, "op:") }) {
-		return undecided("RESOURCE_WITHOUT_OPERATION")
+	if it.Decision == ledger.DecisionResource && !resourceOps(it.EvidenceRefs) {
+		return undecided("RESOURCE_WITHOUT_CREATE_DELETE")
 	}
 	return TriageVerdict{
 		Decision:     it.Decision,
@@ -126,6 +126,24 @@ func ParseTriage(raw json.RawMessage, keyHash string) TriageVerdict {
 		EvidenceRefs: sortedSet(it.EvidenceRefs),
 		Invalid:      sortedSet(it.Invalid),
 	}
+}
+
+// resourceOps reports whether refs name a create (Create* or Put*) and a
+// delete (Delete*) operation, which a separate resource has (Python:
+// workflows/triage.py resource_ops). Only the job checks that they exist.
+func resourceOps(refs []string) bool {
+	var create, del bool
+	for _, r := range refs {
+		op, ok := strings.CutPrefix(r, "op:")
+		switch {
+		case !ok:
+		case strings.HasPrefix(op, "Create"), strings.HasPrefix(op, "Put"):
+			create = true
+		case strings.HasPrefix(op, "Delete"):
+			del = true
+		}
+	}
+	return create && del
 }
 
 func strictDecode(raw []byte, v any) error {
