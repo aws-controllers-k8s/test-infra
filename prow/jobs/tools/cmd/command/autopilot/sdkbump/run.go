@@ -108,6 +108,10 @@ func bump(ctx context.Context, o Options, t Target) Report {
 		}
 	}
 
+	if o.AttributionGen == "" {
+		o.logf("no attribution-gen: ATTRIBUTION.md would go stale with go.mod")
+		return stop(OutcomeNeedsHuman, "ATTRIBUTION_FAILED", url)
+	}
 	cg, doneCG, err := worktree(ctx, o.Run, o.CodegenRepo, before.CodegenHash)
 	if err != nil {
 		o.logf("%v", err)
@@ -239,7 +243,8 @@ func bump(ctx context.Context, o Options, t Target) Report {
 	return rep
 }
 
-// regenerate runs go get, build, go mod tidy, build. It
+// regenerate runs go get, build, go mod tidy, build, then
+// ATTRIBUTION.md for the new go.mod (as cd/lib/attribution.sh does). It
 // returns the outcome and reason of the first step that fails, or "", "".
 // A step that fails on the network, a signal or the deadline is the job's
 // environment (failed REGEN_ENV_FAILED, backed off). Any other failure is
@@ -272,6 +277,7 @@ func regenerate(ctx context.Context, o Options, t Target, codegen, runtime strin
 		{codegen, "build-controller", "BUILD_CONTROLLER_FAILED", mk, []string{"make", "build-controller", "SERVICE=" + o.Service}},
 		{o.ControllerDir, "go-mod-tidy", "GO_MOD_TIDY_FAILED", goEnv, []string{"go", "mod", "tidy"}},
 		{codegen, "build-controller", "BUILD_CONTROLLER_FAILED", mk, []string{"make", "build-controller", "SERVICE=" + o.Service}},
+		{o.ControllerDir, "attribution", "ATTRIBUTION_FAILED", nil, []string{o.AttributionGen, "--modfile", "go.mod", "--output", "ATTRIBUTION.md"}},
 	}
 	for i, s := range steps {
 		stdout, stderr, err := o.Run(ctx, s.dir, s.env, s.cmd[0], s.cmd[1:]...)

@@ -47,7 +47,10 @@ type Options struct {
 	CodegenRepo, RuntimeRepo string
 	// ACKGenerate has crd-compat-check --output json.
 	ACKGenerate string
-	CacheDir    string
+	// AttributionGen regenerates ATTRIBUTION.md from go.mod (the script
+	// installs a pinned version).
+	AttributionGen string
+	CacheDir       string
 	// LedgerDir is ack-private's autopilot/ directory, read only. Without it
 	// the server-default dependents are unknown and the merge stays blocked.
 	LedgerDir                   string
