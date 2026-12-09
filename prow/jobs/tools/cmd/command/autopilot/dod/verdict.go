@@ -30,8 +30,9 @@ import (
 	"strings"
 )
 
-// Schema names the verdict document.
-const Schema = "ack.autopilot.verdict/v1"
+// Schema names the verdict document. v2 added check_set, delegated and
+// delegated_ref, the delegated check status and the pending verdict.
+const Schema = "ack.autopilot.verdict/v2"
 
 // ToolName is recorded in every verdict.
 const ToolName = "ack-build-tools autopilot dod"
@@ -41,14 +42,29 @@ const TrailerKey = "Gate-Verdict"
 
 const maxVerdictBytes = 4 << 20
 
-// Status is a check's outcome; a verdict is only ever pass or fail.
+// delegatedRefRE is a delegated_ref: one printable token.
+var delegatedRefRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:/@+=-]{0,255}$`)
+
+// Status is a check's outcome (pass, fail, skip or delegated) or a verdict's
+// (pass, fail or pending).
 type Status string
 
 const (
 	StatusPass Status = "pass"
 	StatusFail Status = "fail"
 	StatusSkip Status = "skip"
+	// StatusDelegated is a check this run did not run because another job
+	// runs it (a static run's ExecChecks). It is neither a pass nor a skip.
+	StatusDelegated Status = "delegated"
+	// StatusPending is a verdict whose checks that ran pass but which
+	// delegated checks: it is not a pass, and the delegated checks must pass
+	// in their own job before anything may treat the PR as gated.
+	StatusPending Status = "pending"
 )
+
+// ReasonDelegated is a delegated check's only reason: the check set that runs
+// it.
+const ReasonDelegated = "DELEGATED_TO_EXEC"
 
 // Finding is one observation. Fails marks the findings that fail their check;
 // the others are inventory. Detail never holds a secret value.
@@ -109,7 +125,7 @@ type Inputs struct {
 	SkippedByFlag   []string `json:"skipped_by_flag"`
 }
 
-// Verdict is the ack.autopilot.verdict/v1 document.
+// Verdict is the ack.autopilot.verdict/v2 document.
 type Verdict struct {
 	Schema       string   `json:"schema"`
 	Tool         Tool     `json:"tool"`
@@ -121,7 +137,16 @@ type Verdict struct {
 	Labels       []string `json:"labels"`
 	HumanCommits int      `json:"human_commits"`
 	NotCovered   []string `json:"not_covered"`
-	Checks       []Check  `json:"checks"`
+	// CheckSet is "all" when every check ran here, "static" when Delegated
+	// names the checks another job runs (decide sets both from the checks).
+	CheckSet  string   `json:"check_set"`
+	Delegated []string `json:"delegated"`
+	// DelegatedRef identifies the run of the delegated checks, as whoever
+	// launched both jobs named it; "" when not recorded, and always "" in an
+	// "all" verdict. It is recorded, never checked: the gate matches the
+	// delegated run itself.
+	DelegatedRef string  `json:"delegated_ref"`
+	Checks       []Check `json:"checks"`
 }
 
 // newCheck builds a check from its findings: fail when any finding fails.
@@ -141,6 +166,11 @@ func newCheck(id string, findings []Finding) Check {
 // skipCheck is a check that did not run, and why.
 func skipCheck(id, reason string) Check {
 	return Check{ID: id, Status: StatusSkip, Reasons: []string{reason}}
+}
+
+// DelegatedCheck is a check this run left to the exec job.
+func DelegatedCheck(id string) Check {
+	return Check{ID: id, Status: StatusDelegated, Reasons: []string{ReasonDelegated}}
 }
 
 func sortedUnique(s []string) []string {
@@ -179,6 +209,7 @@ func Marshal(v *Verdict) ([]byte, error) {
 	v.Reasons = sortedUnique(v.Reasons)
 	v.Labels = sortedUnique(v.Labels)
 	v.NotCovered = sortedUnique(v.NotCovered)
+	v.Delegated = sortedUnique(v.Delegated)
 	v.Inputs.SkippedByFlag = sortedUnique(v.Inputs.SkippedByFlag)
 	b, err := json.MarshalIndent(v, "", "  ")
 	if err != nil {
@@ -214,7 +245,8 @@ func PRBodyDigest(body []byte) string {
 }
 
 // ParseVerdict decodes a verdict strictly: unknown keys, trailing data, another
-// schema or a verdict other than pass/fail are errors.
+// schema (v1 included) or a verdict other than pass, fail or pending are
+// errors.
 func ParseVerdict(data []byte) (*Verdict, error) {
 	if len(data) > maxVerdictBytes {
 		return nil, fmt.Errorf("verdict is larger than %d bytes", maxVerdictBytes)
@@ -231,8 +263,8 @@ func ParseVerdict(data []byte) (*Verdict, error) {
 	if v.Schema != Schema {
 		return nil, fmt.Errorf("verdict schema %q, want %q", v.Schema, Schema)
 	}
-	if v.Verdict != StatusPass && v.Verdict != StatusFail {
-		return nil, fmt.Errorf("verdict %q is neither pass nor fail", v.Verdict)
+	if v.Verdict != StatusPass && v.Verdict != StatusFail && v.Verdict != StatusPending {
+		return nil, fmt.Errorf("verdict %q is not pass, fail or pending", v.Verdict)
 	}
 	return &v, nil
 }
