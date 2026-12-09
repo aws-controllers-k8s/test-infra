@@ -195,7 +195,7 @@ func bump(ctx context.Context, o Options, t Target) Report {
 		return stop(OutcomeFailed, "COMMIT_FAILED", url)
 	}
 
-	crdJSON, crd := crdCompat(ctx, o, base, head)
+	crdJSON, crd := crdCompat(ctx, o, cg, rt, base, head)
 	gen, _ := g.showIfExists(ctx, head, "generator.yaml")
 	deps := loadDependents(o, gen)
 	card := RenderCard(CardInput{Service: o.Service, Target: t, Before: before, After: after, CRD: crd,
@@ -207,7 +207,8 @@ func bump(ctx context.Context, o Options, t Target) Report {
 		BotEmails: []string{o.BotEmail}, PRAuthor: o.BotLogin, BotLogins: []string{o.BotLogin},
 		CodegenDir: cg, RuntimeDir: rt,
 		CRDCompatJSON: crdJSON, CacheDir: o.CacheDir, PRBody: []byte(card),
-		ToolRevision: dod.BuildRevision(), Run: o.Run, Log: o.Log,
+		ToolRevision: dod.BuildRevision(), Log: o.Log,
+		BuildSandbox: o.BuildSandbox, Run: sandbox{o, o.gateDirs(cg, rt)}.run,
 	}
 	if crdJSON == nil {
 		do.ACKGenerate = o.ACKGenerate // dod runs it and records why it failed
@@ -273,8 +274,10 @@ func bump(ctx context.Context, o Options, t Target) Report {
 // regenerate runs go get, build, go mod tidy, build, then
 // ATTRIBUTION.md for the new go.mod (as cd/lib/attribution.sh does). It
 // returns the outcome and reason of the first step that fails, or "", "".
-// A step that fails on the network, a signal or the deadline is the job's
-// environment (failed REGEN_ENV_FAILED, backed off). Any other failure is
+// Every step runs in the build sandbox (Options.BuildSandbox). A step that
+// fails on the network, a signal or the deadline, or that the sandbox could
+// not run, is the job's environment (failed REGEN_ENV_FAILED, backed off).
+// Any other failure is
 // the same on every retry, so it goes to a person with the step's reason:
 // generator.yaml naming a member the SDK dropped fails build-controller, and
 // a target the module proxy does not serve is SDK_VERSION_UNAVAILABLE. The
@@ -306,8 +309,9 @@ func regenerate(ctx context.Context, o Options, t Target, codegen, runtime strin
 		{codegen, "build-controller", "BUILD_CONTROLLER_FAILED", mk, []string{"make", "build-controller", "SERVICE=" + o.Service}},
 		{o.ControllerDir, "attribution", "ATTRIBUTION_FAILED", nil, []string{o.AttributionGen, "--modfile", "go.mod", "--output", "ATTRIBUTION.md"}},
 	}
+	run := sandbox{o, o.regenDirs(codegen, runtime)}.run
 	for i, s := range steps {
-		stdout, stderr, err := o.Run(ctx, s.dir, s.env, s.cmd[0], s.cmd[1:]...)
+		stdout, stderr, err := run(ctx, s.dir, s.env, s.cmd[0], s.cmd[1:]...)
 		if err == nil {
 			continue
 		}
@@ -318,7 +322,7 @@ func regenerate(ctx context.Context, o Options, t Target, codegen, runtime strin
 			o.logf("artifacts: %v", err)
 		}
 		switch {
-		case envFailure(ctx, err, out):
+		case envFailure(ctx, err, out), sandboxFailed(o, err):
 			return OutcomeFailed, "REGEN_ENV_FAILED"
 		case s.why == "GO_GET_FAILED" && versionMissing.Match(out):
 			return OutcomeNeedsHuman, "SDK_VERSION_UNAVAILABLE"
@@ -345,11 +349,12 @@ func envFailure(ctx context.Context, err error, out []byte) bool {
 // The returned bytes carry head_ref = head: dod accepts a document given as a
 // file only when it names this run's head (CRD_COMPAT_HEAD_MISSING), and the
 // card, dod and the crd-compat.json artifact all read these same bytes.
-func crdCompat(ctx context.Context, o Options, base, head string) ([]byte, *CRDDoc) {
+func crdCompat(ctx context.Context, o Options, codegen, runtime, base, head string) ([]byte, *CRDDoc) {
 	if o.ACKGenerate == "" {
 		return nil, nil
 	}
-	out, stderr, err := o.Run(ctx, o.ControllerDir, nil, o.ACKGenerate, "crd-compat-check", "--output", "json", "--base-ref", base)
+	run := sandbox{o, o.regenDirs(codegen, runtime)}.run
+	out, stderr, err := run(ctx, o.ControllerDir, nil, o.ACKGenerate, "crd-compat-check", "--output", "json", "--base-ref", base)
 	var ec interface{ ExitCode() int }
 	if err != nil && !(errors.As(err, &ec) && ec.ExitCode() == 1) {
 		o.logf("crd-compat-check: %v", err)

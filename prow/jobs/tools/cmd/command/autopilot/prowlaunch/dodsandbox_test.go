@@ -81,3 +81,23 @@ func TestDodBuildSandboxScript(t *testing.T) {
 	}
 	assert.False(t, strings.Contains(string(d), `origin "pull/`), "no fetch from origin: clonerefs adds no remote")
 }
+
+// TestSDKBumpScriptSandboxesItsBuilds: the sdk-bump job runs its own
+// build steps (attribution-gen's install, crd-compat's ack-generate) as the
+// sandbox, and hands the sandbox to ack-build-tools for the rest.
+func TestSDKBumpScriptSandboxesItsBuilds(t *testing.T) {
+	b, err := os.ReadFile(filepath.Join(scriptsDir, "autopilot-sdk-bump.sh"))
+	require.NoError(t, err)
+	s := string(b)
+	for _, want := range []string{
+		`SANDBOX="$DIR/autopilot-dod-sandbox.sh"`,
+		`"$SANDBOX" env GOBIN="$WORK/bin" go install "github.com/awslabs/attribution-gen@$ATTRIBUTION_GEN_VERSION"`,
+		`"$SANDBOX" make build-ack-generate`,
+		`--build-sandbox "$SANDBOX"`,
+		"unset GITHUB_TOKEN GH_TOKEN GIT_ASKPASS",
+	} {
+		assert.Contains(t, s, want)
+	}
+	assert.NotContains(t, s, `make -C "$WORK/crd-compat" build-ack-generate`, "no build step as root")
+	assert.Less(t, strings.Index(s, "unset GITHUB_TOKEN"), strings.Index(s, `"$SANDBOX"`), "the token is gone before the first build")
+}

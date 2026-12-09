@@ -27,8 +27,12 @@
 # token is in no environment they inherit: ack-build-tools reads the file
 # (--github-token-file) and hands it to the GitHub API client and git push
 # alone. The push guard limits what ack-build-tools pushes; it does not limit
-# what the token can do. Same-uid isolation of the builds is the sandbox
-# (autopilot-dod-sandbox.sh).
+# what the token can do. So every build step runs as the build sandbox's uid
+# (autopilot-dod-sandbox.sh, --build-sandbox): installing attribution-gen,
+# building crd-compat's ack-generate, and in ack-build-tools the regeneration,
+# attribution-gen, crd-compat-check and the gate's regen-clean and build
+# check. That uid cannot read the root-only token file or the root
+# processes' environment. git, the GitHub client and the push stay root.
 #
 # Do not add `set -x`: the ledger clone's header carries the token.
 set -euo pipefail
@@ -67,6 +71,10 @@ fi
 unset GITHUB_TOKEN GH_TOKEN GIT_ASKPASS
 export GIT_TERMINAL_PROMPT=0
 clone() { git -c credential.helper= clone -q "$@"; }
+SANDBOX="$DIR/autopilot-dod-sandbox.sh"
+# sandbox_dir creates dir, root-owned and writable by the sandbox's group, for
+# a sandboxed build step's output.
+sandbox_dir() { mkdir -p "$1" && chgrp 65532 "$1" && chmod 0775 "$1"; }
 
 (cd "$TEST_INFRA_DIR" && go build -mod=mod -o /tmp/ack-build-tools ./prow/jobs/tools/cmd)
 ledger=()
@@ -106,11 +114,14 @@ args=("${base[@]}" --controller-dir "$WORK/controller" --cache-dir "$WORK/cache"
 if [ "$MODE" = "bump" ]; then
   clone "https://github.com/$ORG/code-generator.git" "$WORK/code-generator"
   clone "https://github.com/$ORG/runtime.git" "$WORK/runtime"
-  GOBIN="$WORK/bin" go install "github.com/awslabs/attribution-gen@$ATTRIBUTION_GEN_VERSION"
-  args+=(--codegen-repo "$WORK/code-generator" --runtime-repo "$WORK/runtime" --attribution-gen "$WORK/bin/attribution-gen")
+  sandbox_dir "$WORK/bin"
+  (cd "$WORK/bin" && "$SANDBOX" env GOBIN="$WORK/bin" go install "github.com/awslabs/attribution-gen@$ATTRIBUTION_GEN_VERSION")
+  args+=(--codegen-repo "$WORK/code-generator" --runtime-repo "$WORK/runtime" --attribution-gen "$WORK/bin/attribution-gen"
+    --build-sandbox "$SANDBOX")
   if [ -n "$CRD_COMPAT_REF" ]; then
     git -C "$WORK/code-generator" worktree add -q --detach "$WORK/crd-compat" "$CRD_COMPAT_REF"
-    make -C "$WORK/crd-compat" build-ack-generate
+    sandbox_dir "$WORK/crd-compat/bin"
+    (cd "$WORK/crd-compat" && "$SANDBOX" make build-ack-generate)
     args+=(--ack-generate "$WORK/crd-compat/bin/ack-generate" --crd-compat-ref "$CRD_COMPAT_REF"
       --crd-compat-rev "$(git -C "$WORK/crd-compat" rev-parse HEAD)")
   else

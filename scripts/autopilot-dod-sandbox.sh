@@ -3,6 +3,14 @@
 # tidy on the PR head) as an unprivileged uid, for the Dispatcher's
 # autopilot-dod job (ack-build-tools autopilot dod --build-sandbox).
 #
+# sdk-bump runs every build step through it too (autopilot-sdk-bump.sh
+# and ack-build-tools autopilot sdk-bump --build-sandbox), as
+# `autopilot-dod-sandbox.sh env <env...> <cmd>`, so that code nobody reviewed
+# for the run cannot read the token. This script only opens $PWD for
+# reading; ack-build-tools (root) opens the directories a step writes to the
+# sandbox's group first (sdkbump prepareDirs), never a repository's top
+# directory or its .git.
+#
 # Why (PR code must not be able to write the verdict): the
 # build check runs the PR's own code (tests, init functions, go:generate'd
 # helpers). In the dod job that is the same pod that then writes
