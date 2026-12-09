@@ -24,6 +24,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/aws-controllers-k8s/test-infra/prow/jobs/tools/cmd/command/autopilot/dispatcher"
 	"github.com/aws-controllers-k8s/test-infra/prow/jobs/tools/cmd/command/autopilot/issuefinder"
@@ -40,7 +42,7 @@ const (
 	maxFailureReasons = 3
 	maxExamples       = 3
 	maxListed         = 10
-	maxQueueAge       = 5
+	maxOldest         = 5
 )
 
 // stateOrder is the order states are listed in: the lifecycle.
@@ -49,6 +51,15 @@ var stateOrder = []ledger.State{
 	ledger.Running, ledger.Gating, ledger.RetryEnv, ledger.PRReady, ledger.HumanReview, ledger.Feedback,
 	ledger.MergeSoak, ledger.Stale, ledger.Merged, ledger.Released, ledger.Verified,
 	ledger.Done, ledger.Superseded, ledger.WontFix, ledger.Escalated,
+}
+
+// waitingOrder is the order the oldest items are listed in: the ones waiting
+// for a person first (ESCALATED is final for the state machine, but someone
+// has to act on it), then the rest of the non-terminal states.
+var waitingOrder = []ledger.State{
+	ledger.Escalated, ledger.HumanReview, ledger.Stale, ledger.PlanPending, ledger.Detected, ledger.Triaged,
+	ledger.Feedback, ledger.PRReady, ledger.RetryEnv, ledger.Gating, ledger.Running, ledger.Queued, ledger.Blocked,
+	ledger.MergeSoak, ledger.Merged, ledger.Released, ledger.Verified,
 }
 
 // Summary is what the command prints in one line.
@@ -224,9 +235,8 @@ func (r *report) firstVerdicts(w window) (pass, fail int) {
 }
 
 // reaped lists the runs dispatcher.ReapedToday counts (no verdict, or
-// stopped past the deadline), in w. ReapedBetween's
-// range is (from, to]; history times have whole seconds, so (From-1s,
-// To-1s] is [From, To).
+// stopped past the deadline), in w. ReapedBetween's range is (from, to];
+// history times have whole seconds, so (From-1s, To-1s] is [From, To).
 func (r *report) reaped(w window) []event {
 	byKey := map[string]*ledger.WorkItem{}
 	for _, it := range r.items {
@@ -291,20 +301,29 @@ func token(s string) string {
 	return s
 }
 
-// code puts ledger text in a code span: no backticks, no line breaks, at most
-// 160 characters. The ledger is written by jobs, but its text came from
-// issues and runs.
+// code puts ledger text in a code span: no backticks, no line breaks or
+// other control characters, no format characters (bidi overrides,
+// zero-width), valid UTF-8, at most 160 characters. The ledger is written by
+// jobs, but its text came from issues and runs.
 func code(s string) string {
 	s = strings.Map(func(r rune) rune {
-		if r == '`' || r < 0x20 || r == 0x7f {
+		if r == '`' || unicode.IsControl(r) || unicode.Is(unicode.Cf, r) || r == utf8.RuneError {
 			return '\''
 		}
 		return r
 	}, s)
-	if len(s) > 160 {
-		s = s[:157] + "..."
+	if rs := []rune(s); len(rs) > 160 {
+		s = string(rs[:157]) + "..."
 	}
 	return "`" + s + "`"
+}
+
+// cell is code(s) for a table cell, or "-" for nothing.
+func cell(s string) string {
+	if s == "" {
+		return "-"
+	}
+	return code(s)
 }
 
 func link(label, url string) string {
@@ -351,7 +370,12 @@ func Render(items map[string]*ledger.WorkItem, pol *policy.Policy, polErr error,
 	p("# ACK Autopilot health report %s\n\n", day)
 	p("Window: %s to %s (UTC); 7-day figures from %s.\n", ts(r.day.From), ts(r.day.To), ts(r.week.From))
 	p("Generated from the ledger's history alone: the same ledger and date give the same report.\n")
-	p("Oncall reads this daily.\n\n")
+	p("Written once a day to `autopilot/reports/` (oncall reads it; delivering it is not automated yet).\n\n")
+	p("Not in this report, because the ledger records only what changed:\n\n")
+	p("- Whether and how often the Dispatcher ran: a day with no ticks reads like a quiet day. Liveness is the `RunSucceeded` metric's missing-data alarm (with ledger writes on, also the age of the last `autopilot: dispatcher tick` commit).\n")
+	p("- Tick problems (unreadable run status, launch and abort errors, an unreadable inventory) and shadow launches, which change no state: the job log's `problem` and `launch` lines, and the `TickProblems` and `RunsStarted` metrics.\n")
+	p("- Spend per day: the `TokensSpent` and `E2ERuns` metrics.\n")
+	p("- A day whose next day had no tick that pushed: it has no report, and none is written later.\n\n")
 	switch {
 	case pol != nil:
 		sw := pol.Switches
@@ -377,21 +401,24 @@ func Render(items map[string]*ledger.WorkItem, pol *policy.Policy, polErr error,
 
 	p("## Summary\n\n")
 	p("| | 24 h | 7 d |\n|---|---|---|\n")
+	p("| GateFirstPassRate (the quality signal) | %s | %s |\n", rate(dayPass, dayPass+dayFail), rate(weekPass, weekPass+weekFail))
+	p("| Gate first pass / first fail | %d / %d | %d / %d |\n", dayPass, dayFail, weekPass, weekFail)
 	p("| Runs completed (pr_opened, pr_updated, completed_no_change) | %d | %d |\n", dayRuns.completed, weekRuns.completed)
 	p("| Runs failed (failed, needs_human, reaped) | %d | %d |\n", dayRuns.failed, weekRuns.failed)
 	p("| of which the infrastructure's (job errors, no verdict, back-off generations, ...) | %d | %d |\n", dayRuns.failedInfra, weekRuns.failedInfra)
 	p("| Runs WONT_FIX (excluded below) | %d | %d |\n", dayRuns.wontFix, weekRuns.wontFix)
-	p("| Failure rate: failed / (completed + failed) | %s | %s |\n",
+	p("| Runs without a result: failed / (completed + failed) | %s | %s |\n",
 		rate(dayRuns.failed, dayRuns.completed+dayRuns.failed), rate(weekRuns.failed, weekRuns.completed+weekRuns.failed))
-	p("| Run success: completed / (completed + failed) | %s | %s |\n",
+	p("| Runs that reported a result: completed / (completed + failed) | %s | %s |\n",
 		rate(dayRuns.completed, dayRuns.completed+dayRuns.failed), rate(weekRuns.completed, weekRuns.completed+weekRuns.failed))
-	p("| Gate first pass / first fail | %d / %d | %d / %d |\n", dayPass, dayFail, weekPass, weekFail)
-	p("| GateFirstPassRate | %s | %s |\n", rate(dayPass, dayPass+dayFail), rate(weekPass, weekPass+weekFail))
 	p("| Reaped runs (no verdict, or stopped past the deadline: RUN_OVERDUE) | %d | %d |\n", len(dayReaped), len(weekReaped))
 	p("| Moves into ESCALATED | %d | %d |\n", len(dayEsc), len(weekEsc))
 	p("| of which the infrastructure's (exhausted back-offs, GATE_ENV_EXHAUSTED, STATUS_UNREADABLE, ...) | %d | %d |\n", countInfra(dayEsc), countInfra(weekEsc))
 	p("| Gate environment retries (RETRY_ENV) / of which long back-offs (GATE_ENV_BACKOFF) | %d / %d | %d / %d |\n", dayEnv, dayEnvLong, weekEnv, weekEnvLong)
-	p("| Triage runs failed (TRIAGE_FAILED) / of which the infrastructure's | %d / %d | %d / %d |\n\n", dayTriage, dayTriageInfra, weekTriage, weekTriageInfra)
+	p("| Triage runs failed (TRIAGE_FAILED) / of which the infrastructure's | %d / %d | %d / %d |\n", dayTriage, dayTriageInfra, weekTriage, weekTriageInfra)
+	p("| Triage retries (`/autopilot triage retry`) | %d | %d |\n\n",
+		dispatcher.TriageRetries(items, r.day.From, r.day.To), dispatcher.TriageRetries(items, r.week.From, r.week.To))
+	p("A run counts as completed when it reported a result; its PR may still fail the gate, which the gate rows show. A RETRY requeue is a run without a result.\n\n")
 
 	p("## Items by state at %s\n\n", ts(r.day.To))
 	byState := map[ledger.State]int{}
@@ -515,31 +542,37 @@ func Render(items map[string]*ledger.WorkItem, pol *policy.Policy, polErr error,
 		listEvents(p, dayReaped, reasonOf)
 	}
 
-	p("## Queue age at %s\n\n", ts(r.day.To))
-	for _, s := range []ledger.State{ledger.Queued, ledger.Blocked} {
-		type waiting struct {
-			it    *ledger.WorkItem
-			since time.Time
+	p("## Oldest items per non-terminal state at %s\n\n", ts(r.day.To))
+	p("Waiting for a person first (ESCALATED, HUMAN_REVIEW), then the rest; at most %d per state.\n\n", maxOldest)
+	type waiting struct {
+		it    *ledger.WorkItem
+		since time.Time
+	}
+	byWait := map[ledger.State][]waiting{}
+	for _, it := range r.items {
+		if st, since, ok := stateAt(it, r.day.To); ok {
+			byWait[st] = append(byWait[st], waiting{it, since})
 		}
-		var ws []waiting
-		for _, it := range r.items {
-			if st, since, ok := stateAt(it, r.day.To); ok && st == s {
-				ws = append(ws, waiting{it, since})
-			}
-		}
-		slices.SortStableFunc(ws, func(a, b waiting) int { return a.since.Compare(b.since) })
-		p("Oldest %s (%d in total):\n\n", s, len(ws))
+	}
+	listed := false
+	for _, s := range waitingOrder {
+		ws := byWait[s]
 		if len(ws) == 0 {
-			p("None.\n\n")
 			continue
 		}
+		listed = true
+		slices.SortStableFunc(ws, func(a, b waiting) int { return a.since.Compare(b.since) })
+		p("%s (%d in total), oldest first:\n\n", s, len(ws))
 		for n, x := range ws {
-			if n == maxQueueAge {
+			if n == maxOldest {
 				break
 			}
 			p("- %s since %s %s\n", age(r.day.To.Sub(x.since)), ts(x.since), cite(x.it))
 		}
 		p("\n")
+	}
+	if !listed {
+		p("None.\n\n")
 	}
 
 	p("## Back-offs in the ledger now\n\n")
@@ -577,6 +610,20 @@ func Render(items map[string]*ledger.WorkItem, pol *policy.Policy, polErr error,
 		p("\n")
 	}
 
+	p("## Triage proposals\n\n")
+	p("TriageAcceptRate's inputs by mode, detector work and decision, over the items' triage logs as read, whatever the date (each keeps its last %d events): the record auto-accept will read, not a metric.\n\n", ledger.MaxTriageLog)
+	stats := dispatcher.TriageStats(items)
+	if len(stats) == 0 {
+		p("None.\n\n")
+	} else {
+		p("| Mode | Detector work | Decision | Proposed | Invalid | Accepted | Rejected | Overridden | Accept rate |\n|---|---|---|---|---|---|---|---|---|\n")
+		for _, st := range stats {
+			p("| %s | %s | %s | %d | %d | %d | %d | %d | %s |\n", cell(st.Mode), cell(st.Work), cell(st.Decision),
+				st.Proposed, st.Invalid, st.Accepted, st.Rejected, st.Overridden, rate(st.Accepted, st.Accepted+st.Rejected))
+		}
+		p("\n")
+	}
+
 	p("## Tokens and AWS e2e runs\n\n")
 	var tokDay, e2eDay, tokAll, e2eAll int64
 	ended := map[*ledger.WorkItem]bool{}
@@ -592,7 +639,7 @@ func Render(items map[string]*ledger.WorkItem, pol *policy.Policy, polErr error,
 			tokDay, e2eDay = tokDay+it.Usage.Tokens, e2eDay+int64(it.Usage.E2ERuns)
 		}
 	}
-	p("The ledger keeps each item's running totals (usage.tokens, usage.e2e_runs), not per-run times, so usage in the window is not derivable.\n\n")
+	p("The ledger keeps each item's running totals (usage.tokens, usage.e2e_runs), not per-run times, so usage in the window is not derivable here; the `TokensSpent` and `E2ERuns` metrics have it per tick.\n\n")
 	p("| | Tokens | AWS e2e runs |\n|---|---|---|\n")
 	p("| Totals of the %d item(s) with a run that ended in the window | %d | %d |\n", len(ended), tokDay, e2eDay)
 	p("| Totals of all items | %d | %d |\n\n", tokAll, e2eAll)

@@ -50,7 +50,8 @@ the deterministic part of the daily health report for the UTC day
 --date (default: yesterday) to --out (default: <ledger-dir>/reports/<date>.md).
 The same ledger and date always give the same report. --once does nothing when
 <ledger-dir>/reports/<date>.md already exists, so each day's file is written
-once. Prints one summary line.`,
+once. It only looks at that one day: a day the Dispatcher wrote no report for
+(no tick the day after) is not backfilled. Prints one summary line.`,
 	RunE: func(cmd *cobra.Command, _ []string) error {
 		return healthReport(healthReportOpts, time.Now().UTC(), cmd.OutOrStdout())
 	},

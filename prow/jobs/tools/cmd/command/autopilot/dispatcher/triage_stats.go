@@ -16,6 +16,7 @@ package dispatcher
 import (
 	"cmp"
 	"slices"
+	"time"
 
 	"github.com/aws-controllers-k8s/test-infra/prow/jobs/tools/cmd/command/autopilot/ledger"
 )
@@ -24,9 +25,11 @@ import (
 // and how maintainers answered them. Accepted/(Accepted+Rejected) is
 // TriageAcceptRate, which earns auto-accept per (mode, decision)
 // in a later phase; Invalid counts answers the firewall turned into
-// undecided (UntrustedInputRejected), for the metrics. The detector
-// work is in the key so not-generated gets its own
-// numbers.
+// undecided (UntrustedInputRejected). The dispatch command prints them
+// (triage-stat lines) and the health report tabulates them; they are not
+// published as metrics, since the split by (mode, decision) is what
+// auto-accept needs. The detector work is in the key so not-generated
+// gets its own numbers.
 type TriageStat struct {
 	Mode, Work, Decision                              string
 	Proposed, Invalid, Accepted, Rejected, Overridden int
@@ -34,6 +37,8 @@ type TriageStat struct {
 
 // TriageStats counts every item's triage log. Each proposal's last reply
 // counts once: a bare reject followed by a deciding reject is one rejection.
+// A retried event (/autopilot triage retry) is neither a proposal nor a
+// reply: TriageRetries counts it.
 func TriageStats(items map[string]*ledger.WorkItem) []TriageStat {
 	by := map[[3]string]*TriageStat{}
 	get := func(mode, work, decision string) *TriageStat {
@@ -81,4 +86,22 @@ func TriageStats(items map[string]*ledger.WorkItem) []TriageStat {
 		return cmp.Or(cmp.Compare(a.Mode, b.Mode), cmp.Compare(a.Work, b.Work), cmp.Compare(a.Decision, b.Decision))
 	})
 	return out
+}
+
+// TriageRetries counts the /autopilot triage retry events (ledger
+// TriageRetried) in the items' triage logs at or after from and before to.
+func TriageRetries(items map[string]*ledger.WorkItem, from, to time.Time) int {
+	n := 0
+	for _, w := range items {
+		if w.Triage == nil {
+			continue
+		}
+		for _, e := range w.Triage.Log {
+			t, err := time.Parse(time.RFC3339, e.TS)
+			if e.Event == ledger.TriageRetried && err == nil && !t.Before(from) && t.Before(to) {
+				n++
+			}
+		}
+	}
+	return n
 }

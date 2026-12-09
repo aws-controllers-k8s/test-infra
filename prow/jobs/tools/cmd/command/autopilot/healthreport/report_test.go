@@ -21,6 +21,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -128,7 +129,12 @@ func fixture() map[string]*ledger.WorkItem {
 	revived := fixtureItem("api-change|iam|User|spec:Mode|needs-config",
 		"2026-11-16T08:00:00Z DETECTED", "2026-11-17T08:00:00Z SUPERSEDED FINDING_GONE",
 		"2026-11-18T15:00:00Z DETECTED FINDING_RETURNED", "2026-11-18T15:30:00Z DETECTED TRIAGE_FAILED MODEL_CALL_FAILED")
-	revived.Triage = &ledger.Triage{Mode: "propose", Rounds: 1, NotBefore: "2026-11-19T15:30:00Z"}
+	revived.DetectorWork = "create-only"
+	revived.Triage = &ledger.Triage{Mode: "propose", Rounds: 1, NotBefore: "2026-11-19T15:30:00Z", Log: []ledger.TriageEvent{
+		{TS: "2026-11-16T09:00:00Z", Event: ledger.TriageProposed, LaunchID: "autopilot-m-g1-t1", Decision: ledger.DecisionFieldConfig},
+		{TS: "2026-11-16T10:00:00Z", Event: ledger.ReviewRejected, LaunchID: "autopilot-m-g1-t1", Decision: ledger.DecisionFieldConfig, Override: ledger.DecisionFieldHook},
+		{TS: "2026-11-18T15:10:00Z", Event: ledger.TriageRetried, LaunchID: "autopilot-m-g1-t2", By: "alice"},
+	}}
 	// An LLM lane's wont_fix goes to a person: a WONT_FIX run, escalated.
 	llmWontFix := fixtureItem("api-change|ec2|Subnet|spec:Ipv6|needs-config",
 		"2026-11-17T08:00:00Z DETECTED", "2026-11-17T08:00:00Z QUEUED TRIAGE_ACCEPTED",
@@ -202,7 +208,7 @@ func TestRenderEmptyLedger(t *testing.T) {
 	got, sum := Render(nil, nil, errors.New("policy/autopilot.yaml: no such file"), reportDate)
 	assert.Equal(t, Summary{Date: "2026-11-18"}, sum)
 	assert.Contains(t, got, "Policy: unreadable (`policy/autopilot.yaml: no such file`).")
-	assert.Contains(t, got, "| Failure rate: failed / (completed + failed) | n/a | n/a |")
+	assert.Contains(t, got, "| Runs without a result: failed / (completed + failed) | n/a | n/a |")
 	assert.Contains(t, got, "| total | 0 |")
 	assert.Contains(t, got, "Root causes: not generated (deterministic report only).")
 }
@@ -258,4 +264,28 @@ func TestClosedCompletedIsNotADismissal(t *testing.T) {
 	got, _ := Render(map[string]*ledger.WorkItem{completed.Key: completed, dismissed.Key: dismissed}, nil, nil, reportDate)
 	assert.Contains(t, got, "| Won't fix | 1 | 1 |")
 	assert.Contains(t, got, "| Closed as completed (issue closed, wont_fix:issue_closed_completed) | 1 | 1 |")
+}
+
+// TestCodeDropsFormatCharacters: a bidi override or a
+// zero-width character cannot reorder what a reader sees, and the cut is on
+// a rune boundary.
+func TestCodeDropsFormatCharacters(t *testing.T) {
+	assert.Equal(t, "`a'b'c'd`", code("a\u202Eb\u200Bc\u2066d"))
+	long := strings.Repeat("a", 156) + "é" + strings.Repeat("b", 10)
+	got := code(long)
+	assert.True(t, utf8.ValidString(got))
+	assert.Equal(t, "`"+strings.Repeat("a", 156)+"é...`", got)
+	assert.Equal(t, "`x'`", code("x\xff"))
+}
+
+// TestRenderListsOldItemsPerState: an item escalated days
+// before the window is still listed, with its age, ahead of the queue.
+func TestRenderListsOldItemsPerState(t *testing.T) {
+	got, _ := Render(fixture(), testPolicy(t), nil, reportDate)
+	esc := strings.Index(got, "ESCALATED (5 in total), oldest first:\n\n- 4d 22h since 2026-11-14T02:00:00Z ")
+	queued := strings.Index(got, "QUEUED (4 in total), oldest first:")
+	require.Positive(t, esc, got)
+	assert.Greater(t, queued, esc)
+	assert.Contains(t, got, "Not in this report, because the ledger records only what changed:")
+	assert.NotContains(t, got, "Oncall reads this daily")
 }
