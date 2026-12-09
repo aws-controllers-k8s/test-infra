@@ -146,7 +146,14 @@ mounts.
 
 ## Results are untrusted
 
-The agents share the pod and can write `agent-result.json`. The Dispatcher:
+The agents share the pod and can write `agent-result.json`. So can other
+jobs: every Prow pod role (deployment, postsubmit, presubmit, periodic,
+workflow-runner, build-workflow-runner in
+`flux/ack/charts/ack-pod-identity-roles/templates/prow-iam-roles.yaml`) has
+`s3:Put*` and `s3:DeleteObject` on the whole logs bucket, so a presubmit
+running PR code could overwrite a run's result before the next tick. The
+identity fields are not secret (the launch id is the job name, the work item
+its hash). The Dispatcher:
 - reads at most 64 KiB (`dispatcher.MaxResultBytes`), from one key shape;
 - requires the file's `work_item`, `prow_job_id` and `workflow` to be the
   job's;
@@ -163,9 +170,16 @@ The agents share the pod and can write `agent-result.json`. The Dispatcher:
   newer schema escalates as `RESULT_SCHEMA_UNSUPPORTED`;
 - keeps only token-shaped reasons and PR links in the item's repo.
 
-Residual: an agent can still make a failed run look like a different failure,
-or send an item to a person early. The gate-agreement record and
-the ledger's `links.pr` (not trailers) are the checks after that.
+Residual: an agent, or any job that can write the bucket, can still make a
+failed run look like a different failure, send an item to a person early, or
+name another PR in the item's repo. A forged `pr_opened` reaches only
+HUMAN_REVIEW, where a person looks at the PR. Before any gate acts on that PR,
+autopilot-lifecycle (#1235) checks it through the GitHub API: author is the
+lane's login, head branch is the item's, and the body's `Work-Item:` trailer is
+the item's key hash. Signing results (as the dod verdict is), or an IAM Deny on
+the result keys for every role but the job's own uploader, is the Phase 2 item.
+The gate-agreement record and the ledger's `links.pr` are the checks
+after that.
 
 ## Launch ids are used once
 
