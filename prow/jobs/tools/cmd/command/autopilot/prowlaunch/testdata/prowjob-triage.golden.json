@@ -100,7 +100,7 @@
               "value": "triage"
             }
           ],
-          "image": "registry.example/prow:add-resource-0.0.34",
+          "image": "registry.example/prow:add-resource-0.0.35",
           "name": "workflow-runner",
           "resources": {
             "limits": {
