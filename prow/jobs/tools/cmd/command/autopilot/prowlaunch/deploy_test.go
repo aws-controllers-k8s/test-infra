@@ -120,7 +120,11 @@ func TestPodIdentityIsNarrow(t *testing.T) {
 	assert.NotContains(t, s, "secret:ack/prow/*")
 	for _, job := range Allowed {
 		assert.Contains(t, s, "/logs/"+job+"/*/artifacts/agent-result.json")
+		assert.Contains(t, s, `"logs/`+job+`/*"`, "ListBucket on the job's prefix, so a missing result is a 404")
 	}
+	// ListBucket only under the result prefixes, never the whole bucket.
+	assert.Equal(t, 1, strings.Count(s, `"s3:ListBucket"`))
+	assert.Contains(t, s, `"s3:prefix": [`)
 }
 
 // TestNothingDeploysThisDirectory: the manifests are applied by a human, so

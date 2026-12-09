@@ -18,7 +18,7 @@ Nothing in this directory is deployed by Argo CD or Flux
 | The Dispatcher logs the runs it would start (shadow launcher) | It creates ProwJobs in `prow`: `agent-workflow-add-field` (config-only lane, at most 2 at once) and `autopilot-sdk-bump` (SDK-bump lane and `--mode refresh`) |
 | Runs as `periodic-service-account` | Runs as `autopilot-dispatcher` (test-pods) with the Role in `rbac.yaml` and the AWS role in `pod-identity.yaml` |
 | No cluster API calls | `create`, `get`, `list`, `patch` on `prowjobs` in `prow` |
-| No result reads | One S3 GET per finished run: `logs/<job>/<build id>/artifacts/agent-result.json`, at most 64 KiB |
+| No result reads | One S3 GET per finished run: `logs/<job>/<build id>/artifacts/agent-result.json`, at most 64 KiB; `s3:ListBucket` only under the two jobs' `logs/<job>/` prefixes, so a missing result is a 404 and a 403 is an error (a wrong role or bucket never reads as "the run wrote nothing") |
 
 No listener is opened anywhere: the Dispatcher is a client of the Kubernetes
 API (pod ServiceAccount token, cluster CA, no proxy) and of S3 (SigV4 with the
@@ -215,6 +215,7 @@ All PRs stay human-merge (Phases 1-4); the org rulesets make that a control.
 - [ ] ack-private PR: `launcher: prow`, `services:` reduced to one low-risk service first.
 - [ ] Before `AUTOPILOT_SDK_BUMP_WRITE_ENABLED: "true"`: sdk-bump's build steps (regeneration, `go get`, `go mod tidy`, attribution-gen, crd-compat-check, the dod build check) run as the sandbox user with a clean environment, and only the root process holds the token (autopilot-lifecycle).
 - [ ] Before `AUTOPILOT_SDK_BUMP_WRITE_ENABLED: "true"`: sdk-bump has its own fine-grained token (Contents and Pull requests on the controller repos only; org admin), so a stolen token is bounded by GitHub, not by the binary.
+- [ ] After the first finished run: the next tick reads its `agent-result.json` with the new role (no `problem` line for it), and a GET of a key that does not exist under `logs/autopilot-sdk-bump/` answers 404, not 403 (the `s3:prefix` condition on `s3:ListBucket`). If staging shows 403, drop the condition (ListBucket on the bucket shows only key names Deck already serves).
 - [ ] After the first runs: check the Dispatcher's own logs upload (`OwnLogs` in `pod-identity.yaml` is the minimum Prow needs; widen only inside `logs/autopilot-dispatch/`).
 
 ## Rollback

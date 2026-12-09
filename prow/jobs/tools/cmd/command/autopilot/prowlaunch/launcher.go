@@ -130,7 +130,9 @@ func (l *Launcher) Status(ctx context.Context, id string) (dispatcher.Status, er
 		st.Problem = dispatcher.ProblemResultTooLarge
 		return st, nil
 	case err != nil:
-		// Transient (network, credentials): the next tick reads it again.
+		// Network, credentials or a 403 (a wrong role or bucket): the next
+		// tick reads it again, and reconcile escalates STATUS_UNREADABLE once
+		// the claim's deadline, grace and 2h have passed.
 		return dispatcher.Status{}, err
 	}
 	rr, err := dispatcher.ParseResult(data, workItem)
