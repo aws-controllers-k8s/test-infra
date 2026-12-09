@@ -69,8 +69,9 @@ namespace; no ClusterRole.
   `envFrom`, credential secrets in the decoration config, or other utility
   images; extra_refs only `main` of four org repos; only the annotations
   `Build` sets (Prow copies a job's annotations to its pod, so no AppArmor,
-  seccomp or other pod annotation), with `karpenter.sh/do-not-disrupt: "true"`
-  only on `autopilot-sdk-bump`. UPDATE: only an abort of a
+  seccomp or other pod annotation), with `karpenter.sh/do-not-disrupt` only as
+  `"true"` (both jobs carry it: API-made jobs miss Prow's
+  `default_decoration_configs`, and agent-plugin's generator sets it too). UPDATE: only an abort of a
   job it made (spec, labels and annotations unchanged, state `aborted`).
   `prowlaunch.TestAdmissionPolicyAllowsWhatBuildMakes` fails when `Build`
   gains an annotation or secret volume the policy does not name.
@@ -196,7 +197,7 @@ apart, so the time to stop everything is one tick after the switch merges.
 
 | Lane | At once | Per day | Each run can |
 |---|---|---|---|
-| config-only (add-field) | 2 | bounded by caps and `max_runs_per_item` | 5 h privileged e2e pod on the build cluster; push to the ack-agent fork; open a PR (human-merge); real-AWS e2e in the agent test account |
+| config-only (add-field) | 2 | bounded by caps and `max_runs_per_item` | 5 h privileged e2e pod on the build cluster, not evicted by Karpenter (`do-not-disrupt`); push to the ack-agent fork; open a PR (human-merge); real-AWS e2e in the agent test account |
 | SDK-bump | 1 per repo | 5 (`max_sdk_bump_launches_per_day`) | 3 h on 8 CPU / 8 Gi, not evicted by Karpenter (`do-not-disrupt`); push `autopilot/<svc>/sdk-bump` with ack-bot's token; open a draft PR |
 | sdk-bump refresh | one per change of a bump's dependents | small | edit the bump PR's body, labels, status and draft state |
 

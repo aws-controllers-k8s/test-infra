@@ -165,14 +165,15 @@ func TestBuildAddsTheDispatcherLabels(t *testing.T) {
 // it, its grace period, and the github-token-censor secret volume, mode 0400
 // (Prow's sidecar censors only secret volumes, not the CSI mount at
 // /etc/github).
-// add-field stays exactly agent-plugin's job (its golden).
+// add-field stays exactly agent-plugin's job (its golden), which Karpenter
+// may not evict either.
 func TestSDKBumpMatchesThePeriodic(t *testing.T) {
 	var bump, field ProwJob
 	require.NoError(t, json.Unmarshal(buildJSON(t, goldenSDKBump), &bump))
 	require.NoError(t, json.Unmarshal(buildJSON(t, goldenAddField), &field))
 
 	assert.Equal(t, "true", bump.Metadata.Annotations[AnnotationDoNotDisrupt])
-	assert.NotContains(t, field.Metadata.Annotations, AnnotationDoNotDisrupt)
+	assert.Equal(t, "true", field.Metadata.Annotations[AnnotationDoNotDisrupt])
 	assert.Equal(t, "10m0s", bump.Spec.DecorationConfig.GracePeriod)
 	assert.Equal(t, "15m0s", field.Spec.DecorationConfig.GracePeriod)
 

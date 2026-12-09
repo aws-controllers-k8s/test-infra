@@ -116,10 +116,12 @@ type podShape struct {
 	CensorSecret string
 }
 
-// agentPod is agent-plugin's pod (pkg/prowjob CreateWorkflowProwJob).
+// agentPod is agent-plugin's pod (pkg/prowjob CreateWorkflowProwJob), which
+// is also annotated karpenter.sh/do-not-disrupt.
 var agentPod = podShape{
 	Cluster: "build", ServiceAccount: "workflow-runner",
 	SecretsVolume: "agent-secrets", SecretProviderClass: "agent-secrets", SecretsMount: "/mnt/secrets-store",
+	DoNotDisrupt: true,
 }
 
 // Vars resolve the ${TOKEN}s in agent-workflows.yaml and images_config.yaml.
