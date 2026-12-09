@@ -750,3 +750,21 @@ func TestGatePassNeedingJudgementIsNotWouldMerge(t *testing.T) {
 		})
 	}
 }
+
+// TestGateEscalatesAnInvalidDodLaunch: a dod request the launcher calls
+// invalid (#1233's ErrLaunchInvalid) escalates INVALID_LAUNCH_ARGS at once
+// instead of failing the same way every tick until the gate stalls.
+func TestGateEscalatesAnInvalidDodLaunch(t *testing.T) {
+	w := gating(running(early(item(fieldKey, "config-only", ledger.Queued)), "2026-11-12T07:00:00Z", 1, 3))
+	gh := newFakeGH()
+	gh.prs[7] = openPR("ack-agent")
+	l := &fakeLauncher{launchErr: fmt.Errorf("arg head-sha: %w", ErrLaunchInvalid)}
+	e := testEnv(gh, l, true)
+	items := ledgerOf(w)
+	problems := gate(context.Background(), items, e)
+	require.Len(t, problems, 1)
+	assert.Contains(t, problems[0], "escalated "+ReasonInvalidLaunchArgs)
+	assert.Equal(t, ledger.Escalated, w.State)
+	assert.Equal(t, ReasonInvalidLaunchArgs, last(w).Reason)
+	assertLints(t, items)
+}

@@ -319,6 +319,12 @@ func launchGate(ctx context.Context, w *ledger.WorkItem, pr PR, e prEnv, reason 
 		// for another head: burn the id, so the next tick asks for the next.
 		w.Links.ProwJobs = append(w.Links.ProwJobs, id)
 		return err
+	} else if errors.Is(err, ErrLaunchInvalid) && !e.l.Shadow() {
+		// The same request fails the same way every tick (#1233): a person
+		// looks at the item instead.
+		abortClaim(ctx, w, e)
+		finish(w, ledger.Escalated, e.ts, ReasonInvalidLaunchArgs, &ledger.Verdict{Outcome: OutcomeNeedsHuman, Reason: ReasonInvalidLaunchArgs})
+		return fmt.Errorf("%w; escalated %s", err, ReasonInvalidLaunchArgs)
 	} else if err != nil {
 		return err
 	}
