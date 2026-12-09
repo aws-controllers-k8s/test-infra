@@ -14,6 +14,7 @@
 package dispatcher
 
 import (
+	"strings"
 	"time"
 
 	"github.com/aws-controllers-k8s/test-infra/prow/jobs/tools/cmd/command/autopilot/ledger"
@@ -23,11 +24,13 @@ import (
 // day.
 const ReapedAlarmThreshold = 2
 
-// ReapedToday counts runs reaped with no verdict (INFRA_NO_VERDICT, the
-// reaper) in the 24 hours before now: retried ones (history reason
-// "RETRY INFRA_NO_VERDICT") and the ones that exhausted the item's attempts.
-// The dispatch command prints an alarm line above ReapedAlarmThreshold and
-// publishes the count as WorkItemsReapedToday.
+// ReapedToday counts the runs the reaper had to end in the 24
+// hours before now: runs that ended with no verdict (INFRA_NO_VERDICT),
+// whether retried ("RETRY INFRA_NO_VERDICT"), requeued in a new generation
+// ("NEW_GENERATION <n> INFRA_NO_VERDICT") or out of attempts, and live runs
+// stopped past their deadline (RUN_OVERDUE). The dispatch command prints an
+// alarm line above ReapedAlarmThreshold and publishes the count as
+// WorkItemsReapedToday.
 func ReapedToday(items map[string]*ledger.WorkItem, now time.Time) int {
 	return len(ReapedBetween(items, now.Add(-24*time.Hour), now))
 }
@@ -49,7 +52,9 @@ func ReapedBetween(items map[string]*ledger.WorkItem, from, to time.Time) []Reap
 				continue
 			}
 			switch {
-			case h.Reason == "RETRY INFRA_NO_VERDICT":
+			case h.Reason == "RETRY INFRA_NO_VERDICT", h.Reason == "RUN_OVERDUE":
+				out = append(out, Reap{Key: k, Index: i})
+			case strings.HasPrefix(h.Reason, newGenerationReason+" ") && strings.HasSuffix(h.Reason, " INFRA_NO_VERDICT"):
 				out = append(out, Reap{Key: k, Index: i})
 			case h.Reason == "ATTEMPTS_EXHAUSTED" && i == len(w.History)-1 && w.Verdict != nil && w.Verdict.Reason == "INFRA_NO_VERDICT":
 				out = append(out, Reap{Key: k, Index: i})

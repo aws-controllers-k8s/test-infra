@@ -223,7 +223,8 @@ func (r *report) firstVerdicts(w window) (pass, fail int) {
 	return pass, fail
 }
 
-// reaped lists the runs dispatcher.ReapedToday counts, in w. ReapedBetween's
+// reaped lists the runs dispatcher.ReapedToday counts (no verdict, or
+// stopped past the deadline), in w. ReapedBetween's
 // range is (from, to]; history times have whole seconds, so (From-1s,
 // To-1s] is [From, To).
 func (r *report) reaped(w window) []event {
@@ -386,7 +387,7 @@ func Render(items map[string]*ledger.WorkItem, pol *policy.Policy, polErr error,
 		rate(dayRuns.completed, dayRuns.completed+dayRuns.failed), rate(weekRuns.completed, weekRuns.completed+weekRuns.failed))
 	p("| Gate first pass / first fail | %d / %d | %d / %d |\n", dayPass, dayFail, weekPass, weekFail)
 	p("| GateFirstPassRate | %s | %s |\n", rate(dayPass, dayPass+dayFail), rate(weekPass, weekPass+weekFail))
-	p("| Reaped runs (INFRA_NO_VERDICT) | %d | %d |\n", len(dayReaped), len(weekReaped))
+	p("| Reaped runs (no verdict, or stopped past the deadline: RUN_OVERDUE) | %d | %d |\n", len(dayReaped), len(weekReaped))
 	p("| Moves into ESCALATED | %d | %d |\n", len(dayEsc), len(weekEsc))
 	p("| of which the infrastructure's (exhausted back-offs, GATE_ENV_EXHAUSTED, STATUS_UNREADABLE, ...) | %d | %d |\n", countInfra(dayEsc), countInfra(weekEsc))
 	p("| Gate environment retries (RETRY_ENV) / of which long back-offs (GATE_ENV_BACKOFF) | %d / %d | %d / %d |\n", dayEnv, dayEnvLong, weekEnv, weekEnvLong)
