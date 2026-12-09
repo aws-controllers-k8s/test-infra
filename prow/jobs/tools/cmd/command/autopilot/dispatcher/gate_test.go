@@ -38,7 +38,7 @@ func bumpGating(t *testing.T, status dod.Status, reclassify string, reasons ...s
 	w := gating(running(item(bumpKey, "SDK-bump", ledger.Queued), "2026-11-12T08:30:00Z", 1, 3))
 	v := verdictFor(t, w, status, reclassify, reasons...)
 	gh := newFakeGH()
-	pr := openPR("ack-bot")
+	pr := openPR(w, "ack-bot")
 	pr.Body = "card\n\nWork-Item: " + w.KeyHash + "\n" + dod.Trailer(v)
 	gh.prs[7] = pr
 	l := gateLauncher{fakeLauncher: &fakeLauncher{statuses: map[string]Status{}}, verdicts: map[string][]byte{w.Claim.LaunchID: v}, sigs: map[string][]byte{}}
@@ -252,7 +252,7 @@ func at(e prEnv, t time.Time) prEnv {
 func TestGateAddFieldLaunchesDodThenPasses(t *testing.T) {
 	w := gating(running(item(fieldKey, "config-only", ledger.Queued), "2026-11-12T08:30:00Z", 1, 3))
 	gh := newFakeGH()
-	gh.prs[7] = openPR("ack-agent")
+	gh.prs[7] = openPR(w, "ack-agent")
 	l := gateLauncher{fakeLauncher: &fakeLauncher{statuses: map[string]Status{}}, verdicts: map[string][]byte{}, sigs: map[string][]byte{}}
 	items := ledgerOf(w)
 	e := testEnv(gh, l, true)
@@ -286,7 +286,7 @@ func TestGateNewResourceStaysDraft(t *testing.T) {
 	w.AutonomyLevel = "draft"
 	w = gating(running(w, "2026-11-12T08:30:00Z", 1, 3))
 	gh := newFakeGH()
-	gh.prs[7] = openPR("ack-agent")
+	gh.prs[7] = openPR(w, "ack-agent")
 	l := gateLauncher{fakeLauncher: &fakeLauncher{statuses: map[string]Status{}}, verdicts: map[string][]byte{}, sigs: map[string][]byte{}}
 	e := testEnv(gh, l, true)
 	gate(context.Background(), ledgerOf(w), e)
@@ -313,7 +313,7 @@ func editVerdict(t *testing.T, w *ledger.WorkItem, gh *fakeGH, l gateLauncher, e
 	b := reVerdict(t, l.verdicts[w.Claim.LaunchID], edit)
 	l.verdicts[w.Claim.LaunchID] = b
 	p := gh.prs[7]
-	p.Body = "card\n\n" + dod.Trailer(b)
+	p.Body = "card\n\nWork-Item: " + w.KeyHash + "\n" + dod.Trailer(b)
 	gh.prs[7] = p
 }
 
@@ -328,14 +328,31 @@ func TestGateRejectsWhatItCannotTrust(t *testing.T) {
 			p.Author = "mallory"
 			gh.prs[7] = p
 		}, ledger.Escalated, "PR_AUTHOR_MISMATCH"},
-		"trailer for other bytes": {func(_ *ledger.WorkItem, gh *fakeGH, _ gateLauncher) {
+		// links.pr comes from a result file anyone with bucket write
+		// could forge; the PR itself must be the lane's for this item.
+		"another head branch": {func(_ *ledger.WorkItem, gh *fakeGH, _ gateLauncher) {
 			p := gh.prs[7]
-			p.Body = "card\n\nGate-Verdict: sha256:0000"
+			p.HeadRef = "autopilot/iam/sdk-bump"
+			gh.prs[7] = p
+		}, ledger.Escalated, "PR_IDENTITY_MISMATCH"},
+		"no Work-Item trailer": {func(_ *ledger.WorkItem, gh *fakeGH, l gateLauncher) {
+			p := gh.prs[7]
+			p.Body = strings.Replace(p.Body, "Work-Item:", "Work-Item-Was:", 1)
+			gh.prs[7] = p
+		}, ledger.Escalated, "PR_IDENTITY_MISMATCH"},
+		"another item's Work-Item": {func(_ *ledger.WorkItem, gh *fakeGH, _ gateLauncher) {
+			p := gh.prs[7]
+			p.Body = "card\n\nWork-Item: " + ledger.KeyHash(fieldKey) + "\n"
+			gh.prs[7] = p
+		}, ledger.Escalated, "PR_IDENTITY_MISMATCH"},
+		"trailer for other bytes": {func(w *ledger.WorkItem, gh *fakeGH, _ gateLauncher) {
+			p := gh.prs[7]
+			p.Body = "card\n\nWork-Item: " + w.KeyHash + "\nGate-Verdict: sha256:0000"
 			gh.prs[7] = p
 		}, ledger.RetryEnv, "GATE_VERIFY_FAILED"},
-		"no trailer": {func(_ *ledger.WorkItem, gh *fakeGH, _ gateLauncher) {
+		"no trailer": {func(w *ledger.WorkItem, gh *fakeGH, _ gateLauncher) {
 			p := gh.prs[7]
-			p.Body = "card"
+			p.Body = "card\n\nWork-Item: " + w.KeyHash
 			gh.prs[7] = p
 		}, ledger.RetryEnv, "GATE_TRAILER_MISSING"},
 		"head has another tree": {func(_ *ledger.WorkItem, gh *fakeGH, _ gateLauncher) {
@@ -373,7 +390,7 @@ func TestGateRejectsWhatItCannotTrust(t *testing.T) {
 			v := verdictFor(t, other, dod.StatusPass, "")
 			l.verdicts[w.Claim.LaunchID] = v
 			p := gh.prs[7]
-			p.Body = "card\n\n" + dod.Trailer(v)
+			p.Body = "card\n\nWork-Item: " + w.KeyHash + "\n" + dod.Trailer(v)
 			gh.prs[7] = p
 		}, ledger.Escalated, "GATE_VERDICT_FOR_OTHER_ITEM"},
 	} {
@@ -393,7 +410,7 @@ func TestGateRejectsWhatItCannotTrust(t *testing.T) {
 func TestGateRegatesWhenTheHeadMovedDuringTheJob(t *testing.T) {
 	w := gating(running(item(fieldKey, "config-only", ledger.Queued), "2026-11-12T08:30:00Z", 1, 3))
 	gh := newFakeGH()
-	gh.prs[7] = openPR("ack-agent")
+	gh.prs[7] = openPR(w, "ack-agent")
 	l := gateLauncher{fakeLauncher: &fakeLauncher{statuses: map[string]Status{}}, verdicts: map[string][]byte{}, sigs: map[string][]byte{}}
 	e := testEnv(gh, l, true)
 	gate(context.Background(), ledgerOf(w), e)
@@ -414,7 +431,7 @@ func TestGateRegatesWhenTheHeadMovedDuringTheJob(t *testing.T) {
 func TestGateShadowLauncherChangesNothing(t *testing.T) {
 	w := gating(running(item(fieldKey, "config-only", ledger.Queued), "2026-11-12T08:30:00Z", 1, 3))
 	gh := newFakeGH()
-	gh.prs[7] = openPR("ack-agent")
+	gh.prs[7] = openPR(w, "ack-agent")
 	before := len(w.History)
 	gate(context.Background(), ledgerOf(w), testEnv(gh, &ShadowLauncher{}, true))
 	assert.Equal(t, ledger.Gating, w.State)
@@ -441,7 +458,7 @@ func TestGateLaunchesWaitWhilePaused(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			w := gating(running(item(fieldKey, "config-only", ledger.Queued), "2026-11-12T08:30:00Z", 1, 3))
 			gh := newFakeGH()
-			gh.prs[7] = openPR("ack-agent")
+			gh.prs[7] = openPR(w, "ack-agent")
 			l := gateLauncher{fakeLauncher: &fakeLauncher{statuses: map[string]Status{}}}
 			e := testEnv(gh, l, true)
 			edit(&e)
@@ -497,7 +514,7 @@ func TestGateStallClockStopsWhileHeld(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			w := gating(running(early(item(fieldKey, "config-only", ledger.Queued)), "2026-11-12T07:00:00Z", 1, 3))
 			gh := newFakeGH()
-			gh.prs[7] = openPR("ack-agent")
+			gh.prs[7] = openPR(w, "ack-agent")
 			l := &fakeLauncher{}
 			e := testEnv(gh, l, true)
 			on := e.sw
@@ -556,7 +573,7 @@ func TestGateStallClockStopsWhileHeld(t *testing.T) {
 func TestGateBurnsATakenDodID(t *testing.T) {
 	w := gating(running(early(item(fieldKey, "config-only", ledger.Queued)), "2026-11-12T07:00:00Z", 1, 3))
 	gh := newFakeGH()
-	gh.prs[7] = openPR("ack-agent")
+	gh.prs[7] = openPR(w, "ack-agent")
 	l := &fakeLauncher{launchErr: fmt.Errorf("ProwJob x exists: %w", ErrLaunchIDTaken)}
 	e := testEnv(gh, l, true)
 	taken, _ := nextDodID(w)
@@ -635,7 +652,7 @@ func TestGatePassOnAReadyPRSaysAlreadyReady(t *testing.T) {
 func TestGateHeadMovedBeforeTheVerdictChargesNoEnvRetry(t *testing.T) {
 	w := gating(running(item(fieldKey, "config-only", ledger.Queued), "2026-11-12T08:30:00Z", 1, 3))
 	gh := newFakeGH()
-	gh.prs[7] = openPR("ack-agent")
+	gh.prs[7] = openPR(w, "ack-agent")
 	l := gateLauncher{fakeLauncher: &fakeLauncher{statuses: map[string]Status{}}, verdicts: map[string][]byte{}, sigs: map[string][]byte{}}
 	e := testEnv(gh, l, true)
 	gate(context.Background(), ledgerOf(w), e)
@@ -661,7 +678,7 @@ func dodGating(t *testing.T) (*ledger.WorkItem, *fakeGH, gateLauncher, prEnv, st
 	t.Helper()
 	w := gating(running(item(fieldKey, "config-only", ledger.Queued), "2026-11-12T08:30:00Z", 1, 3))
 	gh := newFakeGH()
-	gh.prs[7] = openPR("ack-agent")
+	gh.prs[7] = openPR(w, "ack-agent")
 	l := gateLauncher{fakeLauncher: &fakeLauncher{statuses: map[string]Status{}}, verdicts: map[string][]byte{}, sigs: map[string][]byte{}}
 	e := testEnv(gh, l, true)
 	gate(context.Background(), ledgerOf(w), e)
@@ -742,7 +759,7 @@ func TestGateSDKBumpNeedsNoSignature(t *testing.T) {
 func TestGateDodVerdictForAnotherHead(t *testing.T) {
 	w := gating(running(item(fieldKey, "config-only", ledger.Queued), "2026-11-12T08:30:00Z", 1, 3))
 	gh := newFakeGH()
-	gh.prs[7] = openPR("ack-agent")
+	gh.prs[7] = openPR(w, "ack-agent")
 	l := gateLauncher{fakeLauncher: &fakeLauncher{statuses: map[string]Status{}}, verdicts: map[string][]byte{}, sigs: map[string][]byte{}}
 	e := testEnv(gh, l, true)
 	items := ledgerOf(w)
@@ -800,7 +817,7 @@ func TestGatePassNeedingJudgementIsNotWouldMerge(t *testing.T) {
 func TestGateEscalatesAnInvalidDodLaunch(t *testing.T) {
 	w := gating(running(early(item(fieldKey, "config-only", ledger.Queued)), "2026-11-12T07:00:00Z", 1, 3))
 	gh := newFakeGH()
-	gh.prs[7] = openPR("ack-agent")
+	gh.prs[7] = openPR(w, "ack-agent")
 	l := &fakeLauncher{launchErr: fmt.Errorf("arg head-sha: %w", ErrLaunchInvalid)}
 	e := testEnv(gh, l, true)
 	items := ledgerOf(w)
@@ -810,4 +827,21 @@ func TestGateEscalatesAnInvalidDodLaunch(t *testing.T) {
 	assert.Equal(t, ledger.Escalated, w.State)
 	assert.Equal(t, ReasonInvalidLaunchArgs, last(w).Reason)
 	assertLints(t, items)
+}
+
+// TestLaneBranch: the head branches prow-job.sh and sdk-bump push.
+func TestLaneBranch(t *testing.T) {
+	f := item(fieldKey, "config-only", ledger.Queued)
+	f.Resource, f.FieldPath = "Bucket", "Logging.Prefix"
+	r := item("api-change|s3|Widget|new-resource", "new-resource", ledger.Queued)
+	r.Resource = "Widget"
+	assert.Equal(t, "s3-add-Bucket-Logging.Prefix", laneBranch(f))
+	assert.Equal(t, "s3-add-Widget", laneBranch(r))
+	assert.Equal(t, "autopilot/s3/sdk-bump", laneBranch(item(bumpKey, "SDK-bump", ledger.Queued)))
+	assert.Empty(t, laneBranch(item(fieldKey, "observe-only", ledger.Queued)))
+
+	pr := openPR(f, "ack-agent")
+	assert.True(t, prIdentity(f, pr))
+	pr.Body = "Work-Item: " + f.KeyHash + "x\n"
+	assert.False(t, prIdentity(f, pr), "the whole line must match")
 }

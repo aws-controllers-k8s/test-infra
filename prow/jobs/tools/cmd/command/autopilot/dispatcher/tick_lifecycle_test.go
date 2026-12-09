@@ -39,8 +39,8 @@ func TestTickLifecycle(t *testing.T) {
 
 	v := verdictFor(t, bump, dod.StatusPass, "")
 	gh := newFakeGH()
-	pr := openPR("ack-bot")
-	pr.Body = "card\n\n" + dod.Trailer(v)
+	pr := openPR(bump, "ack-bot")
+	pr.Body = "card\n\nWork-Item: " + bump.KeyHash + "\n" + dod.Trailer(v)
 	gh.prs[7] = pr
 	run := bump.Claim.LaunchID
 	l := gateLauncher{fakeLauncher: &fakeLauncher{statuses: map[string]Status{
@@ -90,8 +90,8 @@ func TestTickDryRunMarksNothingReady(t *testing.T) {
 	bump := running(item(bumpKey, "SDK-bump", ledger.Queued), "2026-11-12T08:30:00Z", 1, 3)
 	v := verdictFor(t, bump, dod.StatusPass, "")
 	gh := newFakeGH()
-	pr := openPR("ack-bot")
-	pr.Body = "card\n\n" + dod.Trailer(v)
+	pr := openPR(bump, "ack-bot")
+	pr.Body = "card\n\nWork-Item: " + bump.KeyHash + "\n" + dod.Trailer(v)
 	gh.prs[7] = pr
 	run := bump.Claim.LaunchID
 	l := gateLauncher{fakeLauncher: &fakeLauncher{statuses: map[string]Status{
@@ -112,7 +112,7 @@ func TestTickReportsDodLaunches(t *testing.T) {
 	field := running(item(fieldKey, "config-only", ledger.Queued), "2026-11-12T08:30:00Z", 1, 3)
 	field.Resource, field.FieldPath = "Bucket", "Mode"
 	gh := newFakeGH()
-	gh.prs[7] = openPR("ack-agent")
+	gh.prs[7] = openPR(field, "ack-agent")
 	run := field.Claim.LaunchID
 	l := gateLauncher{fakeLauncher: &fakeLauncher{statuses: map[string]Status{
 		run: *finishedAs(JobSucceeded, "pr_opened", "", s3PR),
@@ -132,7 +132,7 @@ func TestTickTrustsTheConfiguredDodKey(t *testing.T) {
 	field := gating(running(item(fieldKey, "config-only", ledger.Queued), "2026-11-12T08:30:00Z", 1, 3))
 	field.Resource, field.FieldPath = "Bucket", "Mode"
 	gh := newFakeGH()
-	gh.prs[7] = openPR("ack-agent")
+	gh.prs[7] = openPR(field, "ack-agent")
 	l := gateLauncher{fakeLauncher: &fakeLauncher{statuses: map[string]Status{}}, verdicts: map[string][]byte{}, sigs: map[string][]byte{}}
 	cfg := Config{Now: now, Policy: &p, Launcher: l, GitHub: gh, PRWriter: gh, Team: map[string]bool{"alice": true},
 		PRAuthors: map[string]string{"sdk-bump": "ack-bot", "add-field": "ack-agent"}, BotLogins: []string{"ack-bot", "ack-agent"}}
@@ -155,4 +155,39 @@ func TestTickTrustsTheConfiguredDodKey(t *testing.T) {
 	assert.Empty(t, res.Problems)
 	assert.Equal(t, ledger.HumanReview, field.State)
 	assertLints(t, items)
+}
+
+// TestTickUnlinkedBumpNoChangeChecksTheBranch: a first sdk-bump run that
+// says it changed nothing goes to DONE only when no PR is open from
+// autopilot/<svc>/sdk-bump; with one, a person looks (NO_CHANGE_PR_OPEN).
+func TestTickUnlinkedBumpNoChangeChecksTheBranch(t *testing.T) {
+	for name, tc := range map[string]struct {
+		open   []PR
+		reason string
+		state  ledger.State
+	}{
+		"no PR open":            {nil, "ALREADY_AT_TARGET", ledger.Done},
+		"another branch":        {[]PR{{Number: 3, HeadRef: "ack-bot/rt-v0.68.0"}}, "ALREADY_AT_TARGET", ledger.Done},
+		"the bump's branch":     {[]PR{{Number: 3, HeadRef: "autopilot/s3/sdk-bump"}}, "ALREADY_AT_TARGET", ledger.Escalated},
+		"a newer bump names it": {[]PR{{Number: 3, HeadRef: "autopilot/s3/sdk-bump"}}, "NEWER_BUMP_OPEN", ledger.Done},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := testPolicy(t)
+			bump := running(item(bumpKey, "SDK-bump", ledger.Queued), "2026-11-12T08:30:00Z", 1, 3)
+			gh := newFakeGH()
+			gh.open[bump.Repo] = tc.open
+			l := gateLauncher{fakeLauncher: &fakeLauncher{statuses: map[string]Status{
+				bump.Claim.LaunchID: *finishedAs(JobSucceeded, "completed_no_change", tc.reason, ""),
+			}}, verdicts: map[string][]byte{}}
+			cfg := Config{Now: now, Policy: &p, Launcher: l, GitHub: gh,
+				PRAuthors: map[string]string{"sdk-bump": "ack-bot"}, BotLogins: []string{"ack-bot"}}
+			items := ledgerOf(bump)
+			Tick(context.Background(), cfg, items)
+			assert.Equal(t, tc.state, bump.State)
+			if tc.state == ledger.Escalated {
+				assert.Equal(t, "NO_CHANGE_PR_OPEN", last(bump).Reason)
+			}
+			assertLints(t, items)
+		})
+	}
 }

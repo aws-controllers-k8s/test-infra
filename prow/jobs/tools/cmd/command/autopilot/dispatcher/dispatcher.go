@@ -118,7 +118,17 @@ func Tick(ctx context.Context, cfg Config, items map[string]*ledger.WorkItem) Re
 	if cfg.DryRun {
 		launcher = &dryRun{real: cfg.Launcher}
 	}
-	res.Problems = reconcile(ctx, items, launcher, p.Budgets, cfg.Now)
+	var prOpen bumpPROpen
+	if cfg.GitHub != nil {
+		prOpen = func(ctx context.Context, w *ledger.WorkItem) (bool, error) {
+			prs, err := cfg.GitHub.OpenPRs(ctx, w.Repo)
+			if err != nil {
+				return false, err
+			}
+			return slices.ContainsFunc(prs, func(pr PR) bool { return pr.HeadRef == laneBranch(w) }), nil
+		}
+	}
+	res.Problems = reconcileWith(ctx, items, launcher, p.Budgets, cfg.Now, prOpen)
 	var runtimeRelease map[string]bool
 	if cfg.GitHub != nil {
 		e := prEnv{gh: cfg.GitHub, l: launcher, team: cfg.Team, authors: cfg.PRAuthors, bots: cfg.BotLogins, dodKey: cfg.DodPublicKey,
