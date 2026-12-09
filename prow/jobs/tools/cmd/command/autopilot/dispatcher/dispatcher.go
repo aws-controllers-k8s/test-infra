@@ -99,8 +99,11 @@ type Result struct {
 	TriageStats []TriageStat
 	// Reaped is ReapedToday after the tick (WorkItemsReaped).
 	Reaped int
+	// Overdue is RunsOverdue after the tick.
+	Overdue int
 	// Counts is what the tick did, for the metrics. A dry run
-	// counts too: it changes the items in memory like any tick.
+	// counts too, in memory; the dispatch command does not publish a dry
+	// run's counts, because the next tick would count them again.
 	Counts Counts
 }
 
@@ -108,9 +111,11 @@ type Result struct {
 // schedule, launch. The caller has already run the issue finder, and saves
 // and lints the ledger afterwards.
 func Tick(ctx context.Context, cfg Config, items map[string]*ledger.WorkItem) Result {
-	before := historyLens(items)
+	before, used := historyLens(items), usages(items)
 	res := tick(ctx, cfg, items)
 	res.Counts = countTick(before, items)
+	res.Counts.TokensSpent, res.Counts.E2ERuns = spent(used, items)
+	res.Overdue = RunsOverdue(items, cfg.Now)
 	return res
 }
 
