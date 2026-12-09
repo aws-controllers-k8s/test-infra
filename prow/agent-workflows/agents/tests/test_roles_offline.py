@@ -1991,8 +1991,14 @@ cmd = args[:2]
 if cmd == ["api", "user"]:
     print("ack-bot 82905295")
 elif cmd[:1] == ["api"] and cmd[1].startswith("repos/") and cmd[1].count("/") == 2:
-    # The org-write check: .permissions | (.push or .maintain or .admin).
-    print(os.environ.get("FAKE_ORG_WRITE", "false"))
+    # The org-write check. With FAKE_REPO_JSON, the script's own --jq runs
+    # on that repository response (jq stands in for gh's built-in jq).
+    if "FAKE_REPO_JSON" in os.environ:
+        jq = subprocess.run(["jq", "-r", args[args.index("--jq") + 1]], input=os.environ["FAKE_REPO_JSON"],
+                            capture_output=True, text=True, check=True)
+        sys.stdout.write(jq.stdout)
+    else:
+        print(os.environ.get("FAKE_ORG_WRITE", "false"))
 elif cmd == ["repo", "fork"]:
     subprocess.run(["git", "clone", "--quiet", os.environ["FAKE_FORK"], "s3-controller"], check=True)
 elif cmd == ["pr", "list"]:
@@ -2267,6 +2273,27 @@ def test_prow_job_offline():
     proc, doc, calls, _ = run("org writer, human run", *field_args, env_extra={"FAKE_ORG_WRITE": "true"})
     check("org writer, human run", (proc.returncode, doc["reason"]), (1, "IDENTITY_TOO_PRIVILEGED"))
 
+    # The script's own --jq on real response shapes: only an explicit false
+    # passes; a response without permissions (or without push) refuses too.
+    if _sh.which("jq") is None:
+        print("  [skip] no jq for the org-write check's --jq")
+    else:
+        read_only = {"permissions": {"admin": False, "maintain": False, "push": False, "triage": False, "pull": True}}
+        for name, repo, want in [
+            ("read-only token", read_only, None),
+            ("maintainer token", {"permissions": {**read_only["permissions"], "maintain": True}}, "IDENTITY_TOO_PRIVILEGED"),
+            ("no permissions", {"name": "s3-controller"}, "IDENTITY_TOO_PRIVILEGED"),
+            ("empty permissions", {"name": "s3-controller", "permissions": {}}, "IDENTITY_TOO_PRIVILEGED"),
+        ]:
+            proc, doc, calls, pushed = run(name, *dispatcher_args, env_extra={"FAKE_REPO_JSON": json.dumps(repo)})
+            if want is None:
+                check(name, (proc.returncode, doc["outcome"]), (0, "pr_opened"))
+                continue
+            check(name, (proc.returncode, ending(doc)), (1, ("needs_human", want, "", work_item)))
+            check(name + " forks nothing", (["repo", "fork"] in gh_cmds(calls), pushed), (False, None))
+            if "maintain" not in name:
+                check(name + ": the error says why", "returned no permissions" in proc.stderr, True)
+
     # A new-resource PR's body says what the gate does not check; other
     # classes' bodies do not.
     resource_args = ("--service", "s3", "--resource", "Bucket", "--work-item", work_item, "--change-class", "new-resource")
@@ -2438,6 +2465,40 @@ def test_github_identity_from_token():
           "TOKEN_USER=$(gh api user" in script, False)
 
 
+def test_org_write_check():
+    """prow-job.sh's org-write check, without bash 4: its --jq on the shapes a
+    repository response can take (jq stands in for gh's built-in jq), and an
+    answer other than false refusing before anything is forked."""
+    print("org-write check:")
+    import json
+
+    script = (_PKG_ROOT / "prow-job.sh").read_text()
+    m = re.search(r'ORG_WRITE=\$\(gh api "repos/\$GITHUB_ORG/\$SERVICE_REPO" --jq \'([^\']+)\'\)', script)
+    check("the check reads the repository's permissions", m is not None, True)
+    unknown = script.find('if [ "$ORG_WRITE" = "unknown" ]; then')
+    not_false = script.find('if [ "$ORG_WRITE" != "false" ]; then')
+    check("unknown refuses before the generic check", 0 < unknown < not_false, True)
+    check("unknown refuses with IDENTITY_TOO_PRIVILEGED",
+          "set_result needs_human IDENTITY_TOO_PRIVILEGED" in script[unknown:not_false], True)
+    check("both refuse before the fork", 0 < not_false < script.find("gh repo fork"), True)
+    if _sh.which("jq") is None:
+        print("  [skip] no jq")
+        return
+    ro = {"admin": False, "maintain": False, "push": False, "triage": False, "pull": True}
+    for name, repo, want in [
+        ("read-only", {"permissions": ro}, "false"),
+        ("push", {"permissions": {**ro, "push": True}}, "true"),
+        ("maintain", {"permissions": {**ro, "maintain": True}}, "true"),
+        ("admin", {"permissions": {**ro, "admin": True}}, "true"),
+        ("no permissions", {"name": "s3-controller"}, "unknown"),
+        ("null permissions", {"permissions": None}, "unknown"),
+        ("empty permissions", {"permissions": {}}, "unknown"),
+    ]:
+        out = subprocess.run(["jq", "-r", m.group(1)], input=json.dumps(repo), capture_output=True,
+                             text=True, check=True).stdout.strip()
+        check(name, out, want)
+
+
 def test_preflight_before_push():
     """An ACK Autopilot run checks its commit with ack-dod's git-only checks
     before pushing to the (public) fork, and pushes nothing unless they pass."""
@@ -2506,7 +2567,8 @@ def main():
                test_preflight_before_push,
                test_detector_work,
                test_dispatched_runs_open_drafts,
-               test_github_identity_from_token):
+               test_github_identity_from_token,
+               test_org_write_check):
         fn()
     print("\nALL OFFLINE TESTS PASSED")
 
