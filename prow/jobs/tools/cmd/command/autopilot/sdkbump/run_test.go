@@ -347,6 +347,13 @@ func TestBumpStops(t *testing.T) {
 		"closed by a human": {func(f *bumpFixture) {
 			f.forge.Seed(testRepo, PR{State: "closed", HeadRef: Branch(svc), BaseRef: "main", Author: "ack-bot", Body: "x\n\nWork-Item: " + wi + "\n"})
 		}, Result{OutcomeNeedsHuman, "PR_CLOSED_BY_HUMAN", "https://github.com/" + testRepo + "/pull/1"}},
+		"retargeted": {func(f *bumpFixture) {
+			f.forge.Seed(testRepo, PR{State: "open", HeadRef: Branch(svc), BaseRef: "release-1", Author: "ack-bot"})
+		}, Result{OutcomeNeedsHuman, "BRANCH_MISMATCH", "https://github.com/" + testRepo + "/pull/1"}},
+		"merged into another branch": {func(f *bumpFixture) {
+			f.forge.Seed(testRepo, PR{State: "closed", Merged: true, HeadRef: Branch(svc), BaseRef: "release-1", Author: "ack-bot",
+				Body: "x\n\nWork-Item: " + wi + "\n"})
+		}, Result{OutcomeNeedsHuman, "PR_CLOSED_BY_HUMAN", "https://github.com/" + testRepo + "/pull/1"}},
 		"codegen too old": {func(f *bumpFixture) {
 			f.codegen.Write("cmd/ack-generate/command/root.go", "package command\n")
 			f.cgSHA = f.codegen.Commit("old code-generator")

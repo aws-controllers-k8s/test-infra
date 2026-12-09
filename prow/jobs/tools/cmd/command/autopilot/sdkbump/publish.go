@@ -52,10 +52,11 @@ func pickPR(prs []PR, o Options) (*PR, *Report) {
 	case len(open) == 1:
 		return &open[0], nil
 	}
-	// No open PR. A closed one for this very item is a human's answer.
+	// No open PR. A closed one for this very item is a human's answer; only a
+	// merge into main is the bump done.
 	for _, p := range prs {
 		if v, ok := trailerValue(p.Body, "Work-Item"); ok && o.WorkItem != "" && v == o.WorkItem {
-			if p.Merged {
+			if p.Merged && p.BaseRef == "main" {
 				return halt(OutcomeNoChange, "ALREADY_MERGED", p.URL)
 			}
 			return halt(OutcomeNeedsHuman, "PR_CLOSED_BY_HUMAN", p.URL)
