@@ -16,6 +16,7 @@ package prowlaunch
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -161,6 +162,8 @@ func TestAdmissionPolicyAllowsWhatBuildMakes(t *testing.T) {
 			if v.Secret != nil {
 				assert.Contains(t, s, "'"+v.Name+"'", name)
 				assert.Contains(t, s, "'"+v.Secret.SecretName+"'", name)
+				require.NotNil(t, v.Secret.DefaultMode, name)
+				assert.Contains(t, s, fmt.Sprintf("v.secret.defaultMode == %d", *v.Secret.DefaultMode), name)
 			}
 		}
 	}

@@ -105,7 +105,8 @@ container (`censor_secrets: true`); it does not read the Secrets Store CSI
 mounts.
 - `autopilot-sdk-bump` mounts `prowjob-github-pat-token` read-only at
   `/etc/github-censor` for that reason, as the sdk-bump periodic and
-  `autopilot-dispatch` do; its `GITHUB_TOKEN` is censored in the logs.
+  `autopilot-dispatch` do; its `GITHUB_TOKEN` is censored in the logs. The
+  volume is mode 0400 (root only), as the periodic's, and the policy pins it.
 - `agent-workflow-add-field` is agent-plugin's job byte for byte (golden):
   its `agent-github-pat-token` reaches the pod as an env var and through the
   `agent-secrets` CSI mount only, so the sidecar does not censor it. That is
