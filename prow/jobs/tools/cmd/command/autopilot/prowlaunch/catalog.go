@@ -268,6 +268,8 @@ func SDKBump(image, org string, write bool) Workflow {
 		},
 		EnvironmentFromSecrets: map[string]SecretKeyRef{"GITHUB_TOKEN": {Name: "prowjob-github-pat-token", Key: "token"}},
 		Resources:              &Resources{CPU: "8", Memory: "8Gi"},
+		// main, not the Dispatcher's TEST_INFRA_BRANCH: the launcher is
+		// prod-only (Namespace), and the admission policy pins main.
 		ExtraRefs: []ExtraRef{{
 			Org: org, Repo: "test-infra", BaseRef: "main",
 			PathAlias: "github.com/aws-controllers-k8s/test-infra", WorkDir: true,
