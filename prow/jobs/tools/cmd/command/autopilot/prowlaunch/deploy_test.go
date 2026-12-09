@@ -306,7 +306,7 @@ func TestPodIdentityMetricsAreScoped(t *testing.T) {
 		Effect    string
 		Action    []string
 		Resource  any
-		Condition map[string]map[string]string
+		Condition map[string]map[string]any
 	}
 	found := 0
 	for _, d := range docs(t, "pod-identity.yaml") {
@@ -322,7 +322,7 @@ func TestPodIdentityMetricsAreScoped(t *testing.T) {
 				found++
 				assert.Equal(t, "Allow", st.Effect, name)
 				assert.Equal(t, []string{"cloudwatch:PutMetricData"}, st.Action, name)
-				assert.Equal(t, map[string]map[string]string{"StringEquals": {"cloudwatch:namespace": "ACK/Autopilot"}}, st.Condition, name)
+				assert.Equal(t, map[string]map[string]any{"StringEquals": {"cloudwatch:namespace": "ACK/Autopilot"}}, st.Condition, name)
 			}
 		}
 	}
