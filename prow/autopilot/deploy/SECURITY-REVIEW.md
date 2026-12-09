@@ -63,7 +63,7 @@ namespace; no ClusterRole.
   on `prowjobs`, cluster-wide).
 - **What closes it: `admission-policy.yaml`.** A ValidatingAdmissionPolicy that
   matches only this ServiceAccount's requests (`failurePolicy: Fail`,
-  `Deny`). CREATE: only the three allowlisted job names, named by a launch id,
+  `Deny`). CREATE: only the five allowlisted job names, named by a launch id,
   labelled `ack-autopilot/managed-by=autopilot-dispatcher`; for each, exactly
   the cluster, ServiceAccount, image repository and tag prefix, command,
   secret, SecretProviderClass and volumes `prowlaunch.Build` makes; no
@@ -77,6 +77,23 @@ namespace; no ClusterRole.
   `agent-workflow-triage` only with no volume, no secret in its environment,
   no extra ref and no security context, and named by a triage launch id
   (`-t<n>`, which no other job may carry).
+  Since #1235, for every job: only the environment variable names
+  `Build` gives that job (`agentEnv`, `sdkBumpEnv`, `triageEnv`, `dodEnv`),
+  each once, each value of a pinned shape (`envPins`: the organisation is the
+  Dispatcher's, `ISSUE_NUMBER` `0`, `ISSUE_AUTHOR` `ack-autopilot`, the
+  clonerefs paths exact, `AUTOPILOT_SDK_BUMP_WRITE` `true`/`false`, the
+  mode `bump`/`refresh`, ids and SHAs by regex), `WORKFLOW_NAME` the job's
+  own, and only `GITHUB_TOKEN` from a secret; container args only as
+  `--<flag> <value>` pairs of the flags `Build` passes, with plain values; on
+  the pod, its container and the decoration only the keys `Build` sets
+  (every other CRD property is required absent: no `tolerations`,
+  `nodeSelector`, `hostAliases`, `dnsConfig`, `workingDir`, probes, ...),
+  `restartPolicy: Never`, a `securityContext` only `{privileged: true}` and
+  only on add-field and add-resource, `censor_secrets: true`, a timeout of at
+  most 5 h and a grace period of at most 15 min.
+  `prowlaunch.TestAdmissionPolicyEnvIsBuilds`, `TestAdmissionPolicyArgsAreBuilds`
+  and `TestAdmissionPolicyNamesEveryOtherKey` check these against `Build` and
+  the CRD.
   UPDATE: only an abort of a running job it made (spec, labels, annotations, finalizers, ownerReferences
   and every status field but `state` and `description` unchanged; old state
   not `success`/`failure`/`aborted`/`error`; new state `aborted`).
@@ -84,20 +101,18 @@ namespace; no ClusterRole.
   against the CRD.
   `prowlaunch.TestAdmissionPolicyAllowsWhatBuildMakes` fails when `Build`
   gains an annotation or secret volume the policy does not name.
-- **Residual with the policy applied.** The token can start the three workflows
-  for any args the policy does not check (service, resource, field), so a
-  stolen token can start up to "add-field on any controller" runs (5 h, e2e
-  pod, ack-agent fork PAT), sdk-bump runs (ack-bot token) and triage runs
-  (30 min, no token, one Bedrock call each). It can abort
-  only the Dispatcher's own jobs, and read their state. On this branch the
-  CREATE rules still leave free: env entries with a literal value (any name,
-  duplicates; for example `GH_HOST`, `HTTPS_PROXY`, `GIT_CONFIG_*`, which could
-  send the PAT off cluster), add-field's args, `securityContext`, `resources`
-  and `volumeMounts`, pod fields the policy does not name (`tolerations`,
-  `hostAliases`, `dnsConfig`, ...) and decoration fields such as `timeout` or
-  `censor_secrets`. Per-job env-name allowlists with pinned values (as dod's)
-  land in autopilot-lifecycle (#1235), next to dod's; this review must not be
-  signed off before they do.
+- **Residual with the policy applied.** The token can start the five workflows
+  for any args of the right shape (service, resource, field), so a stolen
+  token can start up to "add-field on any controller" runs (5 h, e2e pod,
+  ack-agent fork PAT), add-resource runs, sdk-bump runs (ack-bot token, and
+  `AUTOPILOT_SDK_BUMP_WRITE=true` whatever the Dispatcher's switch says: the
+  policy pins its shape, not its value), triage runs (30 min, no token, one
+  Bedrock call each) and dod jobs. It can abort only the Dispatcher's own
+  jobs, and read their state. Left free: the container's `resources` and
+  `volumeMounts` inside what the volume rule allows, the args' order, and
+  the values the shapes allow. The CEL runs only where the policy is
+  applied; CI checks the policy's text against `Build` and the CRD, not its
+  evaluation (the kind run below does that).
 
 ## sdk-bump holds ack-bot's token while it builds untrusted code
 
@@ -371,7 +386,7 @@ All PRs stay human-merge (Phases 1-4); the org rulesets make that a control.
 - [ ] Org rulesets on `main` of every controller repo (bypass: Tide only), ack-bot not admin.
 - [ ] This review signed off by the builder-security reviewer.
 - [ ] Ledger writes on, with the dedicated token.
-- [ ] Run `prowlaunch`'s `TestKindRBACAndAdmissionPolicy` (`-tags kindintegration`, a throwaway kind cluster with the ProwJob CRD and these manifests) and attach its output, with the list of denied cases, to the enabling PR. CI does not evaluate the policy's CEL.
+- [ ] Run `prowlaunch`'s kind tests (`go test -tags kindintegration -run Kind`, a throwaway kind cluster with the ProwJob CRD and these manifests: `TestKindRBACAndAdmissionPolicy`, `TestKindAdmitsOnlyTheTriageJobBuildMakes`, `TestKindAdmitsTheAddResourceAndDodJobs` and `TestKindDeniesWhatBuildNeverSets`, the env, args, pod, container and decoration allowlists) and attach the output, with the list of denied cases, to the enabling PR. CI does not evaluate the policy's CEL (owner decision: a manual run, not a CI job).
 - [ ] Apply `serviceaccount.yaml`, `rbac.yaml`, then `admission-policy.yaml` (values resolved; `kubectl apply --server-side`), and `serviceaccount-build.yaml` on the build cluster.
 - [ ] Verify the policy before anything else: as the ServiceAccount (`kubectl create token autopilot-dispatcher -n test-pods`), a create of a job with another image is denied, and `kubectl auth can-i --as=system:serviceaccount:test-pods:autopilot-dispatcher delete prowjobs -n prow` says no.
 - [ ] Apply `pod-identity.yaml` (values resolved) and wait for the ACK Roles and PodIdentityAssociations (the Dispatcher's, dod's, and triage's on the build cluster) to be synced.

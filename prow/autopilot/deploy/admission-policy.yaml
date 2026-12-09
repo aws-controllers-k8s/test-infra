@@ -63,6 +63,47 @@ spec:
   # Nothing else, so no BASH_ENV, GOFLAGS or the like reaches its script.
   - name: dodEnv
     expression: "['WORKFLOW_NAME', 'ISSUE_NUMBER', 'REPO_OWNER', 'REPO_NAME', 'ISSUE_AUTHOR', 'TEST_INFRA_ORG', 'SERVICE', 'AUTOPILOT_DOD_PR', 'AUTOPILOT_DOD_HEAD_SHA', 'AUTOPILOT_DOD_BASE_SHA', 'AUTOPILOT_DOD_PR_AUTHOR', 'AUTOPILOT_DOD_WORK_ITEM', 'AUTOPILOT_DOD_CLASS']"
+  # The environment variable names prowlaunch.Build
+  # gives each other job (deploy_test.go checks each list against Build), as
+  # dodEnv does for dod. agentEnv is agent-plugin's job: the workflow's
+  # environment and extra-ref variables in agent-workflows.yaml, its token and
+  # the e2e switches.
+  - name: agentEnv
+    expression: "['WORKFLOW_NAME', 'ISSUE_NUMBER', 'REPO_OWNER', 'REPO_NAME', 'ISSUE_AUTHOR', 'GITHUB_ACTOR', 'GITHUB_EMAIL_PREFIX', 'GITHUB_ORG', 'GITHUB_TOKEN', 'ACK_DEV_SKILLS_DIR', 'CODEGEN_DIR', 'TEST_INFRA_DIR', 'DOCKER_IN_DOCKER_ENABLED', 'RUN_E2E']"
+  - name: sdkBumpEnv
+    expression: "['WORKFLOW_NAME', 'ISSUE_NUMBER', 'REPO_OWNER', 'REPO_NAME', 'ISSUE_AUTHOR', 'AUTOPILOT_ORG', 'AUTOPILOT_SDK_BUMP_WRITE', 'GITHUB_ACTOR', 'GITHUB_EMAIL_ID', 'TEST_INFRA_ORG', 'GITHUB_TOKEN', 'SERVICE', 'SDK_TO', 'WORK_ITEM', 'AUTOPILOT_SDK_BUMP_MODE']"
+  - name: triageEnv
+    expression: "['WORKFLOW_NAME', 'ISSUE_NUMBER', 'REPO_OWNER', 'REPO_NAME', 'ISSUE_AUTHOR', 'GITHUB_ORG']"
+  - name: jobEnv
+    expression: "variables.agentJob ? variables.agentEnv : (variables.sdkBump ? variables.sdkBumpEnv : (variables.triage ? variables.triageEnv : variables.dodEnv))"
+  - name: workflowName
+    expression: "variables.addField ? 'add-field' : (variables.addResource ? 'add-resource' : (variables.sdkBump ? 'sdk-bump' : (variables.triage ? 'triage' : 'dod')))"
+  # The shape of every environment variable's value, by name (GITHUB_TOKEN,
+  # the one secret, has none). The organisation is pinned to the Dispatcher's.
+  - name: envPins
+    expression: >-
+      {'WORKFLOW_NAME': '^(add-field|add-resource|sdk-bump|triage|dod)$', 'ISSUE_NUMBER': '^0$',
+       'ISSUE_AUTHOR': '^ack-autopilot$', 'REPO_OWNER': '^${TEST_INFRA_ORG}$', 'GITHUB_ORG': '^${TEST_INFRA_ORG}$',
+       'TEST_INFRA_ORG': '^${TEST_INFRA_ORG}$', 'AUTOPILOT_ORG': '^${TEST_INFRA_ORG}$',
+       'REPO_NAME': '^[a-z0-9][a-z0-9-]{0,62}-controller$', 'SERVICE': '^[a-z0-9][a-z0-9-]{0,62}$',
+       'SDK_TO': '^service/[a-z0-9]{1,63}/v[0-9]{1,4}[.][0-9]{1,4}[.][0-9]{1,4}$',
+       'WORK_ITEM': '^sha256:[0-9a-f]{16}$', 'AUTOPILOT_SDK_BUMP_MODE': '^(bump|refresh)$',
+       'AUTOPILOT_SDK_BUMP_WRITE': '^(true|false)$',
+       'GITHUB_ACTOR': '^[A-Za-z0-9][A-Za-z0-9-]{0,38}$', 'GITHUB_EMAIL_PREFIX': '^[0-9]{1,12}$',
+       'GITHUB_EMAIL_ID': '^[0-9]{1,12}$',
+       'ACK_DEV_SKILLS_DIR': '^/home/prow/go/src/github[.]com/aws-controllers-k8s/ack-dev-skills$',
+       'CODEGEN_DIR': '^/home/prow/go/src/github[.]com/aws-controllers-k8s/code-generator$',
+       'TEST_INFRA_DIR': '^/home/prow/go/src/github[.]com/aws-controllers-k8s/test-infra$',
+       'DOCKER_IN_DOCKER_ENABLED': '^true$', 'RUN_E2E': '^true$',
+       'AUTOPILOT_DOD_PR': '^[1-9][0-9]{0,9}$', 'AUTOPILOT_DOD_HEAD_SHA': '^[0-9a-f]{40}$',
+       'AUTOPILOT_DOD_BASE_SHA': '^[0-9a-f]{40}$',
+       'AUTOPILOT_DOD_PR_AUTHOR': '^[A-Za-z0-9]([A-Za-z0-9-]{0,37}[A-Za-z0-9])?([[]bot[]])?$',
+       'AUTOPILOT_DOD_WORK_ITEM': '^sha256:[0-9a-f]{16}$',
+       'AUTOPILOT_DOD_CLASS': '^(SDK-bump|config-only|new-resource)$'}
+  # The container args flags prowlaunch.Build passes (add-field, add-resource
+  # and triage; sdk-bump and dod take theirs as environment variables).
+  - name: argFlags
+    expression: "['--service', '--resource', '--field', '--work-item', '--change-class', '--detector-work', '--server-default', '--finding-class', '--sdk-to', '--model']"
   - name: pod
     expression: "object.spec.pod_spec"
   - name: container
@@ -101,6 +142,98 @@ spec:
        !(has(variables.pod.hostIPC) && variables.pod.hostIPC) &&
        !has(variables.container.envFrom) && !has(variables.container.volumeDevices))
     message: "one container, no init or ephemeral containers, no host namespaces, no envFrom"
+  # Only the keys prowlaunch.Build sets on the pod (containers, volumes,
+  # serviceAccountName, restartPolicy Never, automountServiceAccountToken),
+  # its container and the decoration: every other property of the ProwJob CRD
+  # is absent (deploy_test.go reads the CRD and checks each is named here).
+  - expression: >-
+      request.operation != 'CREATE' ||
+      (has(object.spec.pod_spec) &&
+       !has(variables.pod.activeDeadlineSeconds) && !has(variables.pod.affinity) &&
+       !has(variables.pod.dnsConfig) && !has(variables.pod.dnsPolicy) &&
+       !has(variables.pod.enableServiceLinks) && !has(variables.pod.ephemeralContainers) &&
+       !has(variables.pod.evictionResponders) && !has(variables.pod.hostAliases) &&
+       !has(variables.pod.hostIPC) && !has(variables.pod.hostNetwork) && !has(variables.pod.hostPID) &&
+       !has(variables.pod.hostUsers) && !has(variables.pod.hostname) &&
+       !has(variables.pod.hostnameOverride) && !has(variables.pod.imagePullSecrets) &&
+       !has(variables.pod.initContainers) && !has(variables.pod.nodeName) &&
+       !has(variables.pod.nodeSelector) && !has(variables.pod.os) && !has(variables.pod.overhead) &&
+       !has(variables.pod.preemptionPolicy) && !has(variables.pod.priority) &&
+       !has(variables.pod.priorityClassName) && !has(variables.pod.readinessGates) &&
+       !has(variables.pod.resourceClaims) && !has(variables.pod.resources) &&
+       !has(variables.pod.runtimeClassName) && !has(variables.pod.schedulerName) &&
+       !has(variables.pod.schedulingGates) && !has(variables.pod.schedulingGroup) &&
+       !has(variables.pod.securityContext) && !has(variables.pod.serviceAccount) &&
+       !has(variables.pod.setHostnameAsFQDN) && !has(variables.pod.shareProcessNamespace) &&
+       !has(variables.pod.subdomain) && !has(variables.pod.terminationGracePeriodSeconds) &&
+       !has(variables.pod.tolerations) && !has(variables.pod.topologySpreadConstraints) &&
+       (!has(variables.pod.restartPolicy) || variables.pod.restartPolicy == 'Never'))
+    message: "the pod has only containers, volumes, serviceAccountName, restartPolicy Never and automountServiceAccountToken"
+  - expression: >-
+      request.operation != 'CREATE' ||
+      (has(object.spec.pod_spec) && size(variables.pod.containers) == 1 &&
+       !has(variables.container.envFrom) && !has(variables.container.imagePullPolicy) &&
+       !has(variables.container.lifecycle) && !has(variables.container.livenessProbe) &&
+       !has(variables.container.ports) && !has(variables.container.readinessProbe) &&
+       !has(variables.container.resizePolicy) && !has(variables.container.restartPolicy) &&
+       !has(variables.container.restartPolicyRules) && !has(variables.container.startupProbe) &&
+       !has(variables.container.stdin) && !has(variables.container.stdinOnce) &&
+       !has(variables.container.terminationMessagePath) &&
+       !has(variables.container.terminationMessagePolicy) && !has(variables.container.tty) &&
+       !has(variables.container.volumeDevices) && !has(variables.container.workingDir) &&
+       (!has(variables.container.securityContext) ||
+        (variables.agentJob &&
+         !has(variables.container.securityContext.allowPrivilegeEscalation) &&
+         !has(variables.container.securityContext.appArmorProfile) &&
+         !has(variables.container.securityContext.capabilities) &&
+         !has(variables.container.securityContext.procMount) &&
+         !has(variables.container.securityContext.readOnlyRootFilesystem) &&
+         !has(variables.container.securityContext.runAsGroup) &&
+         !has(variables.container.securityContext.runAsNonRoot) &&
+         !has(variables.container.securityContext.runAsUser) &&
+         !has(variables.container.securityContext.seLinuxOptions) &&
+         !has(variables.container.securityContext.seccompProfile) &&
+         !has(variables.container.securityContext.windowsOptions) &&
+         has(variables.container.securityContext.privileged) && variables.container.securityContext.privileged == true)))
+    message: "the container has only name, image, command, args, env, resources and volumeMounts; securityContext only {privileged: true}, for add-field and add-resource (kind in Docker)"
+  - expression: >-
+      request.operation != 'CREATE' ||
+      (has(object.spec.decoration_config) &&
+       !has(variables.dc.blobless_fetch) && !has(variables.dc.cookiefile_secret) &&
+       !has(variables.dc.default_memory_request) && !has(variables.dc.default_service_account_name) &&
+       !has(variables.dc.fs_group) && !has(variables.dc.gcs_credentials_secret) &&
+       !has(variables.dc.github_api_endpoints) && !has(variables.dc.github_app_id) &&
+       !has(variables.dc.github_app_private_key_secret) && !has(variables.dc.oauth_token_secret) &&
+       !has(variables.dc.pod_pending_timeout) && !has(variables.dc.pod_running_timeout) &&
+       !has(variables.dc.pod_unscheduled_timeout) && !has(variables.dc.resources) &&
+       !has(variables.dc.run_as_group) && !has(variables.dc.run_as_user) &&
+       !has(variables.dc.s3_credentials_secret) && !has(variables.dc.scheduling_options) &&
+       !has(variables.dc.set_limit_equals_memory_request) && !has(variables.dc.skip_cloning) &&
+       !has(variables.dc.sparse_checkout_files) && !has(variables.dc.ssh_host_fingerprints) &&
+       !has(variables.dc.ssh_key_secrets) && !has(variables.dc.upload_ignores_interrupts) &&
+       has(variables.dc.censor_secrets) && variables.dc.censor_secrets == true &&
+       has(variables.dc.timeout) && duration(variables.dc.timeout) <= duration('5h') &&
+       (!has(variables.dc.grace_period) || duration(variables.dc.grace_period) <= duration('15m')))
+    message: "decoration: only the keys prowlaunch.Build sets, secrets censored, a timeout of at most 5h and a grace period of at most 15m"
+  # Every job's environment is the names Build gives it (jobEnv), each once,
+  # with a value of the pinned shape (envPins); only GITHUB_TOKEN comes from a
+  # secret, and WORKFLOW_NAME is the job's own.
+  - expression: >-
+      request.operation != 'CREATE' ||
+      (has(object.spec.pod_spec) && size(variables.pod.containers) == 1 && has(variables.container.env) &&
+       variables.container.env.all(e, e.name in variables.jobEnv) &&
+       variables.container.env.all(e, variables.container.env.exists_one(f, f.name == e.name)) &&
+       variables.container.env.exists(e, e.name == 'WORKFLOW_NAME') &&
+       variables.container.env.all(e, e.name == 'GITHUB_TOKEN' ? (has(e.valueFrom) && !has(e.value)) :
+         (!has(e.valueFrom) && has(e.value) && e.name in variables.envPins && e.value.matches(variables.envPins[e.name]))) &&
+       variables.container.env.all(e, e.name != 'WORKFLOW_NAME' || e.value == variables.workflowName))
+    message: "environment: only the variables prowlaunch.Build gives the job, each once and of its pinned shape, the organisation the Dispatcher's; only GITHUB_TOKEN from a secret"
+  - expression: >-
+      request.operation != 'CREATE' || !has(variables.container.args) ||
+      (size(variables.container.args) % 2 == 0 &&
+       variables.container.args.all(a, a.startsWith('-') ? a in variables.argFlags :
+         a.matches('^[A-Za-z0-9][A-Za-z0-9.:/_-]{0,255}$')))
+    message: "args: --<flag> <value> pairs of the flags prowlaunch.Build passes, with plain values"
   - expression: >-
       request.operation != 'CREATE' || !variables.agentJob ||
       (object.spec.cluster == 'build' &&

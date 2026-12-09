@@ -32,6 +32,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/aws-controllers-k8s/test-infra/prow/jobs/tools/cmd/command/autopilot/dispatcher"
 )
 
 func kindKube(t *testing.T, namespace string) *Kube {
@@ -276,4 +278,93 @@ func TestKindAdmitsTheAddResourceAndDodJobs(t *testing.T) {
 	assert.Error(t, rawCreate(t, k, ar, "autopilot-00000000000000fe-g1-r1", func(m map[string]any) {
 		container(m)["image"] = "docker.io/evil/image:latest"
 	}), "add-resource with another image")
+}
+
+// TestKindDeniesWhatBuildNeverSets: the environment, args, pod,
+// container and decoration allowlists, on each job Build makes. Each case
+// first creates the unedited job under the same kind of name, so a denial
+// is the edit's.
+func TestKindDeniesWhatBuildNeverSets(t *testing.T) {
+	k := kindKube(t, Namespace)
+	cat := triageCatalog(t)
+	podSpec := func(m map[string]any) map[string]any {
+		return m["spec"].(map[string]any)["pod_spec"].(map[string]any)
+	}
+	container := func(m map[string]any) map[string]any { return podSpec(m)["containers"].([]any)[0].(map[string]any) }
+	dc := func(m map[string]any) map[string]any {
+		return m["spec"].(map[string]any)["decoration_config"].(map[string]any)
+	}
+	addEnv := func(name, value string) func(map[string]any) {
+		return func(m map[string]any) {
+			container(m)["env"] = append(container(m)["env"].([]any), map[string]any{"name": name, "value": value})
+		}
+	}
+	setEnv := func(name, value string) func(map[string]any) {
+		return func(m map[string]any) {
+			for _, e := range container(m)["env"].([]any) {
+				if e.(map[string]any)["name"] == name {
+					e.(map[string]any)["value"] = value
+				}
+			}
+		}
+	}
+	common := map[string]func(map[string]any){
+		"a BASH_ENV env var":       addEnv("BASH_ENV", "/tmp/x"),
+		"WORKFLOW_NAME twice":      addEnv("WORKFLOW_NAME", "add-field"),
+		"another REPO_OWNER":       setEnv("REPO_OWNER", "evil"),
+		"another ISSUE_AUTHOR":     setEnv("ISSUE_AUTHOR", "alice"),
+		"a nodeSelector":           func(m map[string]any) { podSpec(m)["nodeSelector"] = map[string]any{"x": "y"} },
+		"a toleration":             func(m map[string]any) { podSpec(m)["tolerations"] = []any{map[string]any{"operator": "Exists"}} },
+		"a workingDir":             func(m map[string]any) { container(m)["workingDir"] = "/tmp" },
+		"restartPolicy Always":     func(m map[string]any) { podSpec(m)["restartPolicy"] = "Always" },
+		"secrets not censored":     func(m map[string]any) { dc(m)["censor_secrets"] = false },
+		"a 10h timeout":            func(m map[string]any) { dc(m)["timeout"] = "10h0m0s" },
+		"a decoration run_as_user": func(m map[string]any) { dc(m)["run_as_user"] = 0 },
+	}
+	jobs := map[string]struct {
+		req   dispatcher.LaunchRequest
+		cases map[string]func(map[string]any)
+	}{
+		"add-field": {goldenAddField, map[string]func(map[string]any){
+			"another workflow name": setEnv("WORKFLOW_NAME", "add-resource"),
+			"GITHUB_ACTOR from a secret": func(m map[string]any) {
+				container(m)["env"] = append(container(m)["env"].([]any), map[string]any{"name": "GITHUB_ACTOR",
+					"valueFrom": map[string]any{"secretKeyRef": map[string]any{"name": "agent-github-pat-token", "key": "token"}}})
+			},
+			"another CODEGEN_DIR": setEnv("CODEGEN_DIR", "/tmp/evil"),
+			"an unknown flag": func(m map[string]any) {
+				container(m)["args"] = append(container(m)["args"].([]any), "--evil", "x")
+			},
+			"an arg with a space": func(m map[string]any) {
+				container(m)["args"] = append(container(m)["args"].([]any), "--model", "a b")
+			},
+			"a capability": func(m map[string]any) {
+				container(m)["securityContext"].(map[string]any)["capabilities"] = map[string]any{"add": []any{"SYS_ADMIN"}}
+			},
+		}},
+		"sdk-bump": {goldenSDKBump, map[string]func(map[string]any){
+			"AUTOPILOT_SDK_BUMP_WRITE=yes": setEnv("AUTOPILOT_SDK_BUMP_WRITE", "yes"),
+			"another mode":                 addEnv("AUTOPILOT_SDK_BUMP_MODE", "push"),
+			"another SDK_TO":               setEnv("SDK_TO", "service/s3/main"),
+			"another AUTOPILOT_ORG":        setEnv("AUTOPILOT_ORG", "evil"),
+			"a securityContext":            func(m map[string]any) { container(m)["securityContext"] = map[string]any{"privileged": true} },
+		}},
+		"triage": {goldenTriage, map[string]func(map[string]any){
+			"another GITHUB_ORG": setEnv("GITHUB_ORG", "evil"),
+		}},
+	}
+	n := 300
+	for job, j := range jobs {
+		pj, err := cat.Build(testConfig, j.req)
+		require.NoError(t, err, job)
+		suffix := j.req.LaunchID[strings.LastIndex(j.req.LaunchID, "-")+1:]
+		next := func() string { n++; return fmt.Sprintf("autopilot-%016x-g1-%s", n, suffix) }
+		require.NoError(t, rawCreate(t, k, pj, next(), func(map[string]any) {}), "%s as Build makes it", job)
+		for name, edit := range common {
+			assert.Error(t, rawCreate(t, k, pj, next(), edit), "%s: %s", job, name)
+		}
+		for name, edit := range j.cases {
+			assert.Error(t, rawCreate(t, k, pj, next(), edit), "%s: %s", job, name)
+		}
+	}
 }
