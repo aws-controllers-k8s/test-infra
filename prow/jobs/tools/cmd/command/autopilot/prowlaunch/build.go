@@ -107,8 +107,8 @@ func (c Config) validate() error {
 // ack-autopilot), apart from the name, startTime and the ack-autopilot/
 // labels and annotations. The triage job is agent-plugin's shape
 // minus the agent-secrets volume, which agent-plugin mounts on every pod: it
-// is pinned by its own golden (testdata/prowjob-triage.golden.json), not
-// agent-plugin's.
+// is pinned by its own golden (testdata/prowjob-triage.golden.json), and
+// agent-plugin refuses it (dispatcher_only).
 func (c *Catalog) Build(cfg Config, req dispatcher.LaunchRequest) (*ProwJob, error) {
 	if err := cfg.validate(); err != nil {
 		return nil, err

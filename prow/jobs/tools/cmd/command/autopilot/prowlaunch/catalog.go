@@ -76,6 +76,9 @@ type Workflow struct {
 	Resources              *Resources              `yaml:"resources"`
 	ExtraRefs              []ExtraRef              `yaml:"extra_refs"`
 	E2E                    bool                    `yaml:"e2e"`
+	// DispatcherOnly: agent-plugin refuses the workflow (/agent cannot
+	// start it). Triage must have it; add-field must not.
+	DispatcherOnly bool `yaml:"dispatcher_only"`
 
 	pod podShape
 }
@@ -303,14 +306,21 @@ func NewCatalog(agentWorkflows map[string]Workflow, sdkBump Workflow) (*Catalog,
 	if !ok {
 		return nil, errors.New("agent-workflows.yaml has no add-field workflow")
 	}
+	if af.DispatcherOnly {
+		return nil, errors.New("workflow add-field must not be dispatcher_only: the Dispatcher's runs must match agent-plugin's")
+	}
 	c := &Catalog{workflows: map[string]Workflow{"add-field": af, "sdk-bump": sdkBump}}
 	// Triage comes from agent-workflows.yaml like add-field, when the
 	// file has it. It must hold no secret, run no e2e and clone nothing:
 	// Build then mounts no secrets volume, and the admission policy denies
-	// any other triage pod.
+	// any other triage pod. It must be dispatcher_only, so that agent-plugin
+	// (which mounts agent-secrets on every pod) refuses `/agent triage`.
 	if tr, ok := agentWorkflows["triage"]; ok {
 		if len(tr.EnvironmentFromSecrets) > 0 || tr.E2E || len(tr.ExtraRefs) > 0 {
 			return nil, errors.New("workflow triage must have no environmentFromSecrets, e2e or extra_refs")
+		}
+		if !tr.DispatcherOnly {
+			return nil, errors.New("workflow triage must be dispatcher_only")
 		}
 		c.workflows["triage"] = tr
 	}

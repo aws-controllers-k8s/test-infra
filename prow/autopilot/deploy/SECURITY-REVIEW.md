@@ -149,9 +149,10 @@ holds the token too); it never writes.
   `prowlaunch.TestTriageGolden` pins the triage job, which has **no** secrets
   volume, secret env, extra ref or privilege (`NewCatalog` refuses a triage
   entry with any of them, and the admission policy denies such a pod).
-- **Residual**: a team member's `/agent triage` through agent-plugin still gets
-  the `agent-secrets` volume (agent-plugin's generator mounts it on every pod);
-  the Dispatcher never reconciles such a run.
+- **`/agent triage` is refused**: the triage entry is `dispatcher_only`, which
+  agent-plugin refuses (its pods would get the `agent-secrets` volume and
+  `workflow-runner`, and skip the triage caps); `NewCatalog` requires the flag
+  on triage and refuses it on add-field.
 
 ## Log censoring
 
