@@ -152,14 +152,14 @@ func TestInfraFailure(t *testing.T) {
 			&ledger.Verdict{Outcome: OutcomeFailed, Reason: "GATE_NO_VERDICT"}, "GATE_NO_VERDICT", true},
 		"gate stalled":     {gating, to(ledger.Escalated, "GATE_STALLED"), nil, "GATE_STALLED", true},
 		"gate failed":      {gating, to(ledger.Queued, "RETRY GATE_FAILED"), nil, "GATE_FAILED", false},
-		"gate tool":        {gating, to(ledger.Escalated, "GATE_TOOL_UNPINNED"), nil, "GATE_TOOL_UNPINNED", false},
-		"gate unsigned":    {gating, to(ledger.Escalated, "GATE_VERDICT_UNSIGNED"), nil, "GATE_VERDICT_UNSIGNED", false},
+		"gate tool":        {gating, to(ledger.Escalated, "GATE_TOOL_UNPINNED"), nil, "GATE_TOOL_UNPINNED", true},
+		"gate unsigned":    {gating, to(ledger.Escalated, "GATE_VERDICT_UNSIGNED"), nil, "GATE_VERDICT_UNSIGNED", true},
 		"triage infra":     {to(ledger.Detected, ""), to(ledger.Detected, "TRIAGE_FAILED MODEL_CALL_FAILED"), nil, "MODEL_CALL_FAILED", true},
 		"triage overdue":   {to(ledger.Detected, ""), to(ledger.Detected, "TRIAGE_FAILED TRIAGE_OVERDUE"), nil, "TRIAGE_OVERDUE", true},
 		"triage own":       {to(ledger.Detected, ""), to(ledger.Detected, "TRIAGE_FAILED RESULT_INVALID"), nil, "RESULT_INVALID", false},
 		"triage by policy": {to(ledger.Detected, ""), to(ledger.Detected, "TRIAGE_FAILED ABORTED_BY_POLICY"), nil, "ABORTED_BY_POLICY", false},
-		// #1232–#1235 reasons: the run's own failed reasons through
-		// InfraReason, the Dispatcher's escalations as the work's.
+		// The run's own failed reasons go through InfraReason; the
+		// Dispatcher's other escalations are the work's.
 		"regen env":          {run, to(ledger.Queued, "RETRY REGEN_ENV_FAILED"), nil, "REGEN_ENV_FAILED", true},
 		"identity down":      {run, to(ledger.Queued, "RETRY IDENTITY_LOOKUP_FAILED"), nil, "IDENTITY_LOOKUP_FAILED", true},
 		"triage clone":       {to(ledger.Detected, ""), to(ledger.Detected, "TRIAGE_FAILED CONTROLLER_CLONE_FAILED"), nil, "CONTROLLER_CLONE_FAILED", true},
@@ -187,8 +187,14 @@ func TestInfraFailure(t *testing.T) {
 		"model fetch":  {gating, to(ledger.RetryEnv, "GATE_ENV"), nil, "GATE_ENV", true},
 		"exec env exhausted": {to(ledger.RetryEnv, "GATE_EXEC_JOB_ERRORED"), to(ledger.Escalated, "GATE_ENV_EXHAUSTED"),
 			&ledger.Verdict{Outcome: OutcomeFailed, Reason: "GATE_EXEC_JOB_ERRORED"}, "GATE_EXEC_JOB_ERRORED", true},
-		"exec missing":              {gating, to(ledger.Gating, "GATE_EXEC_MISSING autopilot-x-g1-d2"), nil, "GATE_EXEC_MISSING", true},
-		"not delegated":             {gating, to(ledger.Escalated, "GATE_VERDICT_NOT_DELEGATED"), nil, "GATE_VERDICT_NOT_DELEGATED", true},
+		"exec missing":  {gating, to(ledger.Gating, "GATE_EXEC_MISSING autopilot-x-g1-d2"), nil, "GATE_EXEC_MISSING", true},
+		"not delegated": {gating, to(ledger.Escalated, "GATE_VERDICT_NOT_DELEGATED"), nil, "GATE_VERDICT_NOT_DELEGATED", true},
+		// Every verdict the gate cannot trust is the infrastructure's.
+		"other item verdict": {gating, to(ledger.Escalated, "GATE_VERDICT_FOR_OTHER_ITEM"), nil, "GATE_VERDICT_FOR_OTHER_ITEM", true},
+		"verdict invalid":    {gating, to(ledger.RetryEnv, "GATE_VERDICT_INVALID"), nil, "GATE_VERDICT_INVALID", true},
+		"trailer missing":    {gating, to(ledger.RetryEnv, "GATE_TRAILER_MISSING"), nil, "GATE_TRAILER_MISSING", true},
+		"integrity exhausted": {to(ledger.RetryEnv, "GATE_VERIFY_FAILED"), to(ledger.Escalated, "GATE_ENV_EXHAUSTED"),
+			&ledger.Verdict{Outcome: OutcomeFailed, Reason: "GATE_VERIFY_FAILED"}, "GATE_VERIFY_FAILED", true},
 		"delegated to another gate": {gating, to(ledger.Escalated, "GATE_DELEGATED_REF_MISMATCH"), nil, "GATE_DELEGATED_REF_MISMATCH", true},
 		// A hold and its resume keep the item where it is: no failure.
 		"held in RETRY_ENV":    {to(ledger.RetryEnv, "GATE_EXEC_JOB_ERRORED"), to(ledger.RetryEnv, ReasonGateHeld), nil, ReasonGateHeld, false},
@@ -383,7 +389,7 @@ func TestCountsGateFirstVerdicts(t *testing.T) {
 		w, gh, l, _, _ := dodGating(t)
 		c := gateCounts(t, w, gh, l)
 		assert.Equal(t, "GATE_VERDICT_UNSIGNED", last(w).Reason)
-		assert.Equal(t, Counts{ItemsEscalated: 1}, c)
+		assert.Equal(t, Counts{ItemsEscalated: 1, ItemsEscalatedInfra: 1}, c)
 	})
 	t.Run("verdict for an old head is not a verdict", func(t *testing.T) {
 		w, gh, l, _, id := dodGating(t)
