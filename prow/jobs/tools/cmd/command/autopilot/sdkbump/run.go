@@ -174,8 +174,7 @@ func bump(ctx context.Context, o Options, t Target) Report {
 	crdJSON, crd := crdCompat(ctx, o, base, head)
 	gen, _ := g.showIfExists(ctx, head, "generator.yaml")
 	deps := loadDependents(o, gen)
-	card := RenderCard(CardInput{Service: o.Service, Target: t, Before: before, After: after, CRD: crd, Deps: deps,
-		JobName: o.JobName, JobURL: o.JobURL})
+	card := RenderCard(CardInput{Service: o.Service, Target: t, Before: before, After: after, CRD: crd, Deps: deps})
 
 	do := dod.Options{
 		RepoDir: o.ControllerDir, Repo: o.repo(), Service: o.Service,

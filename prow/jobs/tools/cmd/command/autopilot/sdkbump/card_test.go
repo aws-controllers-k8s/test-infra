@@ -47,7 +47,6 @@ func cardInput(t *testing.T) CardInput {
 			{KeyHash: "sha256:2222222222222222", Resource: "Bucket", FieldPath: "website.index", State: ledger.WontFix,
 				Resolved: true, How: "closed as won't fix in the ledger"},
 		}},
-		JobName: "autopilot-sdk-bump-s3 #7",
 	}
 }
 
