@@ -61,7 +61,7 @@ var (
 
 var dodCmd = &cobra.Command{
 	Use:   "dod",
-	Short: "run the ack-dod gates on a controller PR and write its verdict",
+	Short: "run the ack-dod gates on a controller PR and write its verdict (or, with --checks exec, an unsigned exec result)",
 	Long: `Runs ACK Autopilot's Definition-of-Done checks (path-allowlist, provenance,
 regen-clean, build, crd-diff, sensitive-field, code-scan, leak-inventory,
 sdk-pin, ignore-effective) on --base-ref (its merge base with --head-ref) ..
