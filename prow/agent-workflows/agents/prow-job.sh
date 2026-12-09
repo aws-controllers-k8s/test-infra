@@ -282,6 +282,20 @@ if ! resolve_github_identity; then
   exit 1
 fi
 echo "$SCRIPT_NAME][INFO] GitHub account: $GITHUB_ACTOR"
+# The agent's token must not be able to write the org's repository (#1235
+# review): the agent has a shell and the token, so an org writer's token
+# would let it push to the controller itself. A token that can is a
+# deployment error every rerun repeats: a person fixes it.
+if ! ORG_WRITE=$(gh api "repos/$GITHUB_ORG/$SERVICE_REPO" --jq '.permissions | (.push or .maintain or .admin)'); then
+  echo "$SCRIPT_NAME][ERROR] could not read the token's permissions on $GITHUB_ORG/$SERVICE_REPO" >&2
+  set_result failed IDENTITY_LOOKUP_FAILED
+  exit 1
+fi
+if [ "$ORG_WRITE" != "false" ]; then
+  echo "$SCRIPT_NAME][ERROR] the token of $GITHUB_ACTOR can write $GITHUB_ORG/$SERVICE_REPO (permissions: $ORG_WRITE); refusing to run the agent with it" >&2
+  set_result needs_human IDENTITY_TOO_PRIVILEGED
+  exit 1
+fi
 
 USER_EMAIL="${GITHUB_ACTOR}@users.noreply.${GITHUB_DOMAIN:-"github.com"}"
 if [ -n "${GITHUB_EMAIL_PREFIX}" ]; then
@@ -322,7 +336,7 @@ if [ "$WORKFLOW_NAME" = "address-feedback" ]; then
   ORG_REPO="$REPO_OWNER/$REPO_NAME"
   echo "$SCRIPT_NAME][INFO] Fetching $ORG_REPO#$PR_NUMBER..."
   PR_JSON=$(gh pr view "$PR_NUMBER" -R "$ORG_REPO" \
-    --json state,url,author,baseRefName,headRefName,headRefOid,headRepository,headRepositoryOwner)
+    --json state,url,author,baseRefName,headRefName,headRefOid,headRepository,headRepositoryOwner,body)
   PR_STATE=$(jq -r .state <<<"$PR_JSON")
   PR_URL=$(jq -r .url <<<"$PR_JSON")
   PR_AUTHOR=$(jq -r .author.login <<<"$PR_JSON")
@@ -331,6 +345,22 @@ if [ "$WORKFLOW_NAME" = "address-feedback" ]; then
   HEAD_SHA=$(jq -r .headRefOid <<<"$PR_JSON")
   HEAD_REPO=$(jq -r .headRepository.name <<<"$PR_JSON")
   HEAD_OWNER=$(jq -r .headRepositoryOwner.login <<<"$PR_JSON")
+  # An ACK Autopilot PR (its body has the Producer and Change-Class trailers
+  # prow-job.sh writes) gets the same pre-push preflight as the run that
+  # opened it, for that class. A /agent PR has none.
+  PR_BODY=$(jq -r '.body // ""' <<<"$PR_JSON")
+  FEEDBACK_CLASS=""
+  if grep -qE '^Producer: autopilot/' <<<"$PR_BODY"; then
+    FEEDBACK_CLASS=$(sed -n 's/^Change-Class: \([A-Za-z-]*\)$/\1/p' <<<"$PR_BODY" | tail -n 1)
+    case "$FEEDBACK_CLASS" in
+      SDK-bump|config-only|hand-written-code|new-resource) ;;
+      *)
+        echo "$SCRIPT_NAME][ERROR] $PR_URL is an ACK Autopilot PR with no valid Change-Class trailer" >&2
+        set_result needs_human INVALID_INPUT "$PR_URL"
+        exit 1
+        ;;
+    esac
+  fi
 
   if [ "$PR_STATE" != "OPEN" ]; then
     echo "$SCRIPT_NAME][INFO] $PR_URL is $PR_STATE; nothing to do"
@@ -419,14 +449,18 @@ else
   PREFLIGHT_BASE_SHA=$(git rev-parse HEAD)
 fi
 
-# Pre-push preflight for runs ACK Autopilot started: ack-dod's git-only checks
-# (path-allowlist, code-scan, leak-inventory, sdk-pin) on the agent's commit
-# before it reaches the fork, which is public. Built here, before the agent
-# runs, so a build failure costs no tokens. It is advisory: it shares the pod
-# with the agent, so it can only stop a push; the separate, signed ack-dod
-# job still gates the PR.
+# Pre-push preflight for runs ACK Autopilot started, and for address-feedback
+# runs on an ACK Autopilot PR (FEEDBACK_CLASS, from its trailers): ack-dod's
+# git-only checks (path-allowlist, code-scan, leak-inventory, sdk-pin) on the
+# agent's commit before it reaches the fork, which is public. Built here,
+# before the agent runs, so a build failure costs no tokens. It is advisory:
+# it runs in the same pod, as the same user, as an agent that has a shell and
+# the token, so the agent could push without it or replace the binary. It
+# checks the harness's own push only; the separate, signed ack-dod job still
+# gates the PR. A /agent run (no work item) and an address-feedback run on a
+# person's PR get no preflight.
 PREFLIGHT_BIN=""
-if [ -n "$WORK_ITEM" ] && [ "$WORKFLOW_NAME" != "address-feedback" ]; then
+if { [ -n "$WORK_ITEM" ] && [ "$WORKFLOW_NAME" != "address-feedback" ]; } || [ -n "${FEEDBACK_CLASS:-}" ]; then
   PREFLIGHT_SRC="${TEST_INFRA_DIR:-$REPO_ROOT/test-infra}"
   PREFLIGHT_BIN="/tmp/ack-preflight/ack-build-tools"
   echo "$SCRIPT_NAME][INFO] Building the pre-push preflight from $PREFLIGHT_SRC..."
@@ -555,6 +589,23 @@ if [ "$WORKFLOW_NAME" = "address-feedback" ]; then
     echo "$SCRIPT_NAME][INFO] Committing changes..."
     git add -A >/dev/null
     git commit -m "$COMMIT_MSG" >/dev/null
+    if [ -n "$PREFLIGHT_BIN" ]; then
+      echo "$SCRIPT_NAME][INFO] Running the pre-push preflight ($FEEDBACK_CLASS)..."
+      set +e
+      "$PREFLIGHT_BIN" autopilot preflight --repo-dir "$SERVICE_REPO_DIR" \
+        --base-ref "$PR_BASE_SHA" --head-ref HEAD --change-class "$FEEDBACK_CLASS" \
+        --report-out "${ARTIFACTS:-/tmp/ack-test-logs}/preflight.txt"
+      PREFLIGHT_CODE=$?
+      set -e
+      if [ "$PREFLIGHT_CODE" != 0 ]; then
+        PREFLIGHT_REASON=PREFLIGHT_UNAVAILABLE
+        [ "$PREFLIGHT_CODE" = 1 ] && PREFLIGHT_REASON=PREFLIGHT_FAILED
+        echo "$SCRIPT_NAME][ERROR] the pre-push preflight did not pass (exit $PREFLIGHT_CODE); not pushing" >&2
+        set_result failed "$PREFLIGHT_REASON" "$PR_URL"
+        pr_comment -b "The agent could not address this feedback: its change did not pass the pre-push checks. See job \`${PROW_JOB_ID:-unknown}\` for details."
+        exit 1
+      fi
+    fi
     # No --force: if the branch moved during the run, the push fails instead
     # of overwriting someone else's commits.
     echo "$SCRIPT_NAME][INFO] Pushing to $HEAD_OWNER/$HEAD_REPO:$HEAD_REF..."
@@ -644,8 +695,10 @@ COMMIT_ARGS=(-m "$COMMIT_MSG")
 [ -n "$TRAILERS" ] && COMMIT_ARGS+=(-m "$TRAILERS")
 git commit "${COMMIT_ARGS[@]}" >/dev/null
 
-# Nothing is pushed unless the preflight passes. Exit 1 is a failing check, 2
-# is no decision; both are a failed run, which the Dispatcher retries.
+# This script pushes only if the preflight passes (see above: it checks the
+# harness's push, not the agent, which shares the pod and the token). Exit 1
+# is a failing check, 2 is no decision; both are a failed run, which the
+# Dispatcher retries.
 if [ -n "$PREFLIGHT_BIN" ]; then
   echo "$SCRIPT_NAME][INFO] Running the pre-push preflight..."
   PREFLIGHT_ARGS=(autopilot preflight --repo-dir "$SERVICE_REPO_DIR"
@@ -695,6 +748,31 @@ if [ ! -s "$PR_BODY_FILE" ]; then
   else
     echo "ACK Agent changes adding $RESOURCE to $SERVICE-controller" > "$PR_BODY_FILE"
   fi
+fi
+# A new-resource PR says what the Autopilot gate does not check (#1235
+# review). The harness writes it, not the agent: ack-dod's not_covered for
+# the class (dod/classes.go; a Go test keeps the lists equal) and the review
+# steps that stay a person's.
+if [ -n "$WORK_ITEM" ] && [ "$CHANGE_CLASS" = "new-resource" ]; then
+  cat >> "$PR_BODY_FILE" <<'NOT_GATED'
+
+
+## Not gated by Autopilot
+
+The ack-dod gate on this PR does not run or check these; a maintainer does:
+
+- real-aws-e2e
+- behavior-probe
+- plan-schema-hash
+- crud-tags-adoption-e2e
+- iam-recommended-policy
+- aws-resource-leak-check
+- verify-attribution
+
+It also does not check that the e2e test covers create, read, update and
+delete, that `config/iam` grants enough, or the `generator.yaml` field
+configuration (tags, `is_primary_key`, references, `terminal_codes`, renames).
+NOT_GATED
 fi
 # The blank line ends the paragraph before it (the harness body has no
 # trailing newline), so git interpret-trailers finds the block.
