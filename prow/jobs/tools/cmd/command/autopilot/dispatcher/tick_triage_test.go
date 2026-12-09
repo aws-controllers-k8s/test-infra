@@ -168,10 +168,20 @@ func TestTickAbortInflightStopsTriageRuns(t *testing.T) {
 	assert.Nil(t, running.Triage.Claim)
 	assert.Equal(t, ledger.Detected, running.State)
 	assert.Equal(t, "TRIAGE_FAILED ABORTED_BY_POLICY", last(running).Reason)
-	assert.Empty(t, running.Triage.Failed, "one of two runs used: triaged again once the switch is off")
+	assert.Empty(t, running.Triage.Failed, "triaged again once the switch is off")
+	assert.Equal(t, 0, running.Triage.Runs, "a policy abort gives the run back")
+	assert.Equal(t, 1, running.Triage.Launches, "the launch id is not reused")
 	assert.Empty(t, res.Launched)
 	assert.Contains(t, res.Waiting, Wait{Key: waiting.Key, KeyHash: waiting.KeyHash, Cap: CapAborting})
 	assertLints(t, ledgerOf(running, waiting))
+
+	// Even the last run is given back: the item is not held triage-failed.
+	last2 := triaging(needsConfig("api-change|s3|Bucket|spec:Iota|needs-config", "config-only", "create-only"))
+	last2.Triage.Runs = 2
+	f.statuses[last2.Triage.Claim.LaunchID] = Status{Phase: PhaseRunning}
+	Tick(ctx, Config{Now: now, Policy: &p, Launcher: f}, ledgerOf(last2))
+	assert.Empty(t, last2.Triage.Failed)
+	assert.Equal(t, 1, last2.Triage.Runs)
 
 	// The shadow launcher stops nothing and changes no item.
 	again := triaging(needsConfig("api-change|s3|Bucket|spec:Eta|needs-config", "config-only", "create-only"))
