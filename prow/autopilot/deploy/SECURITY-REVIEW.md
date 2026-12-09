@@ -238,6 +238,7 @@ All PRs stay human-merge (Phases 1-4); the org rulesets make that a control.
 - [ ] Apply `serviceaccount.yaml`, `rbac.yaml`, then `admission-policy.yaml` (values resolved; `kubectl apply --server-side`).
 - [ ] Verify the policy before anything else: as the ServiceAccount (`kubectl create token autopilot-dispatcher -n test-pods`), a create of a job with another image is denied, and `kubectl auth can-i --as=system:serviceaccount:test-pods:autopilot-dispatcher delete prowjobs -n prow` says no.
 - [ ] Apply `pod-identity.yaml` (values resolved) and wait for the ACK Role and PodIdentityAssociation to be synced.
+- [ ] Land the policy change (ack-private) before or with enabling: merging adds the `autopilot-dispatch` periodic, which reads the policy every 30 minutes; with no lane enabled it launches nothing.
 - [ ] test-infra PR: `serviceAccountName: autopilot-dispatcher` and `AUTOPILOT_LAUNCHER_ENABLED: "true"` in `autopilot-dispatch.tpl`; `make prow-gen`.
 - [ ] Watch one dry tick on the new ServiceAccount (`AUTOPILOT_LEDGER_WRITE` unchanged): no `problem inventory:` line, Status reads work.
 - [ ] ack-private PR: `launcher: prow`, `services:` reduced to one low-risk service first.
