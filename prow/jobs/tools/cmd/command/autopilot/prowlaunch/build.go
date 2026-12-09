@@ -135,7 +135,7 @@ func (c *Catalog) Build(cfg Config, req dispatcher.LaunchRequest) (*ProwJob, err
 	sort.Strings(keys)
 	service := req.Args["service"]
 	repo := service + "-controller"
-	digest, err := requestDigest(req, timeout)
+	digest, err := requestDigest(req)
 	if err != nil {
 		return nil, err
 	}
@@ -269,14 +269,17 @@ func (c *Catalog) Build(cfg Config, req dispatcher.LaunchRequest) (*ProwJob, err
 }
 
 // requestDigest is the SHA-256 of the canonical request: what Launch compares
-// before it adopts a job that already exists.
-func requestDigest(req dispatcher.LaunchRequest, timeout time.Duration) (string, error) {
+// before it adopts a job that already exists. The timeout is left out: it
+// comes from policy/budgets.yaml, so a budget change between a launch whose
+// ledger push was lost and the next tick would otherwise strand the job.
+// Adopting a job with the older timeout is safe; the claim's deadline is the
+// Dispatcher's own.
+func requestDigest(req dispatcher.LaunchRequest) (string, error) {
 	b, err := json.Marshal(struct {
 		LaunchID string            `json:"launch_id"`
 		Workflow string            `json:"workflow"`
 		Args     map[string]string `json:"args"`
-		Timeout  string            `json:"timeout"`
-	}{req.LaunchID, req.Workflow, req.Args, timeout.String()})
+	}{req.LaunchID, req.Workflow, req.Args})
 	if err != nil {
 		return "", err
 	}
