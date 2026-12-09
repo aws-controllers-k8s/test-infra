@@ -391,7 +391,7 @@
         - "/bin/bash"
         - "-c"
         - "./cd/scripts/check-crd-compatibility.sh"
-{{ if contains $.Config.AutopilotDodServices $service }}
+{{- if contains $.Config.AutopilotDodServices $service }}
   - name: {{ $service }}-autopilot-dod
 {{- if $.Config.PresubmitCluster }}
     cluster: {{ $.Config.PresubmitCluster }}
@@ -446,5 +446,5 @@
         - "/bin/bash"
         - "-c"
         - "./scripts/autopilot-dod.sh"
-{{ end }}
+{{- end }}
 {{ end }}
