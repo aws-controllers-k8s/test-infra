@@ -95,7 +95,9 @@ func (c Config) validate() error {
 // Build turns a launch request into the ProwJob to create. It refuses any
 // workflow not in Allowed, any launch id that is not a dispatcher launch id,
 // and any arg the workflow does not declare or whose value has the wrong
-// shape. For add-field the job equals what agent-plugin builds for
+// shape. The launch id and arg errors wrap dispatcher.ErrLaunchInvalid (the
+// item can never launch, so the Dispatcher escalates it); cfg and catalog
+// errors do not, since they are about every item. For add-field the job equals what agent-plugin builds for
 // "/agent add-field <args>" on <org>/<service>-controller (issue 0, author
 // ack-autopilot), apart from the name, startTime and the ack-autopilot/
 // labels and annotations.
@@ -110,14 +112,14 @@ func (c *Catalog) Build(cfg Config, req dispatcher.LaunchRequest) (*ProwJob, err
 	}
 	m := launchIDRE.FindStringSubmatch(req.LaunchID)
 	if m == nil {
-		return nil, fmt.Errorf("launch id %q is not a dispatcher launch id", req.LaunchID)
+		return nil, fmt.Errorf("launch id %q is not a dispatcher launch id: %w", req.LaunchID, dispatcher.ErrLaunchInvalid)
 	}
 	hash, gen, run := m[1], m[2], m[3]
 	if strings.HasPrefix(run, "f") && (req.Workflow != "sdk-bump" || req.Args["mode"] != ModeRefresh) {
-		return nil, fmt.Errorf("launch id %q names a refresh, which only sdk-bump --mode refresh is", req.LaunchID)
+		return nil, fmt.Errorf("launch id %q names a refresh, which only sdk-bump --mode refresh is: %w", req.LaunchID, dispatcher.ErrLaunchInvalid)
 	}
 	if err := checkArgs(req.Workflow, w, req.Args, "sha256:"+hash); err != nil {
-		return nil, fmt.Errorf("%s: %w", req.Workflow, err)
+		return nil, fmt.Errorf("%s: %w: %w", req.Workflow, err, dispatcher.ErrLaunchInvalid)
 	}
 	timeout, err := w.timeout()
 	if err != nil {

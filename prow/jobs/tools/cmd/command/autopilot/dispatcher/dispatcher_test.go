@@ -16,6 +16,7 @@ package dispatcher
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -93,6 +94,49 @@ func TestTickLaunchErrorLeavesQueued(t *testing.T) {
 	require.Len(t, res.Problems, 1)
 	assert.Contains(t, res.Problems[0], "denied")
 	assert.Equal(t, ledger.Queued, bump.State)
+}
+
+// TestTickEscalatesInvalidLaunchArgs: a request the launcher can never accept
+// escalates its item at once and frees its slot, so the next config-only item
+// launches in the same tick; any other launch error leaves the item QUEUED.
+func TestTickEscalatesInvalidLaunchArgs(t *testing.T) {
+	a := item("api-change|s3|Bucket|spec:A|needs-config", "config-only", ledger.Queued)
+	b := item("api-change|iam|Role|spec:A|needs-config", "config-only", ledger.Queued)
+	c := item("api-change|rds|DBInstance|spec:A|needs-config", "config-only", ledger.Queued)
+	d := item("api-change|eks|Cluster|spec:A|needs-config", "config-only", ledger.Queued)
+	for i, w := range []*ledger.WorkItem{a, b, c, d} {
+		// Launch order a, b, c, d.
+		w.History[0].TS = now.Add(time.Duration(i-10) * time.Minute).UTC().Format(time.RFC3339)
+	}
+	items := ledgerOf(a, b, c, d)
+	p := testPolicy(t)
+	p.Budgets.MaxConcurrentLLMRuns = 5
+	f := &fakeLauncher{launchErrFor: map[string]error{
+		launchID(a, 1): fmt.Errorf("add-field: arg %q has a value of the wrong shape: %w", "field", ErrLaunchInvalid),
+		launchID(b, 1): fmt.Errorf("add-field: %w", ErrLaunchInvalid),
+		launchID(c, 1): errors.New("connection refused"),
+	}}
+	res := Tick(context.Background(), Config{Now: now, Policy: &p, Launcher: f}, items)
+
+	for _, w := range []*ledger.WorkItem{a, b} {
+		assert.Equal(t, ledger.Escalated, w.State, w.Key)
+		assert.Equal(t, ReasonInvalidLaunchArgs, last(w).Reason)
+		assert.Equal(t, &ledger.Verdict{Outcome: OutcomeNeedsHuman, Reason: ReasonInvalidLaunchArgs}, w.Verdict)
+		assert.Nil(t, w.Claim)
+	}
+	assert.Equal(t, ledger.Queued, c.State, "a transient error is retried next tick")
+	require.Len(t, res.Launched, 1, "c keeps its slot this tick; d takes the other")
+	assert.Equal(t, launchID(d, 1), res.Launched[0].LaunchID)
+	assert.Equal(t, ledger.Running, d.State)
+	require.Len(t, res.Problems, 3)
+	assert.Contains(t, res.Problems[0], "escalated INVALID_LAUNCH_ARGS")
+	assert.Contains(t, res.Problems[2], "connection refused")
+	assertLints(t, items)
+
+	// A shadow launcher never escalates.
+	e := item(fieldKey, "config-only", ledger.Queued)
+	Tick(context.Background(), Config{Now: now, Policy: &p, Launcher: &ShadowLauncher{}, DryRun: true}, ledgerOf(e))
+	assert.Equal(t, ledger.Queued, e.State)
 }
 
 func TestTickWithoutPolicyRoutesOnly(t *testing.T) {
