@@ -54,10 +54,7 @@ func bumpPassed(t *testing.T) (*ledger.WorkItem, *fakeGH, gateLauncher) {
 	require.Empty(t, gate(context.Background(), ledgerOf(w), testEnv(gh, l, false)))
 	require.Equal(t, ledger.Gating, w.State)
 	require.Equal(t, dodWorkflow, w.Claim.Workflow)
-	d := w.Claim.LaunchID
-	l.statuses[d] = Status{Phase: PhaseFinished, Job: JobSucceeded}
-	l.verdicts[d] = verdictFor(t, w, dod.StatusPass, "")
-	l.sigs[d] = signFor(t, l.verdicts[d])
+	passGateJobs(t, l, w)
 	return w, gh, l
 }
 
@@ -70,9 +67,11 @@ func TestGateSDKBumpPassLaunchesADodJob(t *testing.T) {
 	items := ledgerOf(w)
 	assert.Empty(t, gate(context.Background(), items, testEnv(gh, l, true)))
 	assert.Equal(t, ledger.Gating, w.State)
-	require.Len(t, l.launched, 1)
+	require.Len(t, l.launched, 2, "the dod gate's two jobs")
 	assert.Equal(t, dodWorkflow, l.launched[0].Workflow)
+	assert.Equal(t, dodExecWorkflow, l.launched[1].Workflow)
 	assert.Equal(t, head1, l.launched[0].Args["head-sha"])
+	assert.Equal(t, head1, l.launched[1].Args["head-sha"])
 	assert.Equal(t, "GATE_SDK_BUMP_ADVISORY "+l.launched[0].LaunchID, last(w).Reason)
 	assert.Equal(t, l.launched[0].LaunchID, w.Claim.LaunchID)
 	require.NotNil(t, w.Gate)
@@ -174,14 +173,23 @@ func TestGateEnvFailureLaunchesADodJob(t *testing.T) {
 	assert.Empty(t, l.launched)
 	e = at(e, e.now.Add(time.Minute))
 	gate(context.Background(), items, e)
-	require.Len(t, l.launched, 1)
-	req := l.launched[0]
+	require.Len(t, l.launched, 2)
+	req, exec := l.launched[0], l.launched[1]
 	assert.Equal(t, dodWorkflow, req.Workflow)
 	assert.Equal(t, "autopilot-"+w.KeyHash[7:]+"-g1-d1", req.LaunchID)
-	assert.Equal(t, map[string]string{
+	assert.Equal(t, dodExecWorkflow, exec.Workflow)
+	assert.Equal(t, "autopilot-"+w.KeyHash[7:]+"-g1-x1", exec.LaunchID)
+	args := map[string]string{
 		"service": "s3", "pr": "7", "head-sha": head1, "base-sha": base1, "pr-author": "ack-bot",
 		"work-item": w.KeyHash, "change-class": "SDK-bump",
-	}, req.Args)
+	}
+	assert.Equal(t, args, exec.Args)
+	args["delegated-ref"] = exec.LaunchID + "@" + head1
+	assert.Equal(t, args, req.Args)
+	assert.Equal(t, dodTimeout, req.Timeout)
+	assert.Equal(t, dodTimeout, exec.Timeout)
+	assert.Equal(t, exec.LaunchID, w.Gate.ExecLaunchID)
+	assert.Equal(t, []string{req.LaunchID, exec.LaunchID}, w.Links.ProwJobs[len(w.Links.ProwJobs)-2:])
 	assert.Equal(t, []ledger.State{ledger.RetryEnv, ledger.Gating}, states(w)[len(w.History)-2:])
 	assert.Equal(t, req.LaunchID, w.Claim.LaunchID)
 	assert.Equal(t, dodWorkflow, w.Claim.Workflow)
@@ -190,18 +198,40 @@ func TestGateEnvFailureLaunchesADodJob(t *testing.T) {
 	assertLints(t, items)
 }
 
+// gateEnvFailures are the ways a dod gate fails for the environment: a
+// static verdict whose only failure is the SDK model it could not fetch, an
+// exec job Prow errored or aborted, and a dod job Prow errored.
+var gateEnvFailures = map[string]func(t *testing.T, l gateLauncher, w *ledger.WorkItem){
+	"model fetch": func(t *testing.T, l gateLauncher, w *ledger.WorkItem) {
+		finishGate(t, l, w, dod.StatusFail, JobSucceeded, "sensitive-field:SDK_MODEL_MISSING")
+	},
+	"exec errored": func(t *testing.T, l gateLauncher, w *ledger.WorkItem) {
+		finishGate(t, l, w, dod.StatusPending, JobErrored)
+	},
+	"exec aborted": func(t *testing.T, l gateLauncher, w *ledger.WorkItem) {
+		finishGate(t, l, w, dod.StatusPending, JobAborted)
+	},
+	"dod errored": func(t *testing.T, l gateLauncher, w *ledger.WorkItem) {
+		finishGate(t, l, w, dod.StatusPending, JobSucceeded)
+		l.statuses[w.Claim.LaunchID] = Status{Phase: PhaseFinished, Job: JobErrored}
+	},
+}
+
 func TestGateEnvRetriesAreCapped(t *testing.T) {
 	for _, reason := range []string{"regen-clean:REGEN_FAILED", "build:BUILD_SANDBOX_FAILED"} {
-		t.Run(reason, func(t *testing.T) { testGateEnvRetriesAreCapped(t, reason) })
+		for name, fail := range gateEnvFailures {
+			t.Run(reason+" then "+name, func(t *testing.T) { testGateEnvRetriesAreCapped(t, reason, fail) })
+		}
 	}
 }
 
 // testGateEnvRetriesAreCapped: two env retries per head, 1h then 4h after
-// the failure, then three long back-offs (1d, 3d, 7d) with one dod job
-// after each, and only then GATE_ENV_EXHAUSTED (the back-off, applied to the
-// gate: the agent never runs again). The 24h stall clock does not run
-// during a wait. A PR a person changed escalates after the short retries.
-func testGateEnvRetriesAreCapped(t *testing.T, reason string) {
+// the failure, then three long back-offs (1d, 3d, 7d) with one dod gate
+// after each, and only then GATE_ENV_EXHAUSTED (applied to the gate: the
+// agent never runs again). The 24h stall clock does not run during a wait.
+// A PR a person changed escalates after the short retries. sdk-bump's own
+// verdict fails first with reason; each dod gate then fails as fail does.
+func testGateEnvRetriesAreCapped(t *testing.T, reason string, fail func(*testing.T, gateLauncher, *ledger.WorkItem)) {
 	for _, pinned := range []bool{false, true} {
 		w, gh, l := bumpGating(t, dod.StatusFail, "", reason)
 		if pinned {
@@ -219,16 +249,15 @@ func testGateEnvRetriesAreCapped(t *testing.T, reason string) {
 			e = at(e, e.now.Add(wait-time.Minute))
 			assert.Empty(t, gate(context.Background(), items, e))
 			require.Equal(t, ledger.RetryEnv, w.State, "waits %s, not stalled", wait)
-			require.Len(t, l.launched, i, "waits %s", wait)
+			require.Len(t, dodLaunches(l.fakeLauncher), i, "waits %s", wait)
 			e = at(e, e.now.Add(time.Minute))
-			gate(context.Background(), items, e) // d<i+1>
-			require.Len(t, l.launched, i+1)
+			gate(context.Background(), items, e) // d<i+1>, x<i+1>
+			require.Len(t, dodLaunches(l.fakeLauncher), i+1)
+			require.Len(t, l.launched, 2*(i+1))
 			assertLints(t, items)
-			id := w.Claim.LaunchID
-			l.statuses[id] = Status{Phase: PhaseFinished, Job: JobFailed}
-			l.verdicts[id] = l.verdicts[w.Links.ProwJobs[0]]
-			l.sigs[id] = signFor(t, l.verdicts[id])
+			fail(t, l, w)
 			gate(context.Background(), items, e)
+			require.Equal(t, ledger.Gating, states(w)[len(w.History)-2], "the gate failed for the environment")
 			if i >= 1 && !pinned && i < len(waits)-1 {
 				assert.Contains(t, last(w).Reason, "GATE_ENV_BACKOFF")
 				assert.Equal(t, i, w.Gate.EnvRounds)
@@ -258,26 +287,34 @@ func TestGateAddFieldLaunchesDodThenPasses(t *testing.T) {
 	e := testEnv(gh, l, true)
 
 	gate(context.Background(), items, e)
-	require.Len(t, l.launched, 1)
-	id := l.launched[0].LaunchID
+	require.Len(t, l.launched, 2)
+	id, x := l.launched[0].LaunchID, l.launched[1].LaunchID
 	assert.Equal(t, ledger.Gating, w.State)
 	assert.Equal(t, ledger.GateSourceDod, w.Gate.Source)
+	assert.Equal(t, x, w.Gate.ExecLaunchID)
 	assert.Equal(t, 1, w.Gate.Gates)
 	assertLints(t, items)
 
 	// Still running: nothing changes.
 	l.statuses[id] = Status{Phase: PhaseRunning}
+	l.statuses[x] = Status{Phase: PhaseRunning}
 	gate(context.Background(), items, e)
 	assert.Equal(t, ledger.Gating, w.State)
 
-	l.statuses[id] = Status{Phase: PhaseFinished, Job: JobSucceeded}
-	l.verdicts[id] = verdictFor(t, w, dod.StatusPass, "")
-	l.sigs[id] = signFor(t, l.verdicts[id])
+	// The static job is done (exit 3, a Prow failure), the exec job not yet.
+	finishGate(t, l, w, dod.StatusPending, "")
+	assert.Empty(t, gate(context.Background(), items, e))
+	assert.Equal(t, ledger.Gating, w.State)
+	assert.Empty(t, w.Gate.Verdict)
+
+	l.statuses[x] = Status{Phase: PhaseFinished, Job: JobSucceeded}
 	assert.Empty(t, gate(context.Background(), items, e))
 	assert.Equal(t, ledger.HumanReview, w.State)
 	assert.Equal(t, ledger.GatePass, w.Gate.Verdict)
+	assert.Equal(t, ledger.GateExecSucceeded, w.Gate.Exec)
 	assert.Equal(t, dod.Digest(l.verdicts[id]), w.Gate.Digest)
 	assert.Equal(t, []int{7}, gh.ready)
+	assert.Empty(t, l.aborted)
 	assertLints(t, items)
 }
 
@@ -290,10 +327,7 @@ func TestGateNewResourceStaysDraft(t *testing.T) {
 	l := gateLauncher{fakeLauncher: &fakeLauncher{statuses: map[string]Status{}}, verdicts: map[string][]byte{}, sigs: map[string][]byte{}}
 	e := testEnv(gh, l, true)
 	gate(context.Background(), ledgerOf(w), e)
-	id := w.Claim.LaunchID
-	l.statuses[id] = Status{Phase: PhaseFinished, Job: JobSucceeded}
-	l.verdicts[id] = verdictFor(t, w, dod.StatusPass, "")
-	l.sigs[id] = signFor(t, l.verdicts[id])
+	passGateJobs(t, l, w)
 	gate(context.Background(), ledgerOf(w), e)
 	assert.Equal(t, ledger.HumanReview, w.State)
 	assert.Equal(t, "DRAFT_LEVEL", last(w).Reason)
@@ -414,18 +448,44 @@ func TestGateRegatesWhenTheHeadMovedDuringTheJob(t *testing.T) {
 	l := gateLauncher{fakeLauncher: &fakeLauncher{statuses: map[string]Status{}}, verdicts: map[string][]byte{}, sigs: map[string][]byte{}}
 	e := testEnv(gh, l, true)
 	gate(context.Background(), ledgerOf(w), e)
-	d1 := w.Claim.LaunchID
-	l.statuses[d1] = Status{Phase: PhaseFinished, Job: JobSucceeded}
-	l.verdicts[d1] = verdictFor(t, w, dod.StatusPass, "")
-	l.sigs[d1] = signFor(t, l.verdicts[d1])
+	passGateJobs(t, l, w)
 	p := gh.prs[7]
 	p.HeadSHA = head2
 	gh.prs[7] = p
 	gate(context.Background(), ledgerOf(w), e)
-	require.Len(t, l.launched, 2)
-	assert.Equal(t, head2, l.launched[1].Args["head-sha"])
+	require.Len(t, l.launched, 4)
+	assert.Equal(t, head2, l.launched[2].Args["head-sha"])
+	assert.Equal(t, head2, l.launched[3].Args["head-sha"])
 	assert.Equal(t, 2, w.Gate.Gates)
 	assert.Contains(t, last(w).Reason, "GATE_HEAD_MOVED")
+}
+
+// A head move while the gate's jobs still run stops both at once and gates
+// the new head, with no env retry charged.
+func TestGateHeadMoveAbortsTheRunningPair(t *testing.T) {
+	w := gating(running(item(fieldKey, "config-only", ledger.Queued), "2026-11-12T08:30:00Z", 1, 3))
+	gh := newFakeGH()
+	gh.prs[7] = openPR(w, "ack-agent")
+	l := gateLauncher{fakeLauncher: &fakeLauncher{statuses: map[string]Status{}}, verdicts: map[string][]byte{}, sigs: map[string][]byte{}}
+	e := testEnv(gh, l, true)
+	items := ledgerOf(w)
+	gate(context.Background(), items, e)
+	d1, x1 := w.Claim.LaunchID, w.Gate.ExecLaunchID
+	l.statuses[d1] = Status{Phase: PhaseRunning}
+	l.statuses[x1] = Status{Phase: PhaseRunning}
+	p := gh.prs[7]
+	p.HeadSHA = head2
+	gh.prs[7] = p
+	assert.Empty(t, gate(context.Background(), items, e))
+	assert.Equal(t, []string{d1, x1}, l.aborted)
+	require.Len(t, l.launched, 4)
+	assert.Equal(t, head2, w.Gate.HeadSHA)
+	assert.Equal(t, head2, l.launched[3].Args["head-sha"])
+	assert.Equal(t, execID(w.Claim.LaunchID)+"@"+head2, l.launched[2].Args["delegated-ref"])
+	assert.True(t, strings.HasSuffix(w.Claim.LaunchID, "-d2"), w.Claim.LaunchID)
+	assert.Zero(t, w.Gate.EnvRetries)
+	assert.Contains(t, last(w).Reason, "GATE_HEAD_MOVED")
+	assertLints(t, items)
 }
 
 func TestGateShadowLauncherChangesNothing(t *testing.T) {
@@ -552,7 +612,7 @@ func TestGateStallClockStopsWhileHeld(t *testing.T) {
 			at("2026-11-14T09:30:00Z")
 			items := ledgerOf(w)
 			assert.Empty(t, gate(context.Background(), items, e))
-			require.Len(t, l.launched, 1)
+			require.Len(t, l.launched, 2)
 			assert.Equal(t, ledger.Gating, w.State)
 
 			// Still stalls 24h after the resume.
@@ -583,14 +643,15 @@ func TestGateBurnsATakenDodID(t *testing.T) {
 	require.Len(t, problems, 1)
 	assert.Contains(t, problems[0], "launch id taken")
 	assert.Equal(t, ledger.Gating, w.State)
-	assert.Equal(t, taken, w.Links.ProwJobs[len(w.Links.ProwJobs)-1], "burned")
+	assert.Equal(t, []string{taken, execID(taken)}, w.Links.ProwJobs[len(w.Links.ProwJobs)-2:], "the pair is burned")
 	assertLints(t, items)
 
 	l.launchErr = nil
 	assert.Empty(t, gate(context.Background(), items, e))
-	require.Len(t, l.launched, 1)
+	require.Len(t, l.launched, 2)
 	assert.NotEqual(t, taken, l.launched[0].LaunchID)
 	assert.True(t, strings.HasSuffix(l.launched[0].LaunchID, "-d2"), l.launched[0].LaunchID)
+	assert.True(t, strings.HasSuffix(l.launched[1].LaunchID, "-x2"), l.launched[1].LaunchID)
 	assert.Equal(t, l.launched[0].LaunchID, w.Claim.LaunchID)
 	assertLints(t, items)
 
@@ -658,13 +719,14 @@ func TestGateHeadMovedBeforeTheVerdictChargesNoEnvRetry(t *testing.T) {
 	gate(context.Background(), ledgerOf(w), e)
 	d1 := w.Claim.LaunchID
 	l.statuses[d1] = Status{Phase: PhaseFinished, Job: JobFailed}
+	l.statuses[execID(d1)] = Status{Phase: PhaseFinished, Job: JobFailed}
 	p := gh.prs[7]
 	p.HeadSHA = head2
 	gh.prs[7] = p
 	items := ledgerOf(w)
 	assert.Empty(t, gate(context.Background(), items, e))
-	require.Len(t, l.launched, 2)
-	assert.Equal(t, head2, l.launched[1].Args["head-sha"])
+	require.Len(t, l.launched, 4)
+	assert.Equal(t, head2, l.launched[2].Args["head-sha"])
 	assert.Equal(t, ledger.Gating, w.State)
 	assert.Equal(t, head2, w.Gate.HeadSHA)
 	assert.Zero(t, w.Gate.EnvRetries)
@@ -683,8 +745,8 @@ func dodGating(t *testing.T) (*ledger.WorkItem, *fakeGH, gateLauncher, prEnv, st
 	e := testEnv(gh, l, true)
 	gate(context.Background(), ledgerOf(w), e)
 	id := w.Claim.LaunchID
-	l.statuses[id] = Status{Phase: PhaseFinished, Job: JobSucceeded}
-	l.verdicts[id] = verdictFor(t, w, dod.StatusPass, "")
+	passGateJobs(t, l, w)
+	delete(l.sigs, id)
 	return w, gh, l, e, id
 }
 
@@ -711,10 +773,10 @@ func TestGateDodVerdictMustBeSigned(t *testing.T) {
 			assert.Empty(t, gate(context.Background(), items, e))
 			assert.Equal(t, ledger.Escalated, w.State)
 			assert.Equal(t, "GATE_VERDICT_UNSIGNED", last(w).Reason)
-			assert.Equal(t, []string{id}, l.aborted, "abortClaim")
+			assert.Equal(t, []string{id, execID(id)}, l.aborted, "abortClaim stops the pair")
 			assert.Nil(t, w.Claim)
 			assert.Empty(t, gh.ready)
-			assert.Len(t, l.launched, 1, "never retried")
+			assert.Len(t, l.launched, 2, "never retried")
 			assertLints(t, items)
 		})
 	}
@@ -765,13 +827,13 @@ func TestGateDodVerdictForAnotherHead(t *testing.T) {
 	items := ledgerOf(w)
 	gate(context.Background(), items, e)
 	d1 := w.Claim.LaunchID
-	l.statuses[d1] = Status{Phase: PhaseFinished, Job: JobSucceeded}
-	l.verdicts[d1] = reVerdict(t, verdictFor(t, w, dod.StatusPass, ""), func(v *dod.Verdict) { v.Subject.HeadSHA = head2 })
+	passGateJobs(t, l, w)
+	l.verdicts[d1] = reVerdict(t, l.verdicts[d1], func(v *dod.Verdict) { v.Subject.HeadSHA = head2 })
 	l.sigs[d1] = signFor(t, l.verdicts[d1])
 	assert.Empty(t, gate(context.Background(), items, e))
 	assert.Equal(t, ledger.RetryEnv, w.State)
 	assert.Equal(t, "GATE_VERIFY_FAILED", last(w).Reason)
-	assert.Len(t, l.launched, 1)
+	assert.Len(t, l.launched, 2)
 	assert.Empty(t, gh.ready)
 	assertLints(t, items)
 }

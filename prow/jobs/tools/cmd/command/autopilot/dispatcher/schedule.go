@@ -124,8 +124,8 @@ func newLoad(items map[string]*ledger.WorkItem, b policy.Budgets, now time.Time,
 	for _, w := range items {
 		if w.State.ActiveRun() {
 			l.runsPerRepo[w.Repo]++
-			// Only RUNNING holds an LLM or lane slot; a
-			// GATING or RETRY_ENV item waits on a dod job, which runs no LLM.
+			// Only RUNNING holds an LLM or lane slot; a GATING or RETRY_ENV
+			// item waits on its dod gate, which runs no LLM.
 			if w.State == ledger.Running && w.Claim != nil {
 				l.laneRuns[w.Claim.Workflow]++
 				if llmWorkflow(w.Claim.Workflow) {
