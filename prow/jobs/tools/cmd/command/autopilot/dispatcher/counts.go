@@ -14,6 +14,8 @@
 package dispatcher
 
 import (
+	"time"
+
 	"github.com/aws-controllers-k8s/test-infra/prow/jobs/tools/cmd/command/autopilot/ledger"
 )
 
@@ -33,6 +35,56 @@ type Counts struct {
 	// ItemsEscalatedInfra the part of them InfraFailure counts (an
 	// exhausted back-off, GATE_ENV_EXHAUSTED, STATUS_UNREADABLE, ...).
 	ItemsEscalated, ItemsEscalatedInfra int
+	// TokensSpent and E2ERuns are what the items' usage (ledger Usage, which
+	// reconcile adds each finished run's result to) gained this tick.
+	TokensSpent int64
+	E2ERuns     int
+}
+
+// usages records each item's usage before a tick.
+func usages(items map[string]*ledger.WorkItem) map[string]ledger.Usage {
+	out := make(map[string]ledger.Usage, len(items))
+	for k, w := range items {
+		if w.Usage != nil {
+			out[k] = *w.Usage
+		}
+	}
+	return out
+}
+
+// spent is what the items' usage gained since before. Usage only grows;
+// a smaller value (a hand edit) counts nothing.
+func spent(before map[string]ledger.Usage, items map[string]*ledger.WorkItem) (tokens int64, e2e int) {
+	for k, w := range items {
+		if w.Usage == nil {
+			continue
+		}
+		b := before[k]
+		if d := w.Usage.Tokens - b.Tokens; d > 0 {
+			tokens += d
+		}
+		if d := w.Usage.E2ERuns - b.E2ERuns; d > 0 {
+			e2e += d
+		}
+	}
+	return tokens, e2e
+}
+
+// RunsOverdue counts the runs in flight past their deadline after a tick:
+// RUNNING items, GATING items waiting on a dod job, and triage runs. The
+// reaper ends them once the grace has passed too; until then this is the
+// signal that one hangs.
+func RunsOverdue(items map[string]*ledger.WorkItem, now time.Time) int {
+	n := 0
+	for _, w := range items {
+		if c := w.Claim; c != nil && (w.State == ledger.Running || (w.State == ledger.Gating && c.Workflow == dodWorkflow)) && overdue(c, 0, now) {
+			n++
+		}
+		if t := w.Triage; t != nil && t.Claim != nil && overdue(t.Claim, 0, now) {
+			n++
+		}
+	}
+	return n
 }
 
 // historyLens records each item's history length before a tick.

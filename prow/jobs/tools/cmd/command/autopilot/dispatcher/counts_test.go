@@ -415,3 +415,36 @@ func TestTickCountsLLMDecisionsAndBackoff(t *testing.T) {
 	require.Contains(t, last(gen).Reason, "NEW_GENERATION 2 E2E_SETUP_FAILED")
 	assert.Equal(t, Counts{RunsCompleted: 1, RunsFailed: 1, RunsFailedInfra: 1, ItemsEscalated: 2}, res.Counts)
 }
+
+// TestTickCountsSpend: the tick's spend is what the items'
+// usage gained, not their lifetime totals.
+func TestTickCountsSpend(t *testing.T) {
+	p := testPolicy(t)
+	a := running(item(bumpKey, "SDK-bump", ledger.Queued), "2026-11-12T08:30:00Z", 1, 3)
+	a.Usage = &ledger.Usage{Tokens: 1000, E2ERuns: 1}
+	b := running(item(fieldKey, "config-only", ledger.Queued), "2026-11-12T08:30:00Z", 1, 3)
+	sa, sb := finished("needs_human", "AMBIGUOUS_SPEC", ""), finished("failed", "BUILD_FAILED", "")
+	sa.Result.Tokens, sa.Result.E2ERuns = 500, 2
+	sb.Result.Tokens = 70
+	l := &fakeLauncher{statuses: map[string]Status{a.Claim.LaunchID: *sa, b.Claim.LaunchID: *sb}}
+	res := Tick(context.Background(), Config{Now: now, Policy: &p, Launcher: l, DryRun: true}, ledgerOf(a, b))
+	assert.Equal(t, int64(570), res.Counts.TokensSpent)
+	assert.Equal(t, 2, res.Counts.E2ERuns)
+	assert.Equal(t, int64(1500), a.Usage.Tokens)
+}
+
+// TestRunsOverdue: runs in flight past their deadline, before the reaper's
+// grace ends them.
+func TestRunsOverdue(t *testing.T) {
+	late := running(item(bumpKey, "SDK-bump", ledger.Queued), "2026-11-12T08:30:00Z", 1, 3)
+	late.Claim.Deadline = "2026-11-12T08:59:00Z"
+	onTime := running(item(fieldKey, "config-only", ledger.Queued), "2026-11-12T08:30:00Z", 1, 3)
+	onTime.Claim.Deadline = "2026-11-12T10:00:00Z"
+	gatingRun := gating(running(item("api-change|s3|Bucket|spec:C|needs-config", "config-only", ledger.Queued), "2026-11-12T08:30:00Z", 1, 3))
+	gatingRun.Claim.Deadline = "2026-11-12T08:00:00Z" // the finished run's claim, not a dod job
+	dodLate := gating(running(item("api-change|s3|Bucket|spec:D|needs-config", "config-only", ledger.Queued), "2026-11-12T08:30:00Z", 1, 3))
+	dodLate.Claim.Workflow, dodLate.Claim.Deadline = dodWorkflow, "2026-11-12T08:00:00Z"
+	triaging := item("api-change|s3|Bucket|spec:E|needs-config", "config-only", ledger.Detected)
+	triaging.Triage = &ledger.Triage{Mode: ledger.TriageModeAPI, Claim: &ledger.Claim{LaunchID: "t", Deadline: "2026-11-12T08:00:00Z"}}
+	assert.Equal(t, 3, RunsOverdue(ledgerOf(late, onTime, gatingRun, dodLate, triaging), now))
+}
