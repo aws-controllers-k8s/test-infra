@@ -28,11 +28,17 @@ type Env struct {
 	Region string // AWS_REGION
 }
 
-// EnvFrom reads the environment of a decorated Prow pod: PROW_IMAGES_REPO_URI
-// and TEST_INFRA_ORG (set by the autopilot-dispatch periodic and
-// preset-github-secrets), AWS_REGION (Prow's default decoration env), and
-// JOB_SPEC, whose decoration_config names the logs bucket this Prow uploads
-// to. The Dispatcher's runs upload to the same bucket.
+// SDKBumpWriteEnv is sdk-bump's write switch in the Dispatcher job's
+// environment: "true" launches sdk-bump with AUTOPILOT_SDK_BUMP_WRITE=true.
+// The autopilot-dispatch periodic sets "false".
+const SDKBumpWriteEnv = "AUTOPILOT_SDK_BUMP_WRITE_ENABLED"
+
+// EnvFrom reads the environment of a decorated Prow pod: PROW_IMAGES_REPO_URI,
+// TEST_INFRA_ORG and AUTOPILOT_SDK_BUMP_WRITE_ENABLED (set by the
+// autopilot-dispatch periodic and preset-github-secrets), AWS_REGION (Prow's
+// default decoration env), and JOB_SPEC, whose decoration_config names the
+// logs bucket this Prow uploads to. The Dispatcher's runs upload to the same
+// bucket.
 func EnvFrom(getenv func(string) string) (Env, error) {
 	e := Env{
 		Vars:   Vars{ImagesRepo: getenv("PROW_IMAGES_REPO_URI"), TestInfraOrg: getenv("TEST_INFRA_ORG")},
@@ -40,6 +46,13 @@ func EnvFrom(getenv func(string) string) (Env, error) {
 	}
 	if err := e.Vars.validate(); err != nil {
 		return Env{}, err
+	}
+	switch w := getenv(SDKBumpWriteEnv); w {
+	case "", "false":
+	case "true":
+		e.Vars.SDKBumpWrite = true
+	default:
+		return Env{}, fmt.Errorf("%s %q is not \"true\" or \"false\"", SDKBumpWriteEnv, w)
 	}
 	var spec struct {
 		DecorationConfig *struct {

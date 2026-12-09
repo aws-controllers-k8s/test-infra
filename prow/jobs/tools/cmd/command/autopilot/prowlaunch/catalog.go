@@ -27,6 +27,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -126,6 +127,9 @@ var agentPod = podShape{
 type Vars struct {
 	ImagesRepo   string // PROW_IMAGES_REPO_URI
 	TestInfraOrg string // TEST_INFRA_ORG
+	// SDKBumpWrite is sdk-bump's own write switch
+	// (AUTOPILOT_SDK_BUMP_WRITE_ENABLED), not a token.
+	SDKBumpWrite bool
 }
 
 var (
@@ -235,10 +239,13 @@ func LoadImage(path, key string, v Vars) (string, error) {
 // autopilot-sdk-bump-<service> periodic (prow/jobs/templates/periodics/
 // autopilot-sdk-bump.tpl) with preset-github-secrets inlined, since presets
 // apply only to jobs Prow loads from its config. Its args reach
-// scripts/autopilot-sdk-bump.sh as environment variables. The real launcher
-// runs it for real (AUTOPILOT_SDK_BUMP_WRITE=true): the launcher being on is
-// the switch.
-func SDKBump(image, org string) Workflow {
+// scripts/autopilot-sdk-bump.sh as environment variables. write sets
+// AUTOPILOT_SDK_BUMP_WRITE: it is the lane's own switch
+// (AUTOPILOT_SDK_BUMP_WRITE_ENABLED in autopilot-dispatch.tpl), separate from
+// the launcher's and from services:, because the pod holds ack-bot's token
+// while it builds untrusted code (SECURITY-REVIEW.md). With it off, bump and
+// refresh runs are dry runs: they push nothing and edit no PR.
+func SDKBump(image, org string, write bool) Workflow {
 	return Workflow{
 		Description:  "ACK Autopilot sdk-bump, started by the Dispatcher",
 		Image:        image,
@@ -247,7 +254,7 @@ func SDKBump(image, org string) Workflow {
 		OptionalArgs: []string{"mode"},
 		Timeout:      "3h",
 		Environment: map[string]string{
-			"AUTOPILOT_SDK_BUMP_WRITE": "true",
+			"AUTOPILOT_SDK_BUMP_WRITE": strconv.FormatBool(write),
 			"AUTOPILOT_ORG":            org,
 			// preset-github-secrets (prow/config/templates/config-ConfigMap.yaml).
 			"GITHUB_ACTOR":    "ack-bot",
@@ -325,5 +332,5 @@ func FromCheckout(root string, v Vars) (*Catalog, error) {
 	if err != nil {
 		return nil, err
 	}
-	return NewCatalog(aw, SDKBump(image, v.TestInfraOrg))
+	return NewCatalog(aw, SDKBump(image, v.TestInfraOrg, v.SDKBumpWrite))
 }

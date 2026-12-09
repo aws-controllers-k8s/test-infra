@@ -63,6 +63,14 @@
           # applied, and serviceAccountName above set to autopilot-dispatcher.
           - name: AUTOPILOT_LAUNCHER_ENABLED
             value: "false"
+          # "true" launches sdk-bump with AUTOPILOT_SDK_BUMP_WRITE=true (push
+          # autopilot/<svc>/sdk-bump, open and edit the draft PR as ack-bot);
+          # "false" makes every bump and refresh run a dry run. The lane's own
+          # switch, apart from the launcher's: its pod builds untrusted code
+          # with ack-bot's token, so keep it "false" until the sdk-bump "Going
+          # live" items in prow/autopilot/deploy/SECURITY-REVIEW.md are done.
+          - name: AUTOPILOT_SDK_BUMP_WRITE_ENABLED
+            value: "false"
           # The prow launcher resolves agent-workflows.yaml's image repository
           # with it, as the agent-workflow-config chart does for agent-plugin.
           - name: PROW_IMAGES_REPO_URI

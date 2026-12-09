@@ -33,7 +33,7 @@ func testCatalog(t *testing.T) *Catalog {
 	require.NoError(t, err)
 	image, err := LoadImage("testdata/images_config.yaml", SDKBumpImageKey, testVars)
 	require.NoError(t, err)
-	c, err := NewCatalog(aw, SDKBump(image, testVars.TestInfraOrg))
+	c, err := NewCatalog(aw, SDKBump(image, testVars.TestInfraOrg, testVars.SDKBumpWrite))
 	require.NoError(t, err)
 	return c
 }
@@ -63,7 +63,7 @@ func TestVarsAreResolvedAndChecked(t *testing.T) {
 	_, err = LoadAgentWorkflows(path, testVars)
 	assert.ErrorContains(t, err, "privileged", "an unknown key that could shape the pod fails")
 
-	_, err = NewCatalog(map[string]Workflow{}, SDKBump("r:t", "o"))
+	_, err = NewCatalog(map[string]Workflow{}, SDKBump("r:t", "o", false))
 	assert.ErrorContains(t, err, "no add-field")
 }
 
@@ -80,6 +80,22 @@ func TestTheRealAgentWorkflowsLoad(t *testing.T) {
 	}
 	assert.True(t, strings.HasPrefix(af.Image, "registry.example/prow:add-resource-"), af.Image)
 	assert.True(t, strings.HasPrefix(c.workflows["sdk-bump"].Image, "registry.example/prow:prow-auto-generate-controllers-"))
+}
+
+// TestSDKBumpWriteIsItsOwnSwitch: sdk-bump writes only when the Dispatcher's
+// AUTOPILOT_SDK_BUMP_WRITE_ENABLED says so; the launcher being on is not
+// enough.
+func TestSDKBumpWriteIsItsOwnSwitch(t *testing.T) {
+	for write, want := range map[bool]string{false: "false", true: "true"} {
+		assert.Equal(t, want, SDKBump("r:t", "o", write).Environment["AUTOPILOT_SDK_BUMP_WRITE"])
+	}
+	root := filepath.Join("..", "..", "..", "..", "..", "..", "..")
+	v := testVars
+	v.SDKBumpWrite = true
+	c, err := FromCheckout(root, v)
+	require.NoError(t, err)
+	assert.Equal(t, "true", c.workflows["sdk-bump"].Environment["AUTOPILOT_SDK_BUMP_WRITE"])
+	assert.Equal(t, "false", testCatalog(t).workflows["sdk-bump"].Environment["AUTOPILOT_SDK_BUMP_WRITE"])
 }
 
 func TestModesMatchSDKBump(t *testing.T) {
