@@ -142,10 +142,16 @@ holds the token too); it never writes.
   file in its artifacts, including a passing `verdict.json` for its real head
   tree. The Dispatcher therefore never reads a
   `verdict.json` from an agent job (`Launcher.Verdict` refuses any workflow but
-  `sdk-bump` and `dod`), and gates agent PRs with its own job. sdk-bump's
-  in-process verdict is trusted because that pod runs no LLM; it is still bound
-  to the PR body's `Gate-Verdict` trailer and checked against the head with
-  `dod.VerifyWith` (tree and ancestry through the GitHub API).
+  `sdk-bump` and `dod`), and gates agent PRs with its own job. It gates
+  sdk-bump PRs with its own job too: sdk-bump's pod runs no
+  LLM, but it builds code nobody reviewed for this run, so its in-process
+  verdict is advice only. Bound to the PR body's `Gate-Verdict` trailer and
+  checked against the head with `dod.VerifyWith` (tree and ancestry through
+  the GitHub API), a failing one stops the PR (retry, reclassify or
+  escalate) and a passing one only launches an `autopilot-dod` job on the
+  head (`GATE_SDK_BUMP_ADVISORY`). sdk-bump never marks a PR ready itself;
+  only a signed dod verdict for the head leads to PR_READY. Cost: one dod
+  job per bump PR head.
   The dod job itself runs the PR's code in its `build` check (go build, vet,
   test, mod tidy). So that this code cannot forge the verdict,
   dispatched mode runs every build step through
@@ -185,7 +191,8 @@ holds the token too); it never writes.
   id>/artifacts/verdict.json` and `verdict.sig`. Triage's
   `autopilot-triage-role` has the same write grant on
   `logs/agent-workflow-triage/*` beside Bedrock invoke.) sdk-bump verdicts are bound to the PR
-  body's `Gate-Verdict` trailer, which the bucket cannot change. A dod verdict
+  body's `Gate-Verdict` trailer, which the bucket cannot change, and can only
+  stop a PR or start its dod job (above). A dod verdict
   is therefore trusted only with a valid Ed25519 signature over its exact
   bytes (`verdict.sig`, `dod.VerifySignature`) from the key in the secret
   `autopilot-dod-signing-key` (data key `key`). The dod job mounts it
@@ -340,7 +347,7 @@ apart, so the time to stop everything is one tick after the switch merges.
 | sdk-bump refresh | 1 per bump (none while one is in flight); outside the caps | one per change of a bump's dependents, plus at most 2 retries of a failed one | 30 min on 2 CPU / 4 Gi; with `AUTOPILOT_SDK_BUMP_WRITE_ENABLED`, edit the bump PR's body, labels, status and draft state |
 | new-resource (add-resource) | 1 (lane `MaxRunning`) | 1 (`policy/new-resource.yaml`, ceiling 1); off unless that file says `enabled: true`; 1 open PR per repo | as add-field: 5 h privileged e2e pod; push to the ack-agent fork; open a **draft** PR that stays draft (draft level) |
 | dod gate | 1 per item in GATING; holds the repo like a run | at most `ledger.MaxEnvRetries` (2) env retries per head, plus one per head move | 2 h unprivileged pod as `autopilot-dod` (AWS: write `logs/autopilot-dod/*` only; no API token), no credentials but its verdict signing key (root-only, 0400); reads public GitHub and the controller at `main`; writes only `verdict.json`, `verdict.sig` and `gate-verdict.txt`. With the key, any dod job could sign a verdict for its own head: the key's only power is making a dod verdict count, which still passes `dod.VerifyWith` |
-| PR ready | one GraphQL call per gated PR | once per gate pass | `markPullRequestReadyForReview` on a PR `links.pr` names, by the bot the lane names, after a passing verdict for its current head; never while `autopilot/blocked-server-default` is on or the head's `autopilot/server-default` status is anything but success; never in a dry run |
+| PR ready | one GraphQL call per gated PR | once per gate pass | `markPullRequestReadyForReview` on a PR `links.pr` names, by the bot the lane names, after a passing signed `autopilot-dod` verdict for its current head (never sdk-bump's own); never while `autopilot/blocked-server-default` is on or the head's `autopilot/server-default` status is anything but success; never in a dry run |
 | triage | 1 (max_concurrent_triage_runs) | 10 (max_triage_launches_per_day) | 30-min unprivileged pod on the build cluster as `autopilot-triage` (no API token); no GitHub token or secrets volume; reads public GitHub; one tool-less Bedrock Converse call through `autopilot-triage-role`, whose only grants are Bedrock invoke on Anthropic models and writes to `logs/agent-workflow-triage/*` (`pod-identity.yaml`); writes only agent-result.json |
 
 A triage run's model cost is bounded by `max_triage_launches_per_day` times the

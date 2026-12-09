@@ -49,7 +49,22 @@ func TestTickLifecycle(t *testing.T) {
 	cfg := Config{Now: now, Policy: &p, Launcher: l, GitHub: gh, PRWriter: gh, Team: map[string]bool{"alice": true},
 		PRAuthors: map[string]string{"sdk-bump": "ack-bot", "add-field": "ack-agent"}, BotLogins: []string{"ack-bot", "ack-agent"}}
 
+	// sdk-bump's own pass only launches the Dispatcher's
+	// dod job.
 	res := Tick(context.Background(), cfg, items)
+	assert.Empty(t, res.Problems)
+	assert.Equal(t, ledger.Gating, bump.State)
+	require.Equal(t, dodWorkflow, bump.Claim.Workflow)
+	assert.Empty(t, gh.ready)
+	d := bump.Claim.LaunchID
+	l.statuses[d] = Status{Phase: PhaseFinished, Job: JobSucceeded}
+	l.verdicts[d] = verdictFor(t, bump, dod.StatusPass, "")
+	l.sigs = map[string][]byte{d: signFor(t, l.verdicts[d])}
+	cfg.Launcher = l
+	cfg.DodPublicKey = testDodPub()
+	cfg.Now = now.Add(time.Hour)
+
+	res = Tick(context.Background(), cfg, items)
 	assert.Empty(t, res.Problems)
 	assert.Equal(t, ledger.HumanReview, bump.State)
 	assert.Equal(t, []ledger.State{ledger.Gating, ledger.PRReady, ledger.HumanReview}, states(bump)[len(bump.History)-3:])
@@ -65,8 +80,8 @@ func TestTickLifecycle(t *testing.T) {
 	assert.Empty(t, res.Problems)
 	assert.Equal(t, ledger.Done, bump.State)
 	assert.Equal(t, ledger.Running, field.State, "the merged bump unblocks and launches its dependent")
-	require.Len(t, l.launched, 1)
-	assert.Equal(t, "add-field", l.launched[0].Workflow)
+	require.Len(t, l.launched, 2)
+	assert.Equal(t, "add-field", l.launched[1].Workflow)
 	assertLints(t, items)
 }
 
@@ -85,7 +100,8 @@ func TestTickDryRunMarksNothingReady(t *testing.T) {
 	cfg := Config{Now: now, Policy: &p, Launcher: l, DryRun: true, GitHub: gh, PRWriter: gh,
 		PRAuthors: map[string]string{"sdk-bump": "ack-bot"}, BotLogins: []string{"ack-bot"}}
 	Tick(context.Background(), cfg, ledgerOf(bump))
-	assert.Equal(t, ledger.HumanReview, bump.State, "a dry run reads the verdict through the real launcher")
+	assert.Equal(t, ledger.Gating, bump.State, "a dry run reads the verdict through the real launcher, and launches no dod job")
+	assert.Empty(t, l.launched)
 	assert.Empty(t, gh.ready, "a dry run never writes to a PR")
 }
 

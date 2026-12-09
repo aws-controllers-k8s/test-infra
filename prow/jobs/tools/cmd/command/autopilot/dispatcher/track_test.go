@@ -471,7 +471,7 @@ func TestTrackBotPushRegatesWithoutPinning(t *testing.T) {
 // request that arrives while the item gates is not consumed then; it moves
 // the item to FEEDBACK once it is in HUMAN_REVIEW.
 func TestTrackReviewDuringGatingIsCountedInReview(t *testing.T) {
-	w, gh, l := bumpGating(t, dod.StatusPass, "")
+	w, gh, l := bumpPassed(t)
 	gh.reviews[7] = []PRReview{{ID: 5, Author: "alice", State: "CHANGES_REQUESTED", SubmittedAt: "2026-11-12T08:50:00Z"}}
 	items := ledgerOf(w)
 	e := trackEnv(gh, l)

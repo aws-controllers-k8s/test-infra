@@ -337,8 +337,8 @@ AUTOPILOT_LAUNCHER_ENABLED=true and --test-infra-dir is given. --dry-run never
 starts or aborts a run. It also launches triage runs for needs-config items
 (policy/triage.yaml) and applies maintainers' /autopilot triage replies; nothing
 a triage run proposes applies without a reply. It follows the PR each item's
-links.pr names: GATING reads the verdict for the PR head (sdk-bump's own,
-or an autopilot-dod job's), merged PRs move to DONE, closed ones are escalated,
+links.pr names: GATING passes a PR only on its own signed autopilot-dod
+verdict for the PR head (sdk-bump's in-pod verdict can only fail it), merged PRs move to DONE, closed ones are escalated,
 reviews and human commits are recorded. It marks a gated draft ready only when
 AUTOPILOT_PR_WRITE=true, with AUTOPILOT_PR_GITHUB_TOKEN. Saves and lints the
 ledger unless --dry-run. Like ingest-issues, it fails when issues were read but
