@@ -102,13 +102,16 @@ func TestDispatchAppliesATriageReply(t *testing.T) {
 	require.NoError(t, dispatch(context.Background(), triageGitHub(t, `[]`, &posted), opts(dir), tickTime, io.Discard))
 	id := seedProposal(t, dir)
 
-	comments := fmt.Sprintf(`[{"id":5,"user":{"login":"maintainer"},"body":"/autopilot triage accept %s"},
-	  {"id":6,"user":{"login":"maintainer"},"body":"/autopilot triage reject %s merge-it"}]`, id, id)
+	// A reply posted before the proposal (09:15) is not a reply to it.
+	comments := fmt.Sprintf(`[{"id":4,"user":{"login":"maintainer"},"created_at":"2026-11-12T09:10:00Z","body":"/autopilot triage reject %s field-hook"},
+	  {"id":5,"user":{"login":"maintainer"},"created_at":"2026-11-12T09:20:00Z","body":"/autopilot triage accept %s"},
+	  {"id":6,"user":{"login":"maintainer"},"created_at":"2026-11-12T09:21:00Z","body":"/autopilot triage reject %s merge-it"}]`, id, id, id)
 	var out strings.Builder
 	require.NoError(t, dispatch(context.Background(), triageGitHub(t, comments, &posted), opts(dir), tickTime.Add(time.Hour), &out))
 	got := out.String()
 	assert.Contains(t, got, "changed "+ledger.KeyHash(modeKey)+" BLOCKED "+modeKey+" (updated)\n")
 	assert.Contains(t, got, `skipped #27: /autopilot triage reject `+id+` by maintainer: unknown decision "merge-it"`+"\n")
+	assert.Contains(t, got, `skipped #27: /autopilot triage reject `+id+` by maintainer: the reply is older than the proposal`+"\n")
 	assert.Contains(t, got, "triage off: no policy/triage.yaml, or it lists no mode\n")
 	assert.Contains(t, got, "triage-stat api create-only field-config proposed=1 invalid=0 accepted=1 rejected=0 overridden=0\n")
 	assert.Empty(t, posted, "dispatch never comments")

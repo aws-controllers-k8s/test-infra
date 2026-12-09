@@ -17,6 +17,7 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/aws-controllers-k8s/test-infra/prow/jobs/tools/cmd/command/autopilot/ledger"
 )
@@ -48,6 +49,8 @@ type TriageCommand struct {
 	LaunchID string
 	// Decision is the maintainer's own decision on a reject, or "".
 	Decision string
+	// CreatedAt is the reply comment's creation time (Comment.CreatedAt).
+	CreatedAt time.Time
 }
 
 // TriageCommands returns the /autopilot triage replies team members left on
@@ -76,7 +79,7 @@ func TriageCommands(cfg Config, issues []Issue) (cmds []TriageCommand, skipped [
 				}
 				cmds = append(cmds, TriageCommand{
 					Issue: is.Number, IssueURL: is.URL, CommentID: c.ID, Author: c.Author,
-					Verb: m[1], LaunchID: m[2], Decision: m[3],
+					Verb: m[1], LaunchID: m[2], Decision: m[3], CreatedAt: c.CreatedAt,
 				})
 			}
 		}
