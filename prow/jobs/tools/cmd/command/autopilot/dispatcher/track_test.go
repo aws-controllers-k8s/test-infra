@@ -605,3 +605,46 @@ func TestTrackEscalatedItemsPR(t *testing.T) {
 	assert.Equal(t, ledger.Escalated, w.State)
 	assert.Empty(t, w.Review.ClosedAt)
 }
+
+// TestTrackFeedbackWithNoPushReturnsToReview: an
+// address-feedback job that finished after the item entered FEEDBACK and
+// pushed nothing (the head did not move) sends it back to HUMAN_REVIEW. One
+// still running, or one that finished before, leaves it in FEEDBACK.
+func TestTrackFeedbackWithNoPushReturnsToReview(t *testing.T) {
+	for name, tc := range map[string]struct {
+		active bool
+		done   time.Duration // after the move into FEEDBACK; 0 = none
+		want   ledger.State
+	}{
+		"finished, no push": {false, time.Hour, ledger.HumanReview},
+		"still running":     {true, time.Hour, ledger.Feedback},
+		"finished before":   {false, -time.Hour, ledger.Feedback},
+		"no job":            {false, 0, ledger.Feedback},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := inReview(item(fieldKey, "config-only", ledger.Queued), "ack-agent")
+			gh := newFakeGH()
+			gh.prs[7] = readyPR(w, "ack-agent")
+			gh.reviews[7] = []PRReview{{ID: 3, Author: "alice", State: "CHANGES_REQUESTED", SubmittedAt: "2026-11-12T08:30:00Z"}}
+			l := gateLauncher{fakeLauncher: &fakeLauncher{statuses: map[string]Status{}}}
+			items := ledgerOf(w)
+			e := trackEnv(gh, l)
+			assert.Empty(t, trackPRs(context.Background(), items, e))
+			require.Equal(t, ledger.Feedback, w.State)
+
+			l.feedback = tc.active
+			if tc.done != 0 {
+				l.feedbackDone = e.now.Add(tc.done)
+			}
+			e = trackEnv(gh, l)
+			e.now = e.now.Add(2 * time.Hour)
+			e.ts = e.now.UTC().Format(time.RFC3339)
+			assert.Empty(t, trackPRs(context.Background(), items, e))
+			assert.Equal(t, tc.want, w.State)
+			if tc.want == ledger.HumanReview {
+				assert.Equal(t, "FEEDBACK_NO_PUSH", last(w).Reason)
+			}
+			assertLints(t, items)
+		})
+	}
+}

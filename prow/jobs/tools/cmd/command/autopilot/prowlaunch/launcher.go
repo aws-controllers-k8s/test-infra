@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/aws-controllers-k8s/test-infra/prow/jobs/tools/cmd/command/autopilot/dispatcher"
 )
@@ -253,13 +254,7 @@ func (l *Launcher) Verdict(ctx context.Context, id string) (verdict, signature [
 // PR is not finished: its labels are agent-plugin's
 // (pkg/prowjob generator.go).
 func (l *Launcher) FeedbackActive(ctx context.Context, repo string, number int) (bool, error) {
-	owner, name, ok := strings.Cut(repo, "/")
-	if !ok || !orgRE.MatchString(owner) || !repoNameRE.MatchString(name) || number < 1 {
-		return false, fmt.Errorf("repo %q PR %d is not a PR", repo, number)
-	}
-	sel := fmt.Sprintf("%s=address-feedback,prow.k8s.io/refs.org=%s,prow.k8s.io/refs.repo=%s,workflow-agent/issue-number=%d",
-		LabelWorkflow, owner, name, number)
-	jobs, err := l.jobs.List(ctx, sel)
+	jobs, err := l.feedbackJobs(ctx, repo, number)
 	if err != nil {
 		return false, err
 	}
@@ -269,6 +264,37 @@ func (l *Launcher) FeedbackActive(ctx context.Context, repo string, number int) 
 		}
 	}
 	return false, nil
+}
+
+// FeedbackFinished reports whether an address-feedback job for the PR
+// finished (a terminal state, with Prow's completionTime) at or after since.
+// A finished job with no readable completionTime does not count.
+func (l *Launcher) FeedbackFinished(ctx context.Context, repo string, number int, since time.Time) (bool, error) {
+	jobs, err := l.feedbackJobs(ctx, repo, number)
+	if err != nil {
+		return false, err
+	}
+	for i := range jobs {
+		st := jobs[i].Status
+		if !terminal(st.State) {
+			continue
+		}
+		if done, err := time.Parse(time.RFC3339, st.CompletionTime); err == nil && !done.Before(since) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// feedbackJobs lists agent-plugin's address-feedback jobs for one PR.
+func (l *Launcher) feedbackJobs(ctx context.Context, repo string, number int) ([]ProwJob, error) {
+	owner, name, ok := strings.Cut(repo, "/")
+	if !ok || !orgRE.MatchString(owner) || !repoNameRE.MatchString(name) || number < 1 {
+		return nil, fmt.Errorf("repo %q PR %d is not a PR", repo, number)
+	}
+	sel := fmt.Sprintf("%s=address-feedback,prow.k8s.io/refs.org=%s,prow.k8s.io/refs.repo=%s,workflow-agent/issue-number=%d",
+		LabelWorkflow, owner, name, number)
+	return l.jobs.List(ctx, sel)
 }
 
 var repoNameRE = regexp.MustCompile(`^[A-Za-z0-9._-]{1,100}$`)

@@ -142,6 +142,21 @@ func trackOne(ctx context.Context, w *ledger.WorkItem, e prEnv) error {
 		toFeedback(w, e.ts, "CHANGES_REQUESTED")
 		return nil
 	}
+	if w.State == ledger.Feedback {
+		// The head has not moved and no new review came in. An
+		// address-feedback job that finished since the item entered
+		// FEEDBACK pushed nothing (it only replied), so the PR is back with
+		// its reviewers; otherwise it would wait out
+		// HumanReviewIdle and be requeued.
+		back, err := feedbackDone(ctx, w, e, n)
+		if err != nil {
+			return err
+		}
+		if back {
+			transition(w, ledger.HumanReview, e.ts, "FEEDBACK_NO_PUSH")
+			return nil
+		}
+	}
 	if e.now.Sub(mustParse(r.LastActivity, e.now)) > HumanReviewIdle {
 		stale(w, e.ts)
 		return nil
@@ -298,12 +313,34 @@ func stale(w *ledger.WorkItem, ts string) {
 	}
 }
 
+// feedbackDone reports whether no address-feedback job for the PR runs and
+// one finished since the item's last move into FEEDBACK.
+func feedbackDone(ctx context.Context, w *ledger.WorkItem, e prEnv, n int) (bool, error) {
+	since, ok := lastMoveInto(w, ledger.Feedback)
+	if !ok {
+		return false, nil
+	}
+	active, err := feedbackActive(ctx, e.l, w.Repo, n)
+	if err != nil || active {
+		return false, err
+	}
+	return feedbackFinished(ctx, e.l, w.Repo, n, since)
+}
+
 func feedbackActive(ctx context.Context, l Launcher, repo string, n int) (bool, error) {
 	fj, ok := l.(FeedbackJobs)
 	if !ok {
 		return false, nil
 	}
 	return fj.FeedbackActive(ctx, repo, n)
+}
+
+func feedbackFinished(ctx context.Context, l Launcher, repo string, n int, since time.Time) (bool, error) {
+	fj, ok := l.(FeedbackJobs)
+	if !ok {
+		return false, nil
+	}
+	return fj.FeedbackFinished(ctx, repo, n, since)
 }
 
 // mustParse parses an RFC 3339 time; an empty or bad one is def.
