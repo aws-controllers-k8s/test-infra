@@ -332,6 +332,48 @@ func TestPodIdentityMetricsAreScoped(t *testing.T) {
 	assert.Equal(t, 1, found)
 }
 
+// TestOnlyTheDispatcherRoleHasMetricsOrSecrets: of the Autopilot roles in
+// pod-identity.yaml, autopilot-dispatcher-role alone publishes metrics or
+// reads a secret. The job roles (autopilot-dod, autopilot-dod-exec,
+// autopilot-triage) do neither: a job that could publish to ACK/Autopilot
+// could forge the gate's results, and the exec job, which runs the PR's
+// code, holds nothing at all.
+func TestOnlyTheDispatcherRoleHasMetricsOrSecrets(t *testing.T) {
+	grants := map[string][]string{} // role -> inline policies that publish metrics or read secrets
+	for _, d := range docs(t, "pod-identity.yaml") {
+		if d["kind"] != "Role" {
+			continue
+		}
+		name := d["metadata"].(map[string]any)["name"].(string)
+		grants[name] = nil
+		for k, v := range d["spec"].(map[string]any)["inlinePolicies"].(map[string]any) {
+			if strings.Contains(v.(string), "cloudwatch:") || strings.Contains(v.(string), "secretsmanager:") {
+				grants[name] = append(grants[name], k)
+			}
+		}
+		sort.Strings(grants[name])
+	}
+	assert.Equal(t, map[string][]string{
+		"autopilot-dispatcher-role": {"GitHubToken", "LedgerToken", "Metrics"},
+		"autopilot-dod-role":        nil,
+		"autopilot-dod-exec-role":   nil,
+		"autopilot-triage-role":     nil,
+	}, grants)
+
+	// Nor do their pods mount a secret store or the ledger token's class:
+	// only the dod job has a secret, its signing key.
+	for name, pod := range map[string]podShape{
+		"dod": DOD("img", "aws-controllers-k8s").pod, "dod-exec": DODExec("img", "aws-controllers-k8s").pod, "triage": triagePod,
+	} {
+		assert.Empty(t, pod.SecretsVolume, name)
+		assert.Empty(t, pod.SecretProviderClass, name)
+		assert.Empty(t, pod.CensorSecret, name)
+		if name != "dod" {
+			assert.Empty(t, pod.SigningSecret, name)
+		}
+	}
+}
+
 // TestSharedRolesHaveNoAutopilotMetricsGrant: every
 // periodic and the sdk-bump pods run as periodic-service-account, so a
 // PutMetricData grant on ACK/Autopilot there would let any of them forge
