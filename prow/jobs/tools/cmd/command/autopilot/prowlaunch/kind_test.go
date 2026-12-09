@@ -121,6 +121,13 @@ func TestKindRBACAndAdmissionPolicy(t *testing.T) {
 	assert.Error(t, err)
 	err = k.Patch(ctx, goldenAddField.LaunchID, []byte(`{"status":{"state":"success"}}`))
 	assert.Error(t, err)
+	err = k.Patch(ctx, goldenAddField.LaunchID, []byte(`{"metadata":{"finalizers":["example.com/keep"]},"status":{"state":"aborted"}}`))
+	assert.Error(t, err, "a finalizer would keep the sinker from deleting the job")
+	err = k.Patch(ctx, goldenAddField.LaunchID, []byte(`{"status":{"state":"aborted","url":"https://example.com"}}`))
+	assert.Error(t, err, "an abort changes only state and description")
+	// goldenSDKBump was aborted above: aborting a finished job is denied.
+	err = k.Patch(ctx, goldenSDKBump.LaunchID, []byte(`{"status":{"state":"aborted","description":"again"}}`))
+	assert.Error(t, err)
 
 	// RBAC: no delete, no other namespace, no other resource.
 	_, _, err = k.do(ctx, http.MethodDelete, k.base+"/"+goldenAddField.LaunchID, nil, "")

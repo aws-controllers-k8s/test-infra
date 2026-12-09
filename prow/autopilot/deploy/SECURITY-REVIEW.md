@@ -71,8 +71,12 @@ namespace; no ClusterRole.
   `Build` sets (Prow copies a job's annotations to its pod, so no AppArmor,
   seccomp or other pod annotation), with `karpenter.sh/do-not-disrupt` only as
   `"true"` (both jobs carry it: API-made jobs miss Prow's
-  `default_decoration_configs`, and agent-plugin's generator sets it too). UPDATE: only an abort of a
-  job it made (spec, labels and annotations unchanged, state `aborted`).
+  `default_decoration_configs`, and agent-plugin's generator sets it too).
+  UPDATE: only an abort of a running job it made (spec, labels, annotations, finalizers, ownerReferences
+  and every status field but `state` and `description` unchanged; old state
+  not `success`/`failure`/`aborted`/`error`; new state `aborted`).
+  `prowlaunch.TestAdmissionPolicyAbortIsOnlyAnAbort` checks the status fields
+  against the CRD.
   `prowlaunch.TestAdmissionPolicyAllowsWhatBuildMakes` fails when `Build`
   gains an annotation or secret volume the policy does not name.
 - **Residual with the policy applied.** The token can start the two workflows
@@ -208,6 +212,7 @@ All PRs stay human-merge (Phases 1-4); the org rulesets make that a control.
 - [ ] Org rulesets on `main` of every controller repo (bypass: Tide only), ack-bot not admin.
 - [ ] This review signed off by the builder-security reviewer.
 - [ ] Ledger writes on, with the dedicated token.
+- [ ] Run `prowlaunch`'s `TestKindRBACAndAdmissionPolicy` (`-tags kindintegration`, a throwaway kind cluster with the ProwJob CRD and these manifests) and attach its output, with the list of denied cases, to the enabling PR. CI does not evaluate the policy's CEL.
 - [ ] Apply `serviceaccount.yaml`, `rbac.yaml`, then `admission-policy.yaml` (values resolved; `kubectl apply --server-side`).
 - [ ] Verify the policy before anything else: as the ServiceAccount (`kubectl create token autopilot-dispatcher -n test-pods`), a create of a job with another image is denied, and `kubectl auth can-i --as=system:serviceaccount:test-pods:autopilot-dispatcher delete prowjobs -n prow` says no.
 - [ ] Apply `pod-identity.yaml` (values resolved) and wait for the ACK Role and PodIdentityAssociation to be synced.

@@ -127,6 +127,48 @@ func TestPodIdentityIsNarrow(t *testing.T) {
 	assert.Contains(t, s, `"s3:prefix": [`)
 }
 
+// TestAdmissionPolicyAbortIsOnlyAnAbort: the UPDATE rules pin finalizers and
+// ownerReferences, refuse a job that has finished, and pin every status field
+// of the ProwJob CRD but the two Abort sets. A new status field in the CRD
+// fails here until the policy names it.
+func TestAdmissionPolicyAbortIsOnlyAnAbort(t *testing.T) {
+	b, err := os.ReadFile(filepath.Join(deployDir, "admission-policy.yaml"))
+	require.NoError(t, err)
+	s := string(b)
+	for _, f := range []string{"finalizers", "ownerReferences"} {
+		assert.Contains(t, s, "(has(object.metadata."+f+") ? object.metadata."+f+" : []) ==\n         (has(oldObject.metadata."+f+") ? oldObject.metadata."+f+" : [])")
+	}
+	assert.Contains(t, s, "!(has(oldObject.status.state) && oldObject.status.state in ['success', 'failure', 'aborted', 'error'])")
+
+	crd, err := os.ReadFile(filepath.Join("..", "..", "..", "..", "..", "..", "..", "flux", "prow", "crds", "prowjob_customresourcedefinition.yaml"))
+	require.NoError(t, err)
+	var doc struct {
+		Spec struct {
+			Versions []struct {
+				Schema struct {
+					OpenAPIV3Schema struct {
+						Properties struct {
+							Status struct {
+								Properties map[string]any `yaml:"properties"`
+							} `yaml:"status"`
+						} `yaml:"properties"`
+					} `yaml:"openAPIV3Schema"`
+				} `yaml:"schema"`
+			} `yaml:"versions"`
+		} `yaml:"spec"`
+	}
+	require.NoError(t, yaml.Unmarshal(crd, &doc))
+	require.NotEmpty(t, doc.Spec.Versions)
+	fields := doc.Spec.Versions[0].Schema.OpenAPIV3Schema.Properties.Status.Properties
+	require.Contains(t, fields, "state")
+	for f := range fields {
+		if f == "state" || f == "description" {
+			continue
+		}
+		assert.Contains(t, s, "(!has(object.status."+f+") || object.status."+f+" == oldObject.status."+f+")", "status field %s is pinned on abort", f)
+	}
+}
+
 // TestNothingDeploysThisDirectory: the manifests are applied by a human, so
 // no Argo CD Application may point at them.
 func TestNothingDeploysThisDirectory(t *testing.T) {
