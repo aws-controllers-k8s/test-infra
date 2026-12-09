@@ -6,7 +6,7 @@
 workflows:
     triage:
         description: "ACK Autopilot triage, mode api: one needs-config work item to one closed-enum decision (no tools, no GitHub token)"
-        image: registry.example/prow:add-resource-0.0.33
+        image: registry.example/prow:add-resource-0.0.34
         command: ["/app/triage-job.sh"]
         required_args: ["service", "resource", "field", "finding-class", "detector-work", "change-class", "sdk-to", "work-item"]
         optional_args: ["model", "server-default"]
