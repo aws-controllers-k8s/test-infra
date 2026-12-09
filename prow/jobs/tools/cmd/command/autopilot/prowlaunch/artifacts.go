@@ -34,8 +34,9 @@ var ErrTooLarge = errors.New("object too large")
 // Artifacts reads one object from the Prow logs bucket.
 type Artifacts interface {
 	// Get returns the object, at most max bytes. ErrNotFound if it does not
-	// exist; S3 answers 403 for a missing key to a reader that may not list
-	// the bucket, so 403 counts as not found. ErrTooLarge past max.
+	// exist (404: the role may list the result prefixes, pod-identity.yaml);
+	// a 403 is an error, since it means the role, bucket or Pod Identity is
+	// wrong, never that the run wrote nothing. ErrTooLarge past max.
 	Get(ctx context.Context, key string, max int64) ([]byte, error)
 }
 
@@ -108,7 +109,7 @@ func (s *S3Artifacts) Get(ctx context.Context, key string, max int64) ([]byte, e
 	defer resp.Body.Close()
 	switch resp.StatusCode {
 	case http.StatusOK:
-	case http.StatusNotFound, http.StatusForbidden:
+	case http.StatusNotFound:
 		return nil, fmt.Errorf("get %s: %w", key, ErrNotFound)
 	default:
 		return nil, fmt.Errorf("get %s: HTTP %d", key, resp.StatusCode)

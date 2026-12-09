@@ -3,7 +3,9 @@
 # flux/ack/charts/ack-pod-identity-roles and ack-pod-identities). It can:
 #   - read the ack-bot token the prow-secrets SecretProviderClass mounts for
 #     preset-github-secrets (the ledger and issue reads; the ack-autopilot App replaces it);
-#   - read one file per run: agent-result.json of the two allowlisted jobs;
+#   - read one file per run: agent-result.json of the two allowlisted jobs,
+#     and list those two jobs' log prefixes, so that S3 answers 404 (not 403)
+#     for a result that is missing: a 403 then always means this role is wrong;
 #   - write its own Prow logs (Prow's initupload and sidecar use the pod's
 #     credentials).
 # Nothing else: no other secret, no other bucket prefix, no AWS test account.
@@ -55,6 +57,19 @@ spec:
               "arn:aws:s3:::${STACK_NAME}-prow-logs-${ACCOUNT_ID}/logs/agent-workflow-add-field/*/artifacts/agent-result.json",
               "arn:aws:s3:::${STACK_NAME}-prow-logs-${ACCOUNT_ID}/logs/autopilot-sdk-bump/*/artifacts/agent-result.json"
             ]
+          },
+          {
+            "Effect": "Allow",
+            "Action": ["s3:ListBucket"],
+            "Resource": "arn:aws:s3:::${STACK_NAME}-prow-logs-${ACCOUNT_ID}",
+            "Condition": {
+              "StringLike": {
+                "s3:prefix": [
+                  "logs/agent-workflow-add-field/*",
+                  "logs/autopilot-sdk-bump/*"
+                ]
+              }
+            }
           }
         ]
       }
