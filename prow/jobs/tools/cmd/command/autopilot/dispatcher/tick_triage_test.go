@@ -47,6 +47,7 @@ func TestTickTriagesThenAMaintainerDecides(t *testing.T) {
 	}
 	assert.Equal(t, 30*time.Minute, req.Timeout)
 	assert.Equal(t, field.KeyHash, req.Args["work-item"])
+	assert.NotContains(t, req.Args, "model", "no policy model: the job's default")
 	assert.Equal(t, ledger.Detected, field.State)
 	require.NotNil(t, field.Triage.Claim)
 	assertLints(t, items)
@@ -71,6 +72,17 @@ func TestTickTriagesThenAMaintainerDecides(t *testing.T) {
 	assert.Equal(t, ledger.Blocked, field.State, "accepted: it waits on its SDK bump")
 	assert.Equal(t, []TriageStat{{Mode: "api", Work: "create-only", Decision: "field-config", Proposed: 1, Accepted: 1}}, res.TriageStats)
 	assertLints(t, items)
+}
+
+// policy/triage.yaml's model reaches the triage launch as the model arg.
+func TestTickTriagePassesThePolicyModel(t *testing.T) {
+	field := needsConfig(fieldKey, "config-only", "create-only")
+	p := withTriage(t)
+	p.Triage.Model = "us.anthropic.claude-sonnet-4-5"
+	f := &fakeLauncher{}
+	Tick(context.Background(), Config{Now: now, Policy: &p, Launcher: f}, ledgerOf(field))
+	require.Len(t, f.launched, 1)
+	assert.Equal(t, "us.anthropic.claude-sonnet-4-5", f.launched[0].Args["model"])
 }
 
 // A triage run that failed for an infrastructure reason shows as a
