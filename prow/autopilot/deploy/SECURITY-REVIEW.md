@@ -408,13 +408,13 @@ again. Every tick prints all of them on its `metrics` line.
 |---|---|---|---|
 | `RunSucceeded` | `Job=autopilot-dispatch` | 1 when the job exited 0, else 0 (a failed tick, push or post-status) | Minimum < 1, and missing data (a job that never ends, or never ran) |
 | `WorkItemsReapedToday` | none | gauge: runs the reaper ended in the last 24 h (no verdict, or stopped past the deadline: `RUN_OVERDUE`) | Maximum > 2; never Sum, every job publishes it again |
-| `GateFirstPass`, `GateFirstFail` | none | items whose first valid gate verdict came this tick (a bump PR's is its dod job's) | Sum; GateFirstPassRate = pass / (pass + fail) as metric math |
+| `GateFirstPass`, `GateFirstFail` | none | items whose first valid gate result came this tick: for the dod gate, its signed static verdict with its exec job's end (a failed exec job is a fail); a bump PR's is its dod gate's | Sum; GateFirstPassRate = pass / (pass + fail) as metric math |
 | `RunsCompleted`, `RunsFailed`, `RunsFailedInfra` | none | lane runs reconciled this tick; the infra part by `dispatcher.InfraFailure` | Sum |
 | `ItemsEscalated`, `ItemsEscalatedInfra` | none | moves into ESCALATED this tick; the infra part as above | Sum |
 | `TickProblems` | none | problem lines the tick printed; a lasting one repeats every tick | Minimum > 0 over N periods (it lasts), or Maximum |
-| `RunsStarted` | none (total), and `Lane` = `add-field`, `add-resource`, `sdk-bump`, `dod`, `triage` | jobs the tick started (shadow launches not included; refreshes are `sdk-bump`) | Sum per lane over an hour or a day (a runaway lane) |
+| `RunsStarted` | none (total), and `Lane` = `add-field`, `add-resource`, `sdk-bump`, `dod`, `dod-exec`, `triage` | runs the tick started (shadow launches not included; refreshes are `sdk-bump`). A dod gate is two jobs: `Lane=dod` counts gates, `Lane=dod-exec` their exec jobs, and the total counts each gate once | Sum per lane over an hour or a day (a runaway lane) |
 | `TokensSpent`, `E2ERuns` | none | what the runs reconciled this tick spent (growth of the items' `usage`) | Sum over a day; the spend caps are these alarms' thresholds, not policy budgets |
-| `RunsOverdue` | none | gauge: runs in flight past their deadline (RUNNING, a dod gate job, triage) | Maximum > 0 over a few periods |
+| `RunsOverdue` | none | gauge: runs in flight past their deadline (RUNNING, a dod gate, whose two jobs share one deadline, triage) | Maximum > 0 over a few periods |
 
 ## Log censoring
 
