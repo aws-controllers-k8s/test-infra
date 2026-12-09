@@ -45,7 +45,7 @@ func TestRenderTriage(t *testing.T) {
 	assert.True(t, strings.HasPrefix(got, "<!-- ack-autopilot-triage v1 "+id+" -->\n"))
 	assert.Contains(t, got, "- Proposal: **`field-config`** → class `config-only`\n")
 	assert.Contains(t, got, "- Model's reason (unverified text): `use 'is_immutable' @team now`\n")
-	assert.Contains(t, got, "- Evidence (checked against the SDK model and the CRD): `op:CreateBucket`\n")
+	assert.Contains(t, got, "- Evidence (cited by the triage job; the Dispatcher checks only their form): `op:CreateBucket`\n")
 	assert.Contains(t, got, "/autopilot triage accept "+id+"\n")
 	assert.Contains(t, got, "/autopilot triage reject "+id+" field-hook\n")
 	assert.NotContains(t, got, "/autopilot triage reject "+id+" field-config\n", "no reply that repeats the proposal")
