@@ -58,6 +58,20 @@ func bump(ctx context.Context, o Options, t Target) Report {
 		o.logf("the controller checkout is not clean (%v)", err)
 		return stop(OutcomeFailed, "DIRTY_CHECKOUT", "")
 	}
+	// From here on build steps run in and next to this checkout; the git
+	// commands after them, the push included, run only with the config the
+	// clone had.
+	if g.lock, err = lockGit(o.ControllerDir); err != nil {
+		o.logf("%v", err)
+		return stop(OutcomeFailed, "CHECKOUT_UNREADABLE", "")
+	}
+	tampered := func(err error, url string) (Report, bool) {
+		if !errors.Is(err, errCheckoutTampered) {
+			return Report{}, false
+		}
+		o.logf("%v: not committing or pushing", err)
+		return stop(OutcomeNeedsHuman, "CHECKOUT_TAMPERED", url), true
+	}
 	before, err := readPins(ctx, g, base, t.Package)
 	if err != nil {
 		o.logf("pins: %v", err)
@@ -143,6 +157,9 @@ func bump(ctx context.Context, o Options, t Target) Report {
 	if outcome, why := regenerate(ctx, o, t, cg, rt); outcome != "" {
 		return stop(outcome, why, url)
 	}
+	if r, ok := tampered(g.lock.verify(), url); ok {
+		return r
+	}
 	// The pin is below the target, so regeneration must change something (at
 	// least the metadata's SDK version): no diff means it did not really run.
 	changed, err := g.dirty(ctx)
@@ -155,6 +172,9 @@ func bump(ctx context.Context, o Options, t Target) Report {
 		return stop(OutcomeNeedsHuman, "NO_DIFF", url)
 	}
 	head, err := g.commitBump(ctx, base, commitMessage(o.WorkItem, t, before), o.BotName, o.BotEmail)
+	if r, ok := tampered(err, url); ok {
+		return r
+	}
 	if err != nil {
 		o.logf("%v", err)
 		return stop(OutcomeFailed, "COMMIT_FAILED", url)
@@ -221,6 +241,9 @@ func bump(ctx context.Context, o Options, t Target) Report {
 			rep.Planned = append(rep.Planned, fmt.Sprintf("would push %s to %s", head, BranchRef(o.Service)))
 		default:
 			if err := g.push(ctx, o.remote(), o.Service, head, remote); err != nil {
+				if r, ok := tampered(err, url); ok {
+					return rep.with(r.Outcome, r.Reason, url)
+				}
 				o.logf("%v", err)
 				return rep.with(OutcomeFailed, "PUSH_FAILED", url)
 			}

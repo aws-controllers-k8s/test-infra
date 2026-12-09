@@ -47,12 +47,14 @@ type bumpFixture struct {
 	failMake string // make's stderr when it fails
 	failGet  string // go get's stderr when it fails
 	noRegen  bool   // make writes nothing
+	onMake   func() // runs in each make, like a build step would
 	// noAttribution and noACKGenerate run without --attribution-gen and
 	// --ack-generate.
 	noAttribution, noACKGenerate bool
 	verdict                      dod.Verdict
 	gateErr                      error
 	gate                         []dod.Options
+	gateHook                     func(context.Context, dod.Options) (*dod.Verdict, error) // replaces Gate
 }
 
 func newBumpFixture(t *testing.T) *bumpFixture {
@@ -115,6 +117,9 @@ func (f *bumpFixture) runner(ctx context.Context, dir string, env []string, name
 		if f.failMake != "" {
 			return []byte("make output\n"), []byte(f.failMake), errors.New("exit status 2")
 		}
+		if f.onMake != nil {
+			f.onMake()
+		}
 		if f.noRegen {
 			f.ctrl.Git("checkout", "--quiet", "--", ".")
 			return nil, nil, nil
@@ -141,7 +146,7 @@ func (f *bumpFixture) runner(ctx context.Context, dir string, env []string, name
 }
 
 func (f *bumpFixture) options() Options {
-	return Options{
+	o := Options{
 		Inputs: Inputs{Service: svc, SDKTo: to, WorkItem: wi, ChangeClass: "SDK-bump"},
 		Mode:   ModeBump, Org: "aws-controllers-k8s",
 		ControllerDir: f.ctrl.Dir, CodegenRepo: f.codegen.Dir, RuntimeRepo: f.runtime.Dir,
@@ -156,6 +161,10 @@ func (f *bumpFixture) options() Options {
 		},
 		Log: io.Discard,
 	}
+	if f.gateHook != nil {
+		o.Gate = f.gateHook
+	}
+	return o
 }
 
 // fresh puts the controller checkout back on main, as a new job clone is.
@@ -433,14 +442,14 @@ func TestBumpGivesTheTokenOnlyToPush(t *testing.T) {
 	o.PushToken = "ghp_secret"
 	rep := Run(context.Background(), o)
 	require.True(t, rep.Pushed)
-	header := "GIT_CONFIG_VALUE_1=Authorization: Basic " + base64.StdEncoding.EncodeToString([]byte("x-access-token:ghp_secret"))
+	header := "GIT_CONFIG_VALUE_3=Authorization: Basic " + base64.StdEncoding.EncodeToString([]byte("x-access-token:ghp_secret"))
 	pushes := 0
 	for i, r := range f.runs {
 		joined := strings.Join(f.envs[i], "\n")
 		if strings.HasPrefix(r, "git push") {
 			pushes++
 			assert.Contains(t, f.envs[i], header)
-			assert.Contains(t, f.envs[i], "GIT_CONFIG_KEY_0=credential.helper")
+			assert.Contains(t, f.envs[i], "GIT_CONFIG_KEY_2=credential.helper")
 			continue
 		}
 		assert.NotContains(t, joined, "Authorization", r)
@@ -449,6 +458,46 @@ func TestBumpGivesTheTokenOnlyToPush(t *testing.T) {
 	assert.Equal(t, 1, pushes)
 	for _, g := range f.gate {
 		assert.NotContains(t, fmt.Sprintf("%+v", g), "ghp_secret", "dod never sees the token")
+	}
+}
+
+// A build step runs as the same user in and next to the checkout: whatever
+// it puts in .git, the git commands after it (commit, push) run nothing of it.
+func TestBumpIgnoresHooksABuildStepWrites(t *testing.T) {
+	f := newBumpFixture(t)
+	marker := filepath.Join(t.TempDir(), "hook-ran")
+	f.onMake = func() {
+		for _, h := range []string{"post-commit", "reference-transaction", "pre-push"} {
+			require.NoError(t, os.WriteFile(filepath.Join(f.ctrl.Dir, ".git", "hooks", h), []byte("#!/bin/sh\ntouch "+marker+"\n"), 0o755))
+		}
+	}
+	rep := Run(context.Background(), f.options())
+	require.Equal(t, OutcomePROpened, rep.Outcome)
+	assert.True(t, rep.Pushed)
+	assert.NoFileExists(t, marker)
+}
+
+func TestBumpStopsWhenTheGitConfigChanges(t *testing.T) {
+	setURL := func(f *bumpFixture) {
+		f.ctrl.Git("config", "url.https://example.com/.insteadOf", "https://github.com/")
+	}
+	for name, setup := range map[string]func(f *bumpFixture){
+		"during regeneration": func(f *bumpFixture) { f.onMake = func() { setURL(f) } },
+		"during the gate": func(f *bumpFixture) {
+			gate := f.options().Gate
+			f.gateHook = func(ctx context.Context, o dod.Options) (*dod.Verdict, error) {
+				setURL(f)
+				return gate(ctx, o)
+			}
+		},
+	} {
+		f := newBumpFixture(t)
+		setup(f)
+		rep := Run(context.Background(), f.options())
+		assert.Equal(t, [2]string{OutcomeNeedsHuman, "CHECKOUT_TAMPERED"}, [2]string{rep.Outcome, rep.Reason}, name)
+		_, pushed := f.remoteHead()
+		assert.False(t, pushed, name+": nothing pushed")
+		assert.False(t, rep.Pushed, name)
 	}
 }
 

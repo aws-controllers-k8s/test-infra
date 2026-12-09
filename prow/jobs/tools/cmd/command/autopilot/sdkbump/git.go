@@ -20,6 +20,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 
@@ -28,16 +29,23 @@ import (
 
 // gitOps runs git in one repository through a dod.Runner, so tests can see
 // (and the push guard can be checked on) every command. pushToken goes to git
-// push alone.
+// push alone. With lock set, every command first checks that no build step
+// changed the repository's git config.
 type gitOps struct {
 	dir       string
 	run       dod.Runner
 	pushToken string
+	lock      *gitLock
 }
 
-// gitEnv never lets git prompt or read the system config. No askpass helper
-// or credential is inherited: the environment is scrubbed (ScrubEnv).
-var gitEnv = []string{"GIT_TERMINAL_PROMPT=0", "GIT_CONFIG_NOSYSTEM=1"}
+// gitEnv never lets git prompt or read the system or global config (a build
+// step can write ~/.gitconfig). No askpass helper or credential is
+// inherited: the environment is scrubbed (ScrubEnv).
+var gitEnv = []string{"GIT_TERMINAL_PROMPT=0", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null"}
+
+// gitConfig is set on every command: no hooks and no fsmonitor, whatever a
+// build step put in the repository.
+var gitConfig = [][2]string{{"core.hooksPath", "/dev/null"}, {"core.fsmonitor", "false"}}
 
 // configEnv sets git config through GIT_CONFIG_COUNT, which outranks every
 // config file and, unlike -c, does not show in a process listing.
@@ -51,16 +59,68 @@ func configEnv(kv ...[2]string) []string {
 
 // pushAuth is the push's own credential: an Authorization header for
 // github.com, with every credential helper cleared.
-func pushAuth(token string) []string {
+func pushAuth(token string) [][2]string {
 	basic := base64.StdEncoding.EncodeToString([]byte("x-access-token:" + token))
-	return configEnv([2]string{"credential.helper", ""},
-		[2]string{"http.https://github.com/.extraheader", "Authorization: Basic " + basic})
+	return [][2]string{{"credential.helper", ""}, {"http.https://github.com/.extraheader", "Authorization: Basic " + basic}}
+}
+
+// errCheckoutTampered: the controller checkout's .git or its config changed
+// after the run locked it, so a build step may have changed what git runs.
+var errCheckoutTampered = errors.New("the controller checkout's git directory or config changed during the run")
+
+// gitLock is the controller checkout's .git directory and config as the run
+// found them, before any build step ran. Hooks and fsmonitor are off on
+// every command (gitConfig); the config is where anything else that git
+// would run (url.insteadOf, filters, credential helpers, includes) is set.
+type gitLock struct {
+	gitDir string
+	info   os.FileInfo
+	config []byte
+}
+
+func lockGit(dir string) (*gitLock, error) {
+	l := &gitLock{gitDir: filepath.Join(dir, ".git")}
+	info, err := os.Lstat(l.gitDir)
+	if err != nil {
+		return nil, err
+	}
+	if !info.IsDir() {
+		return nil, fmt.Errorf("%s is not a directory", l.gitDir)
+	}
+	l.info = info
+	if l.config, err = os.ReadFile(filepath.Join(l.gitDir, "config")); err != nil {
+		return nil, err
+	}
+	return l, nil
+}
+
+func (l *gitLock) verify() error {
+	info, err := os.Lstat(l.gitDir)
+	if err != nil || !info.IsDir() || !os.SameFile(l.info, info) {
+		return errCheckoutTampered
+	}
+	config, err := os.ReadFile(filepath.Join(l.gitDir, "config"))
+	if err != nil || !bytes.Equal(config, l.config) {
+		return errCheckoutTampered
+	}
+	return nil
 }
 
 const stderrTail = 2 << 10
 
 func (g gitOps) raw(ctx context.Context, env []string, args ...string) ([]byte, error) {
-	out, stderr, err := g.run(ctx, g.dir, append(append([]string{}, gitEnv...), env...), "git", args...)
+	return g.rawConfig(ctx, env, nil, args...)
+}
+
+// rawConfig is raw with cfg set on top of gitConfig.
+func (g gitOps) rawConfig(ctx context.Context, env []string, cfg [][2]string, args ...string) ([]byte, error) {
+	if g.lock != nil {
+		if err := g.lock.verify(); err != nil {
+			return nil, err
+		}
+	}
+	full := append(append([]string{}, gitEnv...), configEnv(append(append([][2]string{}, gitConfig...), cfg...)...)...)
+	out, stderr, err := g.run(ctx, g.dir, append(full, env...), "git", args...)
 	if err != nil {
 		if len(stderr) > stderrTail {
 			stderr = stderr[len(stderr)-stderrTail:]
@@ -241,11 +301,11 @@ func (g gitOps) push(ctx context.Context, remote, service, sha, old string) erro
 	if old != "" && !shaRE.MatchString(old) {
 		return errors.New("push: the lease must be a commit SHA or empty")
 	}
-	var env []string
+	var cfg [][2]string
 	if g.pushToken != "" {
-		env = pushAuth(g.pushToken)
+		cfg = pushAuth(g.pushToken)
 	}
-	_, err = g.raw(ctx, env, "push", "--quiet", "--no-verify", "--porcelain",
+	_, err = g.rawConfig(ctx, nil, cfg, "push", "--quiet", "--no-verify", "--porcelain",
 		"--force-with-lease="+BranchRef(service)+":"+old, remote, spec)
 	return err
 }
