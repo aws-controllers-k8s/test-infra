@@ -28,6 +28,8 @@ import (
 	"runtime/debug"
 	"slices"
 	"strings"
+
+	acksdk "github.com/aws-controllers-k8s/code-generator/pkg/sdk"
 )
 
 // Options are one run's inputs. RepoDir is read, never written.
@@ -53,10 +55,13 @@ type Options struct {
 	PRBody                 []byte
 	Skip                   []string
 	// CheckSet is CheckSetAll ("" too), CheckSetStatic or CheckSetExec. A
-	// static run takes no tool or checkout that runs over the PR
-	// (ACKGenerate, CodegenDir, RuntimeDir) and delegates ExecChecks; an exec
-	// run takes none of the static checks' inputs (ACKGenerate,
-	// CRDCompatJSON, SDKModelPath, PRBody) and goes through RunExec.
+	// static run regenerates nothing and runs no go, so it takes no
+	// CodegenDir or RuntimeDir, and delegates ExecChecks. It may run
+	// ACKGenerate's crd-compat-check, which only parses the PR's CRD YAML,
+	// and it fetches the head pin's SDK model into CacheDir when the cache
+	// does not have it (one JSON file, read as data). An exec run takes none
+	// of the static checks' inputs (ACKGenerate, CRDCompatJSON, SDKModelPath,
+	// PRBody) and goes through RunExec.
 	CheckSet string
 	// DelegatedRef is recorded as a static verdict's delegated_ref: where
 	// the delegated checks run (for example the exec job's launch and head).
@@ -64,6 +69,8 @@ type Options struct {
 	ToolRevision string
 	Run          Runner
 	Log          io.Writer
+	// fetchModel replaces fetchModelFile in tests.
+	fetchModel modelFetcher
 }
 
 var (
@@ -92,9 +99,10 @@ func (o *Options) normalize() error {
 	switch o.CheckSet {
 	case CheckSetAll:
 	case CheckSetStatic:
-		// Nothing a static run does may run a tool over the PR.
-		if o.ACKGenerate != "" || o.CodegenDir != "" || o.RuntimeDir != "" {
-			return errors.New("--checks static runs no tool over the PR: drop --ack-generate (give --crd-compat-json), --codegen-dir and --runtime-dir")
+		// --codegen-dir and --runtime-dir are only for regeneration, which
+		// a static run never does.
+		if o.CodegenDir != "" || o.RuntimeDir != "" {
+			return errors.New("--checks static regenerates nothing: drop --codegen-dir and --runtime-dir")
 		}
 	case CheckSetExec:
 		if o.ACKGenerate != "" || o.CRDCompatJSON != nil || o.SDKModelPath != "" || o.PRBody != nil {
@@ -123,6 +131,9 @@ func (o *Options) normalize() error {
 	}
 	if o.Log == nil {
 		o.Log = io.Discard
+	}
+	if o.fetchModel == nil {
+		o.fetchModel = fetchModelFile
 	}
 	for _, p := range []*string{&o.RepoDir, &o.CodegenDir, &o.RuntimeDir, &o.ACKGenerate, &o.SDKModelPath, &o.CacheDir} {
 		if *p == "" {
@@ -166,6 +177,60 @@ func sdkModel(o Options, pins sdkPins, gen generatorConfig) ([]byte, string, err
 		return nil, label, nil
 	}
 	return b, label, err
+}
+
+// modelFetcher puts one SDK model file into the ack-generate cache layout
+// sdkModel reads: core is aws_sdk_go_version, service (when set)
+// aws_service_sdk_version.
+type modelFetcher func(ctx context.Context, cacheDir, core, pkg, model, service string) error
+
+// fetchModelFile is code-generator's own model fetch, the one regeneration
+// uses: an HTTPS GET of the single model JSON at the pinned aws-sdk-go-v2
+// tag, written to the cache. No module is downloaded and no SDK code runs.
+func fetchModelFile(ctx context.Context, cacheDir, core, pkg, model, service string) error {
+	_, err := acksdk.EnsureModel(ctx, cacheDir, core, pkg, model, service)
+	return err
+}
+
+var (
+	// sdkVersionRE and sdkNameRE bound the PR-controlled pin and names that
+	// go into the fetch URL and the cache path.
+	sdkVersionRE = regexp.MustCompile(`^v?[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$`)
+	sdkNameRE    = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
+)
+
+// fetchSDKModel fetches the head pin's model into o.CacheDir when it is not
+// there. Nothing to fetch (--sdk-model, no cache dir, no pin), a pin or name
+// that is not a plain version or name, or a failed fetch leaves the model
+// missing: the checks that need it skip (SDK_MODEL_MISSING) and, binding,
+// fail the verdict. The PR controls the pins, so a bad one must fail, not
+// give no verdict.
+func fetchSDKModel(ctx context.Context, o Options, pins sdkPins, gen generatorConfig) {
+	if o.SDKModelPath != "" || o.CacheDir == "" || (pins.Core == "" && pins.Service == "") {
+		return
+	}
+	if b, _, err := sdkModel(o, pins, gen); err == nil && b != nil {
+		return
+	}
+	model := modelName(o.Service, gen)
+	pkg := filepath.Base(cmp.Or(gen.SDKNames.PackageName, o.Service))
+	for _, v := range []string{pins.Core, pins.Service} {
+		if v != "" && !sdkVersionRE.MatchString(v) {
+			fmt.Fprintf(o.Log, "sdk model: pin %q is not a version; not fetched\n", v)
+			return
+		}
+	}
+	if pins.Service == "" && !strings.HasPrefix(pins.Core, "v") {
+		fmt.Fprintf(o.Log, "sdk model: core pin %q has no v prefix; not fetched\n", pins.Core)
+		return
+	}
+	if !sdkNameRE.MatchString(model) || !sdkNameRE.MatchString(pkg) {
+		fmt.Fprintf(o.Log, "sdk model: name %q or package %q is not plain; not fetched\n", model, pkg)
+		return
+	}
+	if err := o.fetchModel(ctx, o.CacheDir, pins.Core, pkg, model, pins.Service); err != nil {
+		fmt.Fprintf(o.Log, "sdk model: %v\n", err)
+	}
 }
 
 // runCRDCompat runs crd-compat-check in the scratch clone. Exit 1 with a
@@ -412,11 +477,18 @@ func runChecks(ctx context.Context, o Options) (*ran, error) {
 
 	// The model is read before regen-clean when it is already there
 	// (--sdk-model, a warm cache); otherwise after it, since regeneration
-	// fills ack-generate's cache. Either way before build.
+	// fills ack-generate's cache. Either way before build. A static run,
+	// which never regenerates, fetches the one model file into the cache
+	// first, as regeneration would.
 	var model []byte
+	fetched := false
 	loadModel := func() error {
 		if model != nil {
 			return nil
+		}
+		if o.CheckSet == CheckSetStatic && !fetched {
+			fetched = true
+			fetchSDKModel(ctx, o, headPins, headCfg)
 		}
 		var err error
 		model, in.SDKModel, err = sdkModel(o, headPins, headCfg)

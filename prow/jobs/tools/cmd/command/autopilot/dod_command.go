@@ -70,10 +70,12 @@ sdk-pin, ignore-effective) on --base-ref (its merge base with --head-ref) ..
 document (--output json) or a summary (text), and writes the exact bytes to
 --verdict-out and "Gate-Verdict: sha256:<hex>" to --trailer-out.
 --checks picks what runs. all (the default, and what the presubmit runs) runs
-every check here. static runs only the checks that read git objects and the
-given files (everything but build and regen-clean; the CRD document must be a
---crd-compat-json file) and lists build and regen-clean as delegated: they did
-not run, the verdict does not cover them, and its verdict is pending, never
+every check here. static runs everything but build and regen-clean, none of
+which executes PR code: besides git it runs only --ack-generate's
+crd-compat-check (or reads --crd-compat-json), and it fetches the head pin's
+SDK model JSON into --cache-dir as data when it is not there. It takes no
+--codegen-dir or --runtime-dir and lists build and regen-clean as delegated:
+they did not run, the verdict does not cover them, and its verdict is pending, never
 pass, when every check that ran passes. exec runs only build and regen-clean
 and writes an unsigned exec result to --exec-result-out instead of a verdict;
 it is for people reading the job's artifacts, and no gate trusts it.
@@ -144,7 +146,7 @@ func init() {
 	f.StringVar(&dodOpts.output, "output", "text", "text or json")
 	f.StringVar(&dodOpts.verdictOut, "verdict-out", "", "write the verdict document here")
 	f.StringVar(&dodOpts.trailerOut, "trailer-out", "", "write the Gate-Verdict trailer line here")
-	f.StringVar(&dodOpts.checks, "checks", dod.CheckSetAll, "all, static (no PR code or tools over the PR; build and regen-clean delegated) or exec (build and regen-clean only; writes --exec-result-out, no verdict)")
+	f.StringVar(&dodOpts.checks, "checks", dod.CheckSetAll, "all, static (runs no PR code: no regeneration, no go; build and regen-clean delegated) or exec (build and regen-clean only; writes --exec-result-out, no verdict)")
 	f.StringVar(&dodOpts.delegatedRef, "delegated-ref", "", "with --checks static: where the delegated checks run, recorded as delegated_ref")
 	f.StringVar(&dodOpts.execResultOut, "exec-result-out", "", "with --checks exec: write the unsigned exec result here")
 	f.DurationVar(&dodOpts.timeout, "timeout", 90*time.Minute, "give up (exit 2) after this long")
