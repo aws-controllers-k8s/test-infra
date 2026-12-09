@@ -75,14 +75,15 @@ func ParseCRDDoc(b []byte) (*CRDDoc, error) {
 }
 
 // CardInput is everything the review card shows. After holds the pins at the
-// bump commit.
+// bump commit. It names no run: the body (and so the verdict's
+// pr_body_sha256) must be the same on every run of the same bump; the commit
+// statuses link the run.
 type CardInput struct {
-	Service         string
-	Target          Target
-	Before, After   Pins
-	CRD             *CRDDoc
-	Deps            Dependents
-	JobName, JobURL string
+	Service       string
+	Target        Target
+	Before, After Pins
+	CRD           *CRDDoc
+	Deps          Dependents
 }
 
 var cellReplacer = strings.NewReplacer("|", `\|`, "\r", " ", "\n", " ", "`", "'", "<", "&lt;", ">", "&gt;")
@@ -187,13 +188,6 @@ func RenderCard(in CardInput) string {
 	}
 	fmt.Fprintf(&b, "\nRegenerated with code-generator %s (%s) and runtime %s, the versions this controller was last generated with.\n",
 		code(in.Before.CodegenVersion), code(short(in.Before.CodegenHash)), code(in.Before.RuntimeVersion))
-	if in.JobName != "" {
-		job := code(in.JobName)
-		if strings.HasPrefix(in.JobURL, "https://") {
-			job = "[" + job + "](" + strings.NewReplacer("(", "%28", ")", "%29", " ", "%20").Replace(in.JobURL) + ")"
-		}
-		b.WriteString("Run: " + job + ".\n")
-	}
 
 	b.WriteString("\n### Cost\n\nLLM tokens: 0. Real-AWS e2e runs: 0 (this workflow runs none; see \"Not covered\" below).\n")
 	return b.String()
