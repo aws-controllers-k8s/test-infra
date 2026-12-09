@@ -254,6 +254,13 @@ func TestTriageStats(t *testing.T) {
 		{Mode: "api", Work: "from-sibling", Decision: "undecided", Proposed: 1, Invalid: 1},
 		{Mode: "api", Work: "not-generated", Decision: "field-config", Proposed: 1, Rejected: 1, Overridden: 1},
 	}, TriageStats(items), "the last reply to a proposal counts once")
+
+	// A retry is neither a proposal nor a reply (#1234).
+	stats := TriageStats(items)
+	c.Triage.AppendLog(ledger.TriageEvent{TS: "2026-11-12T09:30:00Z", Event: ledger.TriageRetried, LaunchID: "x", By: "alice"})
+	assert.Equal(t, stats, TriageStats(items))
+	assert.Equal(t, 1, TriageRetries(items, now, now.Add(time.Hour)))
+	assert.Equal(t, 0, TriageRetries(items, now.Add(time.Hour), now.Add(2*time.Hour)))
 }
 
 // Under abort_inflight nothing is adopted (scheduling launches nothing), so a
