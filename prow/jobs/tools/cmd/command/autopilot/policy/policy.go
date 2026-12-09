@@ -57,8 +57,10 @@ type Switches struct {
 	Services []string `yaml:"services"`
 	// AbortInflight aborts every run in flight on each tick, escalates its
 	// item (ABORTED_BY_POLICY) and launches nothing. Only the prow launcher
-	// aborts; the shadow launcher reports what it would abort.
-	AbortInflight bool `yaml:"abort_inflight"`
+	// aborts; the shadow launcher reports what it would abort. Optional
+	// (omitempty): a policy file written before it existed still loads, and
+	// absent means false, the kill switch off.
+	AbortInflight bool `yaml:"abort_inflight,omitempty"`
 }
 
 // Budgets are the caps. The "per_day" caps count launches in the last 24
@@ -163,8 +165,10 @@ func decodeFile(path string, v any) error {
 	return requireKeys(path, &doc, v)
 }
 
-// requireKeys fails if the document lacks any key the struct's yaml tags name,
-// so a deleted switch or cap never silently becomes its zero value.
+// requireKeys fails if the document lacks any key the struct's yaml tags name
+// (except omitempty ones, which are optional), so a deleted switch or cap
+// never silently becomes its zero value. Mark a key omitempty only when its
+// zero value is the safe one.
 func requireKeys(path string, doc *yaml.Node, v any) error {
 	top := doc
 	if top.Kind == yaml.DocumentNode && len(top.Content) > 0 {
@@ -180,8 +184,8 @@ func requireKeys(path string, doc *yaml.Node, v any) error {
 	t := reflect.TypeOf(v).Elem()
 	var errs []error
 	for i := 0; i < t.NumField(); i++ {
-		name, _, _ := strings.Cut(t.Field(i).Tag.Get("yaml"), ",")
-		if name == "" || name == "-" {
+		name, opts, _ := strings.Cut(t.Field(i).Tag.Get("yaml"), ",")
+		if name == "" || name == "-" || slices.Contains(strings.Split(opts, ","), "omitempty") {
 			continue
 		}
 		if !present[name] {
