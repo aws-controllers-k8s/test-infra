@@ -16,10 +16,15 @@
 # AUTOPILOT_COMMENT=true posts the status comments (only with ledger writes on,
 # so they are posted with the ledger token); anything else prints the planned
 # comment edits.
-# AUTOPILOT_METRICS_NAMESPACE and AUTOPILOT_METRICS_REGION (the periodic sets
-# ACK/Autopilot, us-west-2) publish the tick's CloudWatch metrics, dry
-# run or not; unset publishes nothing. A rejected push re-runs the tick, so its
-# counts publish again for that attempt (rare: the job is the only writer).
+# AUTOPILOT_METRICS_NAMESPACE and AUTOPILOT_METRICS_REGION publish the job's
+# CloudWatch metrics; unset (as in the periodic until the Dispatcher
+# has its own ServiceAccount) publishes nothing, and the tick still prints
+# them. They are published once, from the exit trap (ack-build-tools autopilot
+# publish-metrics): RunSucceeded is the job's exit status, so a failed push or
+# post-status is 0, and the counts are those of the attempt whose ledger was
+# saved (pushed, or unchanged), never of an attempt a retry discarded. A job
+# that fails before a tick saves publishes RunSucceeded=0 alone. A dry run
+# publishes only RunSucceeded, WorkItemsReapedToday and TickProblems.
 #
 # Bootstrap: before writes are enabled, ack-private needs autopilot/workitems/
 # and autopilot/policy/, seeded from
@@ -56,15 +61,17 @@
 # only with a valid signature from AUTOPILOT_DOD_PUBLIC_KEY (base64, the public
 # half of autopilot-dod-signing-key; empty trusts none, invalid stops the tick).
 #
-# The daily health report (oncall reads it
-# daily): the first tick of a UTC day that finds no
-# autopilot/reports/<yesterday>.md writes the report for the previous full UTC
-# day there (ack-build-tools autopilot health-report --once), so each file is
-# complete and written once. It is committed and pushed with the tick's ledger
+# The daily health report (oncall is to read it; delivering it to
+# oncall is a go-live item): the first
+# tick of a UTC day that finds no autopilot/reports/<yesterday>.md writes the
+# report for the previous full UTC day there (ack-build-tools autopilot
+# health-report --once), so each file is complete and written once. A day
+# whose next day has no tick that pushes gets no report; it is not
+# backfilled. It is committed and pushed with the tick's ledger
 # changes (one commit, the same --porcelain push that retries only a
 # non-fast-forward rejection, and a retry writes it again from the new main),
 # only with AUTOPILOT_LEDGER_WRITE=true; a dry run writes it to a temp
-# file and prints its path and summary. A report error is printed and never
+# file and prints it into the job log. A report error is printed and never
 # fails or blocks the tick.
 #
 # POSIX sh only: the job image (golang alpine) has no bash.
@@ -111,9 +118,33 @@ GIT_EMAIL="${AUTOPILOT_GIT_EMAIL:-ack-bot@users.noreply.github.com}"
 COMMENT="${AUTOPILOT_COMMENT:-false}"
 METRICS_NAMESPACE="${AUTOPILOT_METRICS_NAMESPACE:-}"
 METRICS_REGION="${AUTOPILOT_METRICS_REGION:-}"
-: "${GITHUB_TOKEN:?GITHUB_TOKEN is required}"
 
 fail() { echo "autopilot-dispatch: $*" >&2; exit 1; }
+
+# The job's metrics are published once, here, with its exit status. dispatch
+# saves an attempt's metrics to attempt.json; keep_metrics promotes them to
+# tick.json once that attempt's ledger is saved, so a failed or retried push
+# never publishes counts the next tick will count again.
+askdir=""
+reportdir=""
+metricsdir="$(mktemp -d)"
+keep_metrics() {
+  if [ -f "$metricsdir/attempt.json" ]; then
+    mv "$metricsdir/attempt.json" "$metricsdir/tick.json"
+  fi
+}
+on_exit() {
+  rc=$1
+  if [ -x "$BIN" ]; then
+    "$BIN" autopilot publish-metrics --in "$metricsdir/tick.json" --exit-code "$rc" \
+      --metrics-namespace "$METRICS_NAMESPACE" --metrics-region "$METRICS_REGION" || true
+  fi
+  rm -rf "$metricsdir" ${askdir:+"$askdir"} ${reportdir:+"$reportdir"}
+  exit "$rc"
+}
+trap 'on_exit $?' EXIT
+
+: "${GITHUB_TOKEN:?GITHUB_TOKEN is required}"
 
 WRITE=false
 if [ "${AUTOPILOT_LEDGER_WRITE:-false}" = "true" ]; then
@@ -146,7 +177,6 @@ fi
 # helper reads it from the environment when git asks for the password.
 askdir="$(mktemp -d)"
 reportdir="$(mktemp -d)"
-trap 'rm -rf "$askdir" "$reportdir"' EXIT
 askpass="$askdir/askpass.sh"
 # The single quotes are deliberate: $GITHUB_TOKEN must expand when git runs the
 # helper, not here.
@@ -172,7 +202,7 @@ dispatch() {
     --bot-login "$BOT_LOGIN" --team-owner "$TEAM_OWNER" --team-slug "$TEAM_SLUG" \
     --ledger-dir "$LEDGER_DIR" --test-infra-dir "$TEST_INFRA_DIR" \
     --agent-author "$AGENT_AUTHOR" --sdk-bump-author "$SDK_BUMP_AUTHOR" \
-    --metrics-namespace "$METRICS_NAMESPACE" --metrics-region "$METRICS_REGION" "$@"
+    --metrics-out "$metricsdir/attempt.json" "$@"
 }
 
 health_report() {
@@ -180,9 +210,17 @@ health_report() {
     "$BIN" autopilot health-report --ledger-dir "$LEDGER_DIR" --once \
       || echo "autopilot-dispatch: health report failed; the tick goes on" >&2
   elif [ -d "$LEDGER_DIR" ]; then
-    "$BIN" autopilot health-report --ledger-dir "$LEDGER_DIR" --once \
-      --out "$reportdir/health-report.md" \
-      || echo "autopilot-dispatch: health report failed; the tick goes on" >&2
+    if "$BIN" autopilot health-report --ledger-dir "$LEDGER_DIR" --once \
+      --out "$reportdir/health-report.md"; then
+      # Nobody can read a dry run's file: print it (sanitized ledger text).
+      if [ -f "$reportdir/health-report.md" ]; then
+        echo "----- health report (dry run, not saved) -----"
+        cat "$reportdir/health-report.md"
+        echo "----- end of health report -----"
+      fi
+    else
+      echo "autopilot-dispatch: health report failed; the tick goes on" >&2
+    fi
   else
     echo "no $LEDGER_DIR yet: no health report"
   fi
@@ -201,7 +239,9 @@ post_status() {
 if [ "$WRITE" != "true" ]; then
   echo "dry run (AUTOPILOT_LEDGER_WRITE is not \"true\")"
   # The CLI accepts a missing ledger dir in a dry run (before the bootstrap).
+  rm -f "$metricsdir/attempt.json"
   dispatch --dry-run
+  keep_metrics
   health_report
   post_status
   exit 0
@@ -212,6 +252,7 @@ for attempt in 1 2 3; do
   git reset -q --hard "origin/$BRANCH"
   # Drop files a failed attempt left behind so the retry starts from main alone.
   git clean -q -fd -- autopilot
+  rm -f "$metricsdir/attempt.json"
   [ -d "$LEDGER_DIR" ] \
     || fail "$LEDGER_DIR does not exist on ${OWNER}/${ISSUES_REPO} ${BRANCH}; bootstrap the ledger (seed policy: prow/jobs/tools/cmd/command/autopilot/policy/testdata/policy/) before enabling writes"
   dispatch
@@ -220,6 +261,7 @@ for attempt in 1 2 3; do
   changes="$(git status --porcelain -- autopilot)"
   if [ -z "$changes" ]; then
     echo "ledger unchanged"
+    keep_metrics
     post_status
     exit 0
   fi
@@ -240,6 +282,7 @@ STAGED
   # protected-branch or permission rejection would fail again.
   if pushed="$(git push --porcelain origin "HEAD:refs/heads/$BRANCH" 2>&1)"; then
     echo "ledger pushed"
+    keep_metrics
     post_status
     exit 0
   fi
