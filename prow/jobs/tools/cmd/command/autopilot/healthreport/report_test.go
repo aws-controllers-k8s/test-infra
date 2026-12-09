@@ -289,3 +289,39 @@ func TestRenderListsOldItemsPerState(t *testing.T) {
 	assert.Contains(t, got, "Not in this report, because the ledger records only what changed:")
 	assert.NotContains(t, got, "Oncall reads this daily")
 }
+
+// TestRenderHoldIsNoEnvRetry: a switch that holds a RETRY_ENV item and then
+// releases it adds two entries into RETRY_ENV, neither an env retry nor a
+// failure.
+func TestRenderHoldIsNoEnvRetry(t *testing.T) {
+	w := fixtureItem("api-change|s3|Bucket|spec:A|needs-config",
+		"2026-11-17T08:00:00Z DETECTED", "2026-11-17T08:00:00Z QUEUED TRIAGE_ACCEPTED",
+		"2026-11-17T09:00:00Z RUNNING autopilot-a-g1-r1", "2026-11-17T10:00:00Z GATING PR_OPENED",
+		"2026-11-17T10:00:00Z GATING autopilot-a-g1-d1", "2026-11-18T01:00:00Z RETRY_ENV GATE_EXEC_JOB_ERRORED",
+		"2026-11-18T02:00:00Z RETRY_ENV GATE_HELD", "2026-11-18T03:00:00Z RETRY_ENV GATE_RESUMED")
+	got, _ := Render(map[string]*ledger.WorkItem{w.Key: w}, nil, nil, reportDate)
+	assert.Contains(t, got, "| Gate environment retries (RETRY_ENV) / of which long back-offs (GATE_ENV_BACKOFF) | 1 / 0 | 1 / 0 |")
+	assert.Contains(t, got, "1. `GATE_EXEC_JOB_ERRORED` (infrastructure): 1\n")
+	assert.NotContains(t, got, "`GATE_HELD`")
+	assert.NotContains(t, got, "`GATE_RESUMED`")
+	assert.Contains(t, got, "RETRY_ENV (1 in total), oldest first:\n\n- 23h since 2026-11-18T01:00:00Z ", "a hold does not restart the wait")
+}
+
+// TestRenderGatePair: the dod gate's exec job failing on the PR's code is a
+// first fail of the work's; an exec job Prow errored is an env retry.
+func TestRenderGatePair(t *testing.T) {
+	failed := fixtureItem("api-change|s3|Bucket|spec:A|needs-config",
+		"2026-11-17T08:00:00Z DETECTED", "2026-11-17T08:00:00Z QUEUED TRIAGE_ACCEPTED",
+		"2026-11-18T01:00:00Z RUNNING autopilot-a-g1-r1", "2026-11-18T02:00:00Z GATING PR_OPENED",
+		"2026-11-18T02:00:00Z GATING autopilot-a-g1-d1", "2026-11-18T04:00:00Z QUEUED RETRY GATE_EXEC_FAILED")
+	errored := fixtureItem("api-change|iam|Role|spec:B|needs-config",
+		"2026-11-17T08:00:00Z DETECTED", "2026-11-17T08:00:00Z QUEUED TRIAGE_ACCEPTED",
+		"2026-11-18T01:00:00Z RUNNING autopilot-b-g1-r1", "2026-11-18T02:00:00Z GATING PR_OPENED",
+		"2026-11-18T02:00:00Z GATING autopilot-b-g1-d1", "2026-11-18T04:00:00Z RETRY_ENV GATE_EXEC_JOB_ERRORED")
+	got, sum := Render(map[string]*ledger.WorkItem{failed.Key: failed, errored.Key: errored}, nil, nil, reportDate)
+	assert.Equal(t, 0, sum.GateFirstPass)
+	assert.Equal(t, 1, sum.GateFirstFail)
+	assert.Contains(t, got, "| Gate environment retries (RETRY_ENV) / of which long back-offs (GATE_ENV_BACKOFF) | 1 / 0 | 1 / 0 |")
+	assert.Contains(t, got, "`GATE_EXEC_FAILED`: 1\n")
+	assert.Contains(t, got, "`GATE_EXEC_JOB_ERRORED` (infrastructure): 1\n")
+}
