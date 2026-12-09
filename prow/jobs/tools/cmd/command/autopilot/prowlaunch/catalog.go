@@ -348,6 +348,10 @@ func DOD(image, org string) Workflow {
 			{Org: org, Repo: "test-infra", BaseRef: "main", PathAlias: "github.com/aws-controllers-k8s/test-infra", WorkDir: true},
 		},
 		pod: podShape{
+			// default, not build: build runs privileged agent and presubmit
+			// pods, which could read the signing key's volume from the host
+			// (SECURITY-REVIEW.md "Why the dod job runs on the default
+			// cluster").
 			Cluster: "default", ServiceAccount: "autopilot-dod",
 			ArgEnv: map[string]string{
 				"service": "SERVICE", "pr": "AUTOPILOT_DOD_PR", "head-sha": "AUTOPILOT_DOD_HEAD_SHA",

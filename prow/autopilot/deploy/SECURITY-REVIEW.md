@@ -120,22 +120,55 @@ An sdk-bump pod has the shared ack-bot PAT (`GITHUB_TOKEN`, and the
 `prow-secrets` CSI mount at `/etc/github`) and runs code nobody reviewed for
 this run: `go get` of the new SDK and its dependencies, `make build-controller`
 at the controller's pinned code-generator revision (its scripts, `go install`s),
-`go mod tidy`, and the controller's `go test ./...` in the dod build check.
-Since #1232 the binary keeps `GITHUB_TOKEN` out of every child's environment
-(`sdkbump.ChildEnv`), git runs with hooks, fsmonitor and the global config off,
-and the token reaches only the GitHub API client and `git push`. The sdk-bump push
-guard (only `autopilot/<svc>/sdk-bump`, always a draft PR) limits what the
-**binary** pushes. It is not a limit on the token: anything that executes in
-the pod as the same user can still read the CSI mount or the process
-environment and use the PAT with all of ack-bot's rights.
+`go mod tidy`, attribution-gen, crd-compat-check, and the controller's
+`go test ./...` in the dod build check. Its pod runs as
+`periodic-service-account`, whose AWS role can read every `ack/prow/*` secret
+and write the whole logs bucket.
+
+The sdk-bump push guard (only `autopilot/<svc>/sdk-bump`, always a draft PR)
+limits what the **binary** pushes. It is not a limit on the token: anything
+that ran as the same user could read the token and use it with all of
+ack-bot's rights. So (#1235):
+- the script moves `GITHUB_TOKEN` to a root-only 0600 file in a 0700 directory
+  and unsets it before the first build; the binary reads the file, keeps the
+  token out of every child's environment (`sdkbump.ChildEnv`) and gives it
+  only to the GitHub API client and to `git push` (as an extra header in that
+  one command's environment). git runs with hooks, fsmonitor and the global
+  config off, and a build step that replaces the checkout's `.git` or its
+  config stops the run (`CHECKOUT_TAMPERED`);
+- every build step runs as the build sandbox
+  (`scripts/autopilot-dod-sandbox.sh`, `--build-sandbox`): installing
+  attribution-gen, building crd-compat's ack-generate, regeneration (`go get`,
+  `make build-controller` twice, `go mod tidy`, attribution-gen),
+  crd-compat-check, and the in-process gate's regen-clean and build check. It
+  runs as uid/gid 65532 with no groups, no new privileges, a clean
+  environment (the step's variables are on its command line; none is a
+  secret), and every process of the uid is killed after each step. The root
+  process opens to the sandbox's group only what a step writes (the
+  controller checkout below its top directory, never `.git`;
+  code-generator's `bin/`; the cache) and lets it read the code-generator and
+  runtime worktrees. The sandbox uid cannot read the token file, the
+  `/etc/github-censor` secret volume (0400), or a root process's environment
+  (`/proc/<pid>/environ`). A step the sandbox cannot run is
+  `REGEN_ENV_FAILED` (backed off); nothing then runs unsandboxed. A bump
+  with `--write` without `--build-sandbox` is refused (`INVALID_INPUT`);
+- sdk-bump's own verdict is advice only: the Dispatcher gates every bump PR
+  with its own signed dod job (above).
+
+Residual until the "Going live" sdk-bump items are done: the `prow-secrets`
+CSI mount at `/etc/github` is mounted with the driver's default file mode,
+which the sandbox uid may be able to read; and the token is ack-bot's PAT,
+with all its rights, held by a pod whose ServiceAccount reads every
+`ack/prow/*` secret.
 
 So sdk-bump has its own write switch, `AUTOPILOT_SDK_BUMP_WRITE_ENABLED` in
 `autopilot-dispatch.tpl` (`"false"`): the launcher passes it to every sdk-bump
 job as `AUTOPILOT_SDK_BUMP_WRITE`. While it is `"false"`, bump and refresh runs
 are dry runs (no push, no PR edit) even with the launcher on and the service
-listed. It stays `"false"` until the two sdk-bump items in "Going live" are
-done. The periodic added in #1232 has the same exposure in its dry runs (it
-holds the token too); it never writes.
+listed. The sdk-bump lane stays off (no service listed, the switch
+`"false"`) until the sdk-bump items in "Going live" are done. The periodic
+added in #1232 has the same exposure in its dry runs (it holds the token
+too); it never writes.
 
 ## What the Dispatcher can launch (code-side controls)
 
@@ -224,10 +257,28 @@ holds the token too); it never writes.
   Residual: a dod job's PR code runs as uid 65532 in the same pod as the key,
   so a sandbox escape to root (a kernel bug) would expose it; the key signs
   only dod verdicts, which still pass `dod.VerifyWith` against the PR head.
+  The PR code also keeps open network egress (the public internet, in-cluster
+  services on the default cluster, and the node's instance metadata unless
+  IMDS is blocked) and `autopilot-dod-role`'s credentials (write under
+  `logs/autopilot-dod/` only). With them it could copy another run's signed
+  `verdict.json` and `verdict.sig` into its own run's prefix; that replay
+  counts only for the same head (`subject.head_sha` must be the gated head,
+  and `dod.VerifyWith` checks it against the PR), where it gives the same
+  answer.
   A verdict also counts only when it names the head being gated
   (`subject.head_sha`; sdk-bump's for another commit gets its own dod gate,
   a dod job's is a verify failure) and a tool built from a clean commit
   (`tool.revision` not `unknown` or `-dirty`: `GATE_TOOL_UNPINNED`, escalated).
+- **Why the dod job runs on the `default` cluster** (owner decision
+  2026-12-08): every other job that runs PR or LLM code runs on `build`. But
+  `build` also runs privileged pods (add-field and add-resource kind e2e, the
+  presubmits), and a privileged pod on the same node can read another pod's
+  secret volume from the host: there the signing key would be one privileged
+  agent pod away. On `default` no untrusted pod is privileged. The cost is
+  that the dod job is the one pod running untrusted code on the trusted
+  cluster, with open egress; "Going live" has a staging check that it can
+  reach neither IMDS nor anything but its own Pod Identity, and that
+  `kubectl exec` into it shows no other credential.
 - **Args**: every arg must be in the workflow's `required_args`/`optional_args`
   and match a fixed shape (`prowlaunch` `validators`); `work-item` must be the
   launch id's key hash; `change-class` must be the workflow's class. Triage has
@@ -324,6 +375,18 @@ uploader, is the Phase 2 item.
 The gate-agreement record and the ledger's `links.pr` are the checks
 after that.
 
+Residual (agent and token share a uid): add-field and add-resource run the
+agent, which has an unrestricted shell tool, in the same pod and as the same
+user as `prow-job.sh` and the agent PAT (`GITHUB_TOKEN`, the `agent-secrets`
+mount). The pre-push preflight (and the org-write check: a token that can
+write the controller repository stops the job, `IDENTITY_TOO_PRIVILEGED`)
+checks the harness's own push; the agent could push to the ack-agent fork,
+or use the PAT, without it, or replace the preflight binary. Only the prompt
+stops that today. The real fix, the agent as a separate uid without the
+token and a root-owned final push step, changes agent-plugin's pod and the
+image: a Phase 2 item. The signed dod gate and human merge still stand
+between such a push and `main`.
+
 ## Launch ids are used once
 
 A launch id is consumed once the ledger records it (the item's claim and
@@ -360,10 +423,10 @@ apart, so the time to stop everything is one tick after the switch merges.
 
 | Lane | At once | Per day | Each run can |
 |---|---|---|---|
-| config-only (add-field) | 2 | bounded by caps and `max_runs_per_item` | 5 h privileged e2e pod on the build cluster, not evicted by Karpenter (`do-not-disrupt`); push to the ack-agent fork; open a PR (human-merge); real-AWS e2e in the agent test account |
+| config-only (add-field) | 2 | bounded by caps and `max_runs_per_item` | 5 h privileged e2e pod on the build cluster, not evicted by Karpenter (`do-not-disrupt`); push to the ack-agent fork; open a PR (human-merge); real-AWS e2e in the agent test account. As `workflow-runner` (agent-plugin's ServiceAccount, `prow-build-workflow-runner-role`) the pod can read the agent PAT, assume the agent account's e2e role, call Bedrock and read, write and delete anywhere in the logs bucket |
 | SDK-bump | 1 per repo | 5 (`max_sdk_bump_launches_per_day`) | 3 h on 8 CPU / 8 Gi, not evicted by Karpenter (`do-not-disrupt`); with `AUTOPILOT_SDK_BUMP_WRITE_ENABLED`, push `autopilot/<svc>/sdk-bump` with ack-bot's token and open a draft PR |
 | sdk-bump refresh | 1 per bump (none while one is in flight); outside the caps | one per change of a bump's dependents, plus at most 2 retries of a failed one | 30 min on 2 CPU / 4 Gi; with `AUTOPILOT_SDK_BUMP_WRITE_ENABLED`, edit the bump PR's body, labels, status and draft state |
-| new-resource (add-resource) | 1 (lane `MaxRunning`) | 1 (`policy/new-resource.yaml`, ceiling 1); off unless that file says `enabled: true`; 1 open PR per repo | as add-field: 5 h privileged e2e pod; push to the ack-agent fork; open a **draft** PR that stays draft (draft level) |
+| new-resource (add-resource) | 1 (lane `MaxRunning`) | 1 (`policy/new-resource.yaml`, ceiling 1); off unless that file says `enabled: true`; 1 open PR per repo | as add-field (the same `workflow-runner` reach): 5 h privileged e2e pod; push to the ack-agent fork; open a **draft** PR that stays draft (draft level). A dod pass covers only the class's binding checks, now including that the PR adds its new Kind's e2e test and resource template (`NEW_RESOURCE_E2E_MISSING`); real-AWS e2e, IAM sufficiency (`config/iam`), tags and adoption, whether the test covers create, read, update and delete, and the `generator.yaml` field configuration (`is_primary_key`, references, `terminal_codes`, renames) stay a maintainer's review. The PR body's harness-written "Not gated by Autopilot" section lists them |
 | dod gate | 1 per item in GATING; holds the repo like a run | at most `ledger.MaxEnvRetries` (2) env retries per head, plus one per head move | 2 h unprivileged pod as `autopilot-dod` (AWS: write `logs/autopilot-dod/*` only; no API token), no credentials but its verdict signing key (root-only, 0400); reads public GitHub and the controller at `main`; writes only `verdict.json`, `verdict.sig` and `gate-verdict.txt`. With the key, any dod job could sign a verdict for its own head: the key's only power is making a dod verdict count, which still passes `dod.VerifyWith` |
 | PR ready | one GraphQL call per gated PR | once per gate pass | `markPullRequestReadyForReview` on a PR `links.pr` names, by the bot the lane names, after a passing signed `autopilot-dod` verdict for its current head (never sdk-bump's own); never while `autopilot/blocked-server-default` is on or the head's `autopilot/server-default` status is anything but success; never in a dry run |
 | triage | 1 (max_concurrent_triage_runs) | 10 (max_triage_launches_per_day) | 30-min unprivileged pod on the build cluster as `autopilot-triage` (no API token); no GitHub token or secrets volume; reads public GitHub; one tool-less Bedrock Converse call through `autopilot-triage-role`, whose only grants are Bedrock invoke on Anthropic models and writes to `logs/agent-workflow-triage/*` (`pod-identity.yaml`); writes only agent-result.json |
@@ -396,14 +459,20 @@ All PRs stay human-merge (Phases 1-4); the org rulesets make that a control.
 - [ ] Watch one dry tick on the new ServiceAccount (`AUTOPILOT_LEDGER_WRITE` unchanged): no `problem inventory:` line, Status reads work.
 - [ ] The image bot has updated `prow/agent-workflows/agent-workflows.yaml` to the stack's add-resource tag (the one in `prow/agent-workflows/images_config.yaml`) before any lane is enabled in the policy. The committed file keeps the older tag until the image is built.
 - [ ] ack-private PR: `launcher: prow`, `services:` reduced to one low-risk service first.
-- [ ] Before `AUTOPILOT_SDK_BUMP_WRITE_ENABLED: "true"`: sdk-bump's build steps (regeneration, `go get`, `go mod tidy`, attribution-gen, crd-compat-check, the dod build check) run as the sandbox user with a clean environment, and only the root process holds the token (autopilot-lifecycle).
-- [ ] Before `AUTOPILOT_SDK_BUMP_WRITE_ENABLED: "true"`: sdk-bump has its own fine-grained token (Contents and Pull requests on the controller repos only; org admin), so a stolen token is bounded by GitHub, not by the binary.
+- [x] Code: sdk-bump's build steps (attribution-gen's install, crd-compat's ack-generate, regeneration, `go get`, `go mod tidy`, attribution-gen, crd-compat-check, the gate's regen-clean and build check) run as the sandbox user with a clean environment, and only the root process holds the token (autopilot-lifecycle).
+- [ ] Before any service is listed for sdk-bump or `AUTOPILOT_SDK_BUMP_WRITE_ENABLED: "true"`: code-generator#768 (`crd-compat-check --output json`) is merged and released, and `CRD_COMPAT_RELEASE` in `scripts/autopilot-sdk-bump.sh` is that tag. Until then every bump stops with `CRD_COMPAT_UNPINNED`.
+- [ ] Before `AUTOPILOT_SDK_BUMP_WRITE_ENABLED: "true"`: one staging dry run (the ack-prow-staging Prow) of `autopilot-sdk-bump` against ec2 or eks (staging has no s3-controller) with a real SDK version change, with the sandbox: every step passes as uid 65532 (no `REGEN_ENV_FAILED` from the sandbox; `controller-gen` is on the image's PATH, since the sandbox's GOPATH is its own), and from inside a sandboxed step the token file, `/etc/github` and `/proc/1/environ` cannot be read. Attach the log and artifacts to the enabling PR.
+- [ ] Before `AUTOPILOT_SDK_BUMP_WRITE_ENABLED: "true"` (infra): the `prow-secrets` SecretProviderClass mounts the token root-only (`filePermission: "0400"`, CSI mount `/etc/github`), so the sandbox uid cannot read it.
+- [ ] Before `AUTOPILOT_SDK_BUMP_WRITE_ENABLED: "true"` (infra, org admin): sdk-bump has its own identity instead of ack-bot's PAT. Recommended: a GitHub App installed on the controller repos with Contents: write and Pull requests: write only, whose 1-hour installation token the job mints, so a stolen token is bounded by GitHub and by time, not by the binary; and its own ServiceAccount whose AWS role reads only that App's key, not every `ack/prow/*` secret. The sdk-bump lane stays off until this item and the sandbox are in place.
 - [ ] After the first finished run: the next tick reads its `agent-result.json` with the new role (no `problem` line for it), and a GET of a key that does not exist under `logs/autopilot-sdk-bump/` answers 404, not 403 (the `s3:prefix` condition on `s3:ListBucket`). If staging shows 403, drop the condition (ListBucket on the bucket shows only key names Deck already serves).
 - [ ] Before any lane gates for real: create the dod signing key with `ack-build-tools autopilot dod-keygen --private-out <path>` on a trusted machine, store the seed as the secret `autopilot-dod-signing-key` (data key `key`) in `test-pods`, delete the local file, and set `AUTOPILOT_DOD_PUBLIC_KEY` in `autopilot-dispatch.tpl` to the printed public key (`make prow-gen`). Until then no dod verdict is trusted and dod gates escalate `GATE_STALLED`.
 - [ ] Before any lane gates for real: verify the `autopilot-dod` rule too (a dod job with a secret env, a volume other than its signing key, the signing key with another secret name, a writable mount, `defaultMode` other than 0400 or `items`, another controller repo, an env var Build does not set such as `BASH_ENV`, `automountServiceAccountToken: true`, another ServiceAccount than `autopilot-dod` or a `SERVICE` that is not a service alias is denied), the same for triage (another ServiceAccount than `autopilot-triage`, `automountServiceAccountToken: true`), and that `autopilot-dod`'s credentials can neither read nor delete in the logs bucket nor write outside `logs/autopilot-dod/`.
+- [ ] Before any lane gates for real (dod stays on `default`): in staging, `kubectl exec` into a running `autopilot-dod` pod shows only the `autopilot-dod-role` Pod Identity variables and token file and no other credential; from the sandbox uid, `curl -m 5 http://169.254.169.254/latest/meta-data/` fails (IMDS blocked, or hop limit 1) and the Pod Identity endpoint returns only `autopilot-dod-role`. Optional (infra): a NetworkPolicy so test-pods on `default` cannot reach in-cluster services.
 - [ ] Before any lane gates for real: one staging `autopilot-dod` run shows the `build` check passing under the sandbox (its log has no `build sandbox probe` failure and the verdict has no `build:BUILD_SANDBOX_FAILED`), so the pod can `setpriv` to uid 65532.
 - [ ] Before any lane gates for real: `AUTOPILOT_AGENT_AUTHOR` and `AUTOPILOT_SDK_BUMP_AUTHOR` in `autopilot-dispatch.tpl` are the logins of the deployment's tokens (`gh api user --jq .login` with `agent-github-pat-token` and with sdk-bump's token; staging's agent token is `ack-test-agent`), and in staging the first gated PR's author matches (no `PR_AUTHOR_MISMATCH`).
 - [ ] To mark drafts ready: a test-infra PR adds `AUTOPILOT_PR_GITHUB_TOKEN` (a controller-repo token with Pull requests: write; ack-bot's PAT in Phase 1) to `autopilot-dispatch.tpl` and sets `AUTOPILOT_PR_WRITE: "true"`. Until then every gated draft stays draft and a person marks it ready.
+- [ ] Before `policy/new-resource.yaml` says `enabled: true` (infra): narrow `prow-build-workflow-runner-role`'s bucket-wide `s3:Get*`/`List*`/`Put*`/`DeleteObject` on the logs bucket to `s3:PutObject` on the prefixes agent jobs upload to (`logs/agent-workflow-*/*` and agent-plugin's `pr-logs/...`), so an agent cannot overwrite other runs' results or delete logs. The new-resource lane stays off until then.
+- [ ] Before `policy/new-resource.yaml` says `enabled: true`: a maintainer has read the "Not gated by Autopilot" steps for the lane (real-AWS e2e, IAM sufficiency, tags and adoption, CRUD coverage, `generator.yaml` field configuration) and owns them in review.
 - [ ] Infra: narrow the presubmit role's bucket-wide `s3:Put*` and `s3:DeleteObject` on the Prow logs bucket to the prefixes Prow's uploads need.
 - [ ] Noted: the agent runs' `agent-result.json` files are writable by any presubmit too (pre-existing). The job-state cross-check ("Results are untrusted") limits what a forged one can do; signing agent results is a Phase 2 item.
 - [ ] After the first runs: check the Dispatcher's own logs upload (`OwnLogs` in `pod-identity.yaml` is the minimum Prow needs; widen only inside `logs/autopilot-dispatch/`).
