@@ -78,8 +78,10 @@ else
 fi
 if [ -n "${GITHUB_TOKEN:-}" ] && clone --depth 1 "https://x-access-token@github.com/$ORG/$LEDGER_REPO_NAME.git" "$WORK/ledger"; then
   args+=(--ledger-dir "$WORK/ledger/autopilot")
+elif [ -n "${SDK_TO:-}" ]; then
+  echo "autopilot-sdk-bump: ledger not readable; server-default dependents are unknown and the merge stays blocked" >&2
 else
-  echo "autopilot-sdk-bump: ledger not readable; server-default dependents are unknown and the PR stays blocked" >&2
+  echo "autopilot-sdk-bump: ledger not readable; no open item can be read (LEDGER_UNAVAILABLE)" >&2
 fi
 if [ -n "${SDK_TO:-}" ]; then
   args+=(--sdk-to "$SDK_TO" --work-item "${WORK_ITEM:?WORK_ITEM must come with SDK_TO}" --change-class SDK-bump)
