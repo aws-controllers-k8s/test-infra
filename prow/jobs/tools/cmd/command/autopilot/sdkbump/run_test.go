@@ -45,11 +45,12 @@ type bumpFixture struct {
 	failMake string // make's stderr when it fails
 	failGet  string // go get's stderr when it fails
 	noRegen  bool   // make writes nothing
-	// noAttribution runs without --attribution-gen.
-	noAttribution bool
-	verdict       dod.Verdict
-	gateErr       error
-	gate          []dod.Options
+	// noAttribution and noACKGenerate run without --attribution-gen and
+	// --ack-generate.
+	noAttribution, noACKGenerate bool
+	verdict                      dod.Verdict
+	gateErr                      error
+	gate                         []dod.Options
 }
 
 func newBumpFixture(t *testing.T) *bumpFixture {
@@ -141,7 +142,7 @@ func (f *bumpFixture) options() Options {
 		Inputs: Inputs{Service: svc, SDKTo: to, WorkItem: wi, ChangeClass: "SDK-bump"},
 		Mode:   ModeBump, Org: "aws-controllers-k8s",
 		ControllerDir: f.ctrl.Dir, CodegenRepo: f.codegen.Dir, RuntimeRepo: f.runtime.Dir,
-		ACKGenerate: "/opt/codegen/bin/ack-generate", AttributionGen: "/opt/bin/attribution-gen", LedgerDir: f.ledger,
+		ACKGenerate: "/opt/codegen/bin/ack-generate", CRDCompatRef: "v1.0.14", CRDCompatRev: sha, AttributionGen: "/opt/bin/attribution-gen", LedgerDir: f.ledger,
 		BotName: "ack-bot", BotEmail: botEmail, BotLogin: "ack-bot",
 		Remote: f.remote, ArtifactsDir: f.t.TempDir(), JobURL: "https://prow.example/view/1",
 		Forge: f.forge, Run: f.runner,
@@ -189,6 +190,7 @@ func TestBumpOpensABlockedDraftPR(t *testing.T) {
 	assert.Equal(t, [3]string{"autopilot/s3/sdk-bump", "main", "Update aws-sdk-go-v2/service/s3 to v1.97.3"},
 		[3]string{pr.HeadRef, pr.BaseRef, pr.Title})
 	assert.Contains(t, pr.Body, "- [ ] `Bucket` `logging.prefix`")
+	assert.Contains(t, pr.Body, "From `crd-compat-check` of code-generator `v1.0.14` (`0123456789ab`).")
 	digest, ok := dod.TrailerValue([]byte(pr.Body))
 	require.True(t, ok)
 	assert.Equal(t, dod.Digest(rep.VerdictBytes), digest)
@@ -358,17 +360,21 @@ func TestBumpStops(t *testing.T) {
 		"version not on the proxy": {func(f *bumpFixture) {
 			f.failGet = "go: github.com/aws/aws-sdk-go-v2/service/s3@v1.97.3: reading https://proxy.golang.org/...: 404 Not Found"
 		}, Result{OutcomeNeedsHuman, "SDK_VERSION_UNAVAILABLE", ""}},
-		"no attribution-gen": {func(f *bumpFixture) { f.noAttribution = true }, Result{OutcomeNeedsHuman, "ATTRIBUTION_FAILED", ""}},
-		"go get fails":       {func(f *bumpFixture) { f.failGet = "go: conflicting requirements" }, Result{OutcomeNeedsHuman, "GO_GET_FAILED", ""}},
-		"gate errors":        {func(f *bumpFixture) { f.gateErr = errors.New("no verdict") }, Result{OutcomeFailed, "GATE_ERROR", ""}},
-		"dirty checkout":     {func(f *bumpFixture) { f.ctrl.Write("stray.txt", "x") }, Result{OutcomeFailed, "DIRTY_CHECKOUT", ""}},
-		"no diff":            {func(f *bumpFixture) { f.noRegen = true }, Result{OutcomeNeedsHuman, "NO_DIFF", ""}},
+		"no crd-compat release": {func(f *bumpFixture) { f.noACKGenerate = true }, Result{OutcomeNeedsHuman, "CRD_COMPAT_UNPINNED", ""}},
+		"no attribution-gen":    {func(f *bumpFixture) { f.noAttribution = true }, Result{OutcomeNeedsHuman, "ATTRIBUTION_FAILED", ""}},
+		"go get fails":          {func(f *bumpFixture) { f.failGet = "go: conflicting requirements" }, Result{OutcomeNeedsHuman, "GO_GET_FAILED", ""}},
+		"gate errors":           {func(f *bumpFixture) { f.gateErr = errors.New("no verdict") }, Result{OutcomeFailed, "GATE_ERROR", ""}},
+		"dirty checkout":        {func(f *bumpFixture) { f.ctrl.Write("stray.txt", "x") }, Result{OutcomeFailed, "DIRTY_CHECKOUT", ""}},
+		"no diff":               {func(f *bumpFixture) { f.noRegen = true }, Result{OutcomeNeedsHuman, "NO_DIFF", ""}},
 	} {
 		f := newBumpFixture(t)
 		c.setup(f)
 		o := f.options()
 		if f.noAttribution {
 			o.AttributionGen = ""
+		}
+		if f.noACKGenerate {
+			o.ACKGenerate = ""
 		}
 		rep := Run(context.Background(), o)
 		assert.Equal(t, c.result, rep.Result, name)

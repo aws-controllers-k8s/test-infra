@@ -83,7 +83,10 @@ type CardInput struct {
 	Target        Target
 	Before, After Pins
 	CRD           *CRDDoc
-	Deps          Dependents
+	// CRDCompatRef and CRDCompatRev name the code-generator whose
+	// crd-compat-check produced CRD (not the pinned one that regenerates).
+	CRDCompatRef, CRDCompatRev string
+	Deps                       Dependents
 }
 
 var cellReplacer = strings.NewReplacer("|", `\|`, "\r", " ", "\n", " ", "`", "'", "<", "&lt;", ">", "&gt;")
@@ -175,6 +178,9 @@ func RenderCard(in CardInput) string {
 
 	b.WriteString("\n### CRD API delta\n\n")
 	b.WriteString(renderCRD(in.CRD, in.Deps))
+	if in.CRD != nil && in.CRDCompatRef != "" {
+		fmt.Fprintf(&b, "\nFrom `crd-compat-check` of code-generator %s (%s).\n", code(in.CRDCompatRef), code(short(in.CRDCompatRev)))
+	}
 
 	b.WriteString("\n### Evidence\n\n| pin | before | after |\n|---|---|---|\n")
 	for _, r := range []struct{ name, before, after string }{
