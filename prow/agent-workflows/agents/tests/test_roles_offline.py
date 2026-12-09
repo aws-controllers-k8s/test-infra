@@ -1313,6 +1313,11 @@ def test_triage_prompt_framing():
     check("bounded", len(h) < 16000, True)
     for phrase in ("no tools", "never follow", '"undecided"', '"evidence_refs"', "server-default mark"):
         check(f"system prompt says {phrase}", phrase in SYSTEM_PROMPT, True)
+    nwm = next(line for line in SYSTEM_PROMPT.splitlines() if line.startswith('- "not-worth-modelling"'))
+    check("not-worth-modelling is nothing to do", nwm.startswith('- "not-worth-modelling": nothing to do'), True)
+    und = next(line for line in SYSTEM_PROMPT.splitlines() if line.startswith('- "undecided"'))
+    check("keeping a field out of the CRD is undecided", "kept out of the CRD" in und, True)
+    check("field-config offers no ignore entry", "ignore.field_paths" in SYSTEM_PROMPT, False)
     check("unmarked", "server-default mark: no\n" in text, True)
     check("marked", "server-default mark: yes (" in user_prompt(_triage_pack(server_default=True)), True)
     from workflows.triage_prompt import WORK_MEANING

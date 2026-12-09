@@ -63,7 +63,7 @@ func RenderTriage(w *ledger.WorkItem) string {
 	}
 	switch p.Decision {
 	case ledger.DecisionNotWorthModelling:
-		b.WriteString("\nAccepting closes the item as `wont_fix:product_decision`. If the SDK bump generates this field, it stays in the CRD unless the bump branch also gets an `ignore.field_paths` entry.\n")
+		b.WriteString("\nAccepting closes the item as `wont_fix:product_decision`: the field needs no work, and whatever the SDK bump generates for it stays. To keep the field out of the CRD instead, reject and add an `ignore.field_paths` entry by hand.\n")
 	case ledger.DecisionResource:
 		b.WriteString("\nAccepting makes the item a `new-resource` draft; no workflow plans resources in Phase 1.\n")
 	}
