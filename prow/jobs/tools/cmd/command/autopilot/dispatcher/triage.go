@@ -38,7 +38,8 @@ const (
 	// HoldTriageRunning: a triage run is in flight.
 	HoldTriageRunning = "triage-running"
 	// HoldTriageFailed: no triage run is left for the item's current
-	// classification; a person decides (/autopilot wontfix, or a fix).
+	// classification; a person decides (/autopilot triage retry <launch id
+	// of the failed run>, /autopilot wontfix, or a fix).
 	HoldTriageFailed = "triage-failed"
 	// HoldTriageIneligible: a field the triage workflow cannot take (an
 	// unknown finding class, a malformed field path, a core SDK target).

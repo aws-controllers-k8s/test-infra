@@ -125,12 +125,16 @@ func TestRenderShowsTriageState(t *testing.T) {
 	accepted.Triage.Review = &ledger.TriageReview{Outcome: ledger.ReviewAccepted}
 	failed := wi("api-change|s3|Bucket|spec:C|needs-config", ledger.Detected)
 	failed.Triage = &ledger.Triage{Mode: ledger.TriageModeAPI, Failed: "MODEL_CALL_FAILED"}
+	logged := wi("api-change|s3|Bucket|spec:E|needs-config", ledger.Detected)
+	logged.Triage = &ledger.Triage{Mode: ledger.TriageModeAPI, Failed: "RESULT_INVALID", Log: []ledger.TriageEvent{
+		{TS: "2026-11-12T09:00:00Z", Event: ledger.TriageFailed, LaunchID: "autopilot-0123456789abcdef-g1-t2", Reason: "RESULT_INVALID"}}}
 	waiting := wi("api-change|s3|Bucket|spec:D|needs-config", ledger.Detected)
 	waiting.Triage = &ledger.Triage{Mode: ledger.TriageModeAPI, NotBefore: "2026-11-12T10:00:00Z"}
-	got := Render([]*ledger.WorkItem{pending, running, accepted, failed, waiting})
+	got := Render([]*ledger.WorkItem{pending, running, accepted, failed, waiting, logged})
 	assert.Contains(t, got, " triage `retry` `2026-11-12T10:00:00Z`\n")
 	assert.Contains(t, got, " triage `field-config` `pending`\n")
 	assert.Contains(t, got, " triage `running`\n")
 	assert.Contains(t, got, " triage `field-hook` `accepted`\n")
 	assert.Contains(t, got, " triage `failed` `MODEL_CALL_FAILED`\n")
+	assert.Contains(t, got, " triage `failed` `RESULT_INVALID` (to run it again: `/autopilot triage retry autopilot-0123456789abcdef-g1-t2`)\n")
 }

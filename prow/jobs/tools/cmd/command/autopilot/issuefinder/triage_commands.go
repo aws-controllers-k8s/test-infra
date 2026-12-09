@@ -28,8 +28,9 @@ import (
 const TriageMarker = "<!-- ack-autopilot-triage v1 "
 
 // triageRE is one reply line: accept or reject a proposal by its launch id,
-// a reject optionally naming the maintainer's own decision.
-var triageRE = regexp.MustCompile(`(?m)^/autopilot triage (accept|reject) (autopilot-[0-9a-f]{16}-g[1-9][0-9]{0,5}-t[1-9][0-9]{0,5})(?: ([a-z-]{1,32}))?[ \t\r]*$`)
+// a reject optionally naming the maintainer's own decision, or retry a
+// failed triage by the launch id of its last failed run.
+var triageRE = regexp.MustCompile(`(?m)^/autopilot triage (accept|reject|retry) (autopilot-[0-9a-f]{16}-g[1-9][0-9]{0,5}-t[1-9][0-9]{0,5})(?: ([a-z-]{1,32}))?[ \t\r]*$`)
 
 // replyDecisions are the decisions a maintainer can name. undecided is not
 // one: it is a model's answer, never a person's.
@@ -44,7 +45,7 @@ type TriageCommand struct {
 	IssueURL  string
 	CommentID int64
 	Author    string
-	// Verb is "accept" or "reject".
+	// Verb is "accept", "reject" or "retry".
 	Verb     string
 	LaunchID string
 	// Decision is the maintainer's own decision on a reject, or "".
@@ -73,6 +74,10 @@ func TriageCommands(cfg Config, issues []Issue) (cmds []TriageCommand, skipped [
 				continue
 			}
 			for _, m := range triageRE.FindAllStringSubmatch(visibleText(c.Body), -1) {
+				if m[1] == "retry" && m[3] != "" {
+					skipped = append(skipped, fmt.Sprintf("#%d: /autopilot triage retry %s by %s: retry takes no decision", is.Number, m[2], c.Author))
+					continue
+				}
 				if m[3] != "" && !replyDecisions[m[3]] {
 					skipped = append(skipped, fmt.Sprintf("#%d: /autopilot triage %s %s by %s: unknown decision %q", is.Number, m[1], m[2], c.Author, m[3]))
 					continue

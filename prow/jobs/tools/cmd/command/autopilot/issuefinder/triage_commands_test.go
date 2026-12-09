@@ -40,6 +40,8 @@ func TestTriageCommands(t *testing.T) {
 		{ID: 10, Author: "maintainer", Body: "please /autopilot triage accept " + proposalID},
 		{ID: 12, Author: "maintainer", Body: "<!--\n/autopilot triage accept " + proposalID + "\n-->"},
 		{ID: 13, Author: "maintainer", Body: "<!-- /autopilot triage accept " + proposalID + " -->\n/autopilot triage reject " + proposalID},
+		{ID: 14, Author: "maintainer", Body: "/autopilot triage retry " + proposalID, CreatedAt: replied},
+		{ID: 15, Author: "maintainer", Body: "/autopilot triage retry " + proposalID + " field-hook"},
 	}
 	untrusted := issueWith(t, 28, true, s3Header, modeField)
 	untrusted.Author = "someone"
@@ -50,8 +52,12 @@ func TestTriageCommands(t *testing.T) {
 		{Issue: 27, IssueURL: is.URL, CommentID: 1, Author: "maintainer", Verb: "accept", LaunchID: proposalID, CreatedAt: replied},
 		{Issue: 27, IssueURL: is.URL, CommentID: 3, Author: "maintainer", Verb: "reject", LaunchID: proposalID, Decision: ledger.DecisionFieldHook},
 		{Issue: 27, IssueURL: is.URL, CommentID: 13, Author: "maintainer", Verb: "reject", LaunchID: proposalID},
+		{Issue: 27, IssueURL: is.URL, CommentID: 14, Author: "maintainer", Verb: "retry", LaunchID: proposalID, CreatedAt: replied},
 	}, cmds)
-	assert.Equal(t, []string{`#27: /autopilot triage reject ` + proposalID + ` by maintainer: unknown decision "merge-it"`}, skipped)
+	assert.Equal(t, []string{
+		`#27: /autopilot triage reject ` + proposalID + ` by maintainer: unknown decision "merge-it"`,
+		`#27: /autopilot triage retry ` + proposalID + ` by maintainer: retry takes no decision`,
+	}, skipped)
 }
 
 func TestIngestIgnoresTriageComments(t *testing.T) {
