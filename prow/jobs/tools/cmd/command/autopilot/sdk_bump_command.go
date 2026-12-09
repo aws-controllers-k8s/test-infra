@@ -36,6 +36,7 @@ type sdkBumpFlags struct {
 	service, sdkTo, workItem, changeClass, mode                               string
 	fromLedger, write                                                         bool
 	controllerDir, codegenRepo, runtimeRepo, ackGenerate, cacheDir, ledgerDir string
+	attributionGen                                                            string
 	org, remote, botName, botEmail, botLogin                                  string
 	artifactsDir, resultFile                                                  string
 	timeout                                                                   time.Duration
@@ -72,6 +73,7 @@ func init() {
 	f.StringVar(&sdkBumpOpts.codegenRepo, "codegen-repo", "", "full clone of code-generator (the run checks out the controller's pin)")
 	f.StringVar(&sdkBumpOpts.runtimeRepo, "runtime-repo", "", "full clone of runtime (the run checks out go.mod's version)")
 	f.StringVar(&sdkBumpOpts.ackGenerate, "ack-generate", "", "ack-generate with crd-compat-check --output json")
+	f.StringVar(&sdkBumpOpts.attributionGen, "attribution-gen", "", "attribution-gen binary that regenerates ATTRIBUTION.md (a bump without it records needs_human)")
 	f.StringVar(&sdkBumpOpts.cacheDir, "cache-dir", "", "ack-generate model cache (ACK_GENERATE_CACHE_DIR)")
 	f.StringVar(&sdkBumpOpts.ledgerDir, "ledger-dir", "", "ack-private autopilot/ checkout, read only; without it the merge stays blocked")
 	f.StringVar(&sdkBumpOpts.org, "org", "aws-controllers-k8s", "GitHub organization of the controller repo")
@@ -168,7 +170,7 @@ func runSDKBump(ctx context.Context, f sdkBumpFlags, getenv func(string) string,
 	rep := sdkbump.Run(ctx, sdkbump.Options{
 		Inputs: in, Mode: f.mode, Org: f.org,
 		ControllerDir: f.controllerDir, CodegenRepo: f.codegenRepo, RuntimeRepo: f.runtimeRepo,
-		ACKGenerate: f.ackGenerate, CacheDir: f.cacheDir, LedgerDir: f.ledgerDir,
+		ACKGenerate: f.ackGenerate, AttributionGen: f.attributionGen, CacheDir: f.cacheDir, LedgerDir: f.ledgerDir,
 		BotName: f.botName, BotEmail: f.botEmail, BotLogin: f.botLogin,
 		Remote: f.remote, Write: f.write, ArtifactsDir: f.artifactsDir,
 		JobName: strings.TrimSpace(getenv("JOB_NAME") + " " + getenv("BUILD_ID")), JobURL: getenv("AUTOPILOT_JOB_URL"),

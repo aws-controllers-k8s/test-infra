@@ -45,9 +45,11 @@ type bumpFixture struct {
 	failMake string // make's stderr when it fails
 	failGet  string // go get's stderr when it fails
 	noRegen  bool   // make writes nothing
-	verdict  dod.Verdict
-	gateErr  error
-	gate     []dod.Options
+	// noAttribution runs without --attribution-gen.
+	noAttribution bool
+	verdict       dod.Verdict
+	gateErr       error
+	gate          []dod.Options
 }
 
 func newBumpFixture(t *testing.T) *bumpFixture {
@@ -119,6 +121,15 @@ func (f *bumpFixture) runner(ctx context.Context, dir string, env []string, name
 		f.ctrl.Write(metaPath, genMeta(f.cgSHA, f.svcPin, fmt.Sprintf("2026-11-16T00:00:%02dZ", f.builds)))
 		f.ctrl.Write("pkg/resource/bucket/sdk.go", dodtest.GoHeader+"package bucket\n\nvar LoggingPrefix string\n")
 		return nil, nil, nil
+	case strings.HasSuffix(name, "attribution-gen"):
+		assert.Equal(f.t, []string{"--modfile", "go.mod", "--output", "ATTRIBUTION.md"}, args)
+		if f.noRegen {
+			return nil, nil, nil
+		}
+		mod, err := os.ReadFile(filepath.Join(dir, "go.mod"))
+		require.NoError(f.t, err)
+		f.ctrl.Write("ATTRIBUTION.md", fmt.Sprintf("attribution for %d bytes of go.mod\n", len(mod)))
+		return nil, nil, nil
 	case strings.HasSuffix(name, "ack-generate"):
 		return []byte(crdDocJSON), nil, nil
 	}
@@ -130,7 +141,7 @@ func (f *bumpFixture) options() Options {
 		Inputs: Inputs{Service: svc, SDKTo: to, WorkItem: wi, ChangeClass: "SDK-bump"},
 		Mode:   ModeBump, Org: "aws-controllers-k8s",
 		ControllerDir: f.ctrl.Dir, CodegenRepo: f.codegen.Dir, RuntimeRepo: f.runtime.Dir,
-		ACKGenerate: "/opt/codegen/bin/ack-generate", LedgerDir: f.ledger,
+		ACKGenerate: "/opt/codegen/bin/ack-generate", AttributionGen: "/opt/bin/attribution-gen", LedgerDir: f.ledger,
 		BotName: "ack-bot", BotEmail: botEmail, BotLogin: "ack-bot",
 		Remote: f.remote, ArtifactsDir: f.t.TempDir(), JobName: "autopilot-sdk-bump-s3 #1",
 		Forge: f.forge, Run: f.runner,
@@ -171,6 +182,7 @@ func TestBumpOpensABlockedDraftPR(t *testing.T) {
 	require.True(t, ok)
 	assert.Equal(t, wi, v)
 	assert.Equal(t, 2, f.builds, "build, tidy, build")
+	assert.Contains(t, strings.Fields(f.ctrl.Git("show", "--name-only", "--format=", head)), "ATTRIBUTION.md", "regenerated with go.mod")
 
 	pr := f.forge.PRs[testRepo][0]
 	assert.True(t, pr.Draft)
@@ -343,14 +355,19 @@ func TestBumpStops(t *testing.T) {
 		"version not on the proxy": {func(f *bumpFixture) {
 			f.failGet = "go: github.com/aws/aws-sdk-go-v2/service/s3@v1.97.3: reading https://proxy.golang.org/...: 404 Not Found"
 		}, Result{OutcomeNeedsHuman, "SDK_VERSION_UNAVAILABLE", ""}},
-		"go get fails":   {func(f *bumpFixture) { f.failGet = "go: conflicting requirements" }, Result{OutcomeNeedsHuman, "GO_GET_FAILED", ""}},
-		"gate errors":    {func(f *bumpFixture) { f.gateErr = errors.New("no verdict") }, Result{OutcomeFailed, "GATE_ERROR", ""}},
-		"dirty checkout": {func(f *bumpFixture) { f.ctrl.Write("stray.txt", "x") }, Result{OutcomeFailed, "DIRTY_CHECKOUT", ""}},
-		"no diff":        {func(f *bumpFixture) { f.noRegen = true }, Result{OutcomeNeedsHuman, "NO_DIFF", ""}},
+		"no attribution-gen": {func(f *bumpFixture) { f.noAttribution = true }, Result{OutcomeNeedsHuman, "ATTRIBUTION_FAILED", ""}},
+		"go get fails":       {func(f *bumpFixture) { f.failGet = "go: conflicting requirements" }, Result{OutcomeNeedsHuman, "GO_GET_FAILED", ""}},
+		"gate errors":        {func(f *bumpFixture) { f.gateErr = errors.New("no verdict") }, Result{OutcomeFailed, "GATE_ERROR", ""}},
+		"dirty checkout":     {func(f *bumpFixture) { f.ctrl.Write("stray.txt", "x") }, Result{OutcomeFailed, "DIRTY_CHECKOUT", ""}},
+		"no diff":            {func(f *bumpFixture) { f.noRegen = true }, Result{OutcomeNeedsHuman, "NO_DIFF", ""}},
 	} {
 		f := newBumpFixture(t)
 		c.setup(f)
-		rep := Run(context.Background(), f.options())
+		o := f.options()
+		if f.noAttribution {
+			o.AttributionGen = ""
+		}
+		rep := Run(context.Background(), o)
 		assert.Equal(t, c.result, rep.Result, name)
 		if c.result.Reason != "NEWER_BUMP_OPEN" {
 			_, pushed := f.remoteHead()
@@ -431,7 +448,8 @@ func TestRegeneratePointsMakeAtTheCodegenWorktree(t *testing.T) {
 		}
 		return nil, nil, nil
 	}
-	o := Options{Inputs: Inputs{Service: svc}, ControllerDir: "/work/controller", CacheDir: "/work/cache", Run: run, Log: io.Discard}
+	o := Options{Inputs: Inputs{Service: svc}, ControllerDir: "/work/controller", CacheDir: "/work/cache",
+		AttributionGen: "/work/bin/attribution-gen", Run: run, Log: io.Discard}
 	cg, rt := "/work/cg", "/work/rt"
 	outcome, why := regenerate(context.Background(), o, Target{Package: "s3", Version: "v1.97.3"}, cg, rt)
 	require.Equal(t, [2]string{}, [2]string{outcome, why})
