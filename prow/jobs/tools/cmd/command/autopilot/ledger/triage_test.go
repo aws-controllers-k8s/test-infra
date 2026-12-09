@@ -95,6 +95,7 @@ func TestCleanTriageText(t *testing.T) {
 	assert.Equal(t, "a b c", CleanTriageText(" a\n\tb\x07  c ", 100))
 	assert.Equal(t, "ok", CleanTriageText("ok\xff", 100), "invalid UTF-8 is dropped")
 	assert.Equal(t, "ab", CleanTriageText("a�b", 100))
+	assert.Equal(t, "ok evil done", CleanTriageText("ok \u202eevil\u202c \u200b\u2066done", 100), "format characters are dropped")
 	got := CleanTriageText(strings.Repeat("é", 400), 600)
 	assert.Equal(t, 600, len(got))
 	assert.True(t, utf8.ValidString(got))

@@ -112,6 +112,11 @@ func ParseTriage(raw json.RawMessage, keyHash string) TriageVerdict {
 	if len(it.Invalid) > 0 && it.Decision != ledger.DecisionUndecided {
 		return undecided("INVALID_NOT_UNDECIDED")
 	}
+	// A reason with format characters (a bidi override, say) could read
+	// differently from what it says; the job drops it the same way.
+	if strings.ContainsFunc(*it.Reason, ledger.IsFormatRune) {
+		return undecided("REASON_FORMAT_CHARS")
+	}
 	if it.Decision == ledger.DecisionResource && !slices.ContainsFunc(it.EvidenceRefs, func(r string) bool { return strings.HasPrefix(r, "op:") }) {
 		return undecided("RESOURCE_WITHOUT_OPERATION")
 	}

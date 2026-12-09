@@ -149,6 +149,8 @@ func TestParseTriageFailsClosed(t *testing.T) {
 			it := itemOf(d)
 			it["decision"], it["class"], it["evidence_refs"] = "resource", "new-resource", []any{"field:Mode"}
 		}, "RESOURCE_WITHOUT_OPERATION"},
+		"bidi override in the reason": {func(d map[string]any) { itemOf(d)["reason"] = "ok \u202eevil\u202c done" }, "REASON_FORMAT_CHARS"},
+		"zero-width in the reason":    {func(d map[string]any) { itemOf(d)["reason"] = "ok\u200bdone \u2066x" }, "REASON_FORMAT_CHARS"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			d := verdictDoc(fixtureKey)

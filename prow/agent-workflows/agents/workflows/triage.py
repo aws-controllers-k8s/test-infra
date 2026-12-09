@@ -50,14 +50,21 @@ class Triaged:
     called: bool
 
 
+def has_format_chars(value: object) -> bool:
+    """Whether value holds a Unicode format character (Cf: bidi overrides and
+    isolates, zero-width characters), which changes how text displays."""
+    return isinstance(value, str) and any(unicodedata.category(c) == "Cf" for c in value)
+
+
 def clean_reason(value: object) -> str:
-    """One line of plain text, at most TRIAGE_MAX_REASON UTF-8 bytes."""
+    """One line of plain text, at most TRIAGE_MAX_REASON UTF-8 bytes, with no
+    surrogates or format characters."""
     if not isinstance(value, str):
         return ""
     chars = []
     for c in value:
         category = unicodedata.category(c)
-        if category == "Cs":
+        if category in ("Cs", "Cf"):
             continue
         chars.append(" " if category == "Cc" else c)
     text = " ".join("".join(chars).split())
@@ -95,6 +102,8 @@ def check_answer(doc: dict | None, problem: str, pack: EvidencePack) -> dict:
         else:
             invalid.append("UNKNOWN_DECISION")
         reason = clean_reason(doc.get("reason"))
+        if has_format_chars(doc.get("reason")):
+            invalid.append("REASON_FORMAT_CHARS")
         raw = doc.get("evidence_refs", [])
         if not isinstance(raw, list) or len(raw) > result.TRIAGE_MAX_REFS:
             invalid.append("BAD_EVIDENCE_REFS")
