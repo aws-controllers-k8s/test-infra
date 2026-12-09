@@ -137,7 +137,9 @@ holds the token too); it never writes.
   variables, never through a shell.
   An item whose args or launch id fail these checks can never launch: it is
   escalated `INVALID_LAUNCH_ARGS` at once (`dispatcher.ErrLaunchInvalid`) and
-  gives its lane slot back, so it cannot hold a slot tick after tick.
+  gives its lane slot back, so it cannot hold a slot tick after tick. A triage
+  launch fails the same way: the item stays `DETECTED` with its triage failed
+  `INVALID_LAUNCH_ARGS`, for a person.
 - **Names**: the job name is the launch id
   (`autopilot-<16 hex>-g<gen>-(r<run>|f<8 hex>|t<run>)`), so Launch is
   idempotent and adopts a job only when its `ack-autopilot/request` digest
