@@ -208,3 +208,39 @@ func TestDodScriptChecksSelector(t *testing.T) {
 		assert.Contains(t, out, tc.want, name)
 	}
 }
+
+// The gate's PR authors come from the job's configuration, so a deployment
+// whose agent token is not ack-agent (staging's ack-test-agent) sets
+// AUTOPILOT_AGENT_AUTHOR.
+func TestDispatchScriptPassesThePRAuthors(t *testing.T) {
+	if _, err := exec.LookPath("sh"); err != nil {
+		t.Skip("no sh")
+	}
+	for name, tc := range map[string]struct {
+		env          []string
+		agent, bumpr string
+	}{
+		"defaults":  {nil, "ack-agent", "ack-bot"},
+		"overrides": {[]string{"AUTOPILOT_AGENT_AUTHOR=ack-test-agent", "AUTOPILOT_SDK_BUMP_AUTHOR=ack-test-bot"}, "ack-test-agent", "ack-test-bot"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			// clone makes an empty checkout; everything else succeeds.
+			fakeGit := "#!/bin/sh\nif [ \"$1\" = -c ]; then shift 2; fi\nif [ \"$1\" = clone ]; then for a in \"$@\"; do d=\"$a\"; done; mkdir -p \"$d/.git\"; fi\nexit 0\n"
+			require.NoError(t, os.WriteFile(filepath.Join(dir, "git"), []byte(fakeGit), 0o755))
+			args := filepath.Join(dir, "args")
+			bin := filepath.Join(dir, "ack-build-tools")
+			require.NoError(t, os.WriteFile(bin, []byte("#!/bin/sh\n[ \"$2\" = dispatch ] && echo \"$@\" > "+args+"\nexit 0\n"), 0o755))
+			cmd := exec.Command("sh", dispatchScript, "aws-controllers-k8s")
+			cmd.Env = append([]string{
+				"PATH=" + dir + ":" + os.Getenv("PATH"), "HOME=" + dir, "AUTOPILOT_BIN=" + bin,
+				"AUTOPILOT_LEDGER_REPO=" + filepath.Join(dir, "ack-private"), "GITHUB_TOKEN=shared-pat",
+			}, tc.env...)
+			out, err := cmd.CombinedOutput()
+			require.NoError(t, err, string(out))
+			got, err := os.ReadFile(args)
+			require.NoError(t, err, string(out))
+			assert.Contains(t, string(got), "--agent-author "+tc.agent+" --sdk-bump-author "+tc.bumpr+" --dry-run")
+		})
+	}
+}
