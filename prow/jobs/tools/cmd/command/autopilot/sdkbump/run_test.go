@@ -55,6 +55,11 @@ type bumpFixture struct {
 	gateErr                      error
 	gate                         []dod.Options
 	gateHook                     func(context.Context, dod.Options) (*dod.Verdict, error) // replaces Gate
+	// sandboxed are the commands that ran through the fake sandbox
+	// (/opt/sandbox env <env...> <name> ...), by name; prepared are the
+	// directories opened to it before each.
+	sandboxed []string
+	prepared  []sandboxDirs
 }
 
 func newBumpFixture(t *testing.T) *bumpFixture {
@@ -99,6 +104,20 @@ func (f *bumpFixture) saveLedger(ws ...*ledger.WorkItem) {
 }
 
 func (f *bumpFixture) runner(ctx context.Context, dir string, env []string, name string, args ...string) ([]byte, []byte, error) {
+	if name == fakeSandbox {
+		// Unwrap: the step runs with only the env on its command line.
+		require.NotEmpty(f.t, args)
+		require.Equal(f.t, "env", args[0])
+		i := 1
+		var inner []string
+		for ; i < len(args) && strings.Contains(args[i], "=") && !strings.HasPrefix(args[i], "-"); i++ {
+			inner = append(inner, args[i])
+		}
+		require.Less(f.t, i, len(args), "a command after the env")
+		assert.Empty(f.t, env, "the sandbox gets its env on its command line only")
+		f.sandboxed = append(f.sandboxed, args[i])
+		return f.runner(ctx, dir, inner, args[i], args[i+1:]...)
+	}
 	f.runs = append(f.runs, name+" "+strings.Join(args, " "))
 	f.envs = append(f.envs, env)
 	switch {
@@ -163,6 +182,21 @@ func (f *bumpFixture) options() Options {
 	}
 	if f.gateHook != nil {
 		o.Gate = f.gateHook
+	}
+	return o
+}
+
+// fakeSandbox is the BuildSandbox the sandbox tests set.
+const fakeSandbox = "/opt/sandbox"
+
+// sandboxed is f.options() with the build sandbox on and its directory
+// preparation recorded.
+func (f *bumpFixture) sandboxedOptions() Options {
+	o := f.options()
+	o.BuildSandbox = []string{fakeSandbox}
+	o.prepareDirs = func(d sandboxDirs) error {
+		f.prepared = append(f.prepared, d)
+		return nil
 	}
 	return o
 }
@@ -511,6 +545,10 @@ func TestRunRefusesUnsafeOptions(t *testing.T) {
 		"bad mode":                  func(o *Options) { o.Mode = "merge" },
 		"bad service":               func(o *Options) { o.Service = "S3" },
 		"no gate":                   func(o *Options) { o.Gate = nil },
+		// A published bump never builds next to the token.
+		"write without a sandbox": func(o *Options) {
+			o.Write, o.Remote, o.Forge, o.BuildSandbox = true, "", writingForge{NewFakeForge("x")}, nil
+		},
 	} {
 		o := f.options()
 		mutate(&o)
@@ -554,5 +592,88 @@ func TestRegeneratePointsMakeAtTheCodegenWorktree(t *testing.T) {
 		assert.Contains(t, m.env, "RUNTIME_CRD_DIR="+filepath.Join(rt, "config"))
 		assert.Contains(t, m.env, "RUNTIME_DIR="+rt)
 		assert.Contains(t, m.env, "ACK_GENERATE_CACHE_DIR=/work/cache")
+	}
+}
+
+// TestBumpRunsEveryBuildStepInTheSandbox: with BuildSandbox, every
+// regeneration step and crd-compat-check runs as the sandbox, with its
+// environment on the command line and no token anywhere in it; git runs as
+// the root process. The controller checkout is opened for writing, the
+// code-generator and runtime worktrees for reading, code-generator's bin/
+// for writing. The gate gets the sandbox for its build check and for its
+// other steps (regen-clean's make writes only its scratch clone).
+func TestBumpRunsEveryBuildStepInTheSandbox(t *testing.T) {
+	f := newBumpFixture(t)
+	o := f.sandboxedOptions()
+	o.PushToken = "ghp_secret"
+	rep := Run(context.Background(), o)
+	require.Equal(t, OutcomePROpened, rep.Outcome, rep.Reason)
+	assert.Equal(t, []string{"go", "make", "go", "make", "/opt/bin/attribution-gen", "/opt/codegen/bin/ack-generate"}, f.sandboxed)
+	for i, r := range f.runs {
+		if !strings.HasPrefix(r, "git ") {
+			continue
+		}
+		assert.NotContains(t, f.sandboxed, "git", "git runs as root (%d)", i)
+	}
+	for _, env := range f.envs {
+		for _, kv := range env {
+			assert.NotContains(t, kv, "ghp_secret")
+		}
+	}
+	require.Len(t, f.prepared, len(f.sandboxed))
+	for _, d := range f.prepared {
+		assert.Equal(t, []string{f.ctrl.Dir}, d.Write)
+		require.Len(t, d.Read, 2)
+		assert.Equal(t, "bin", filepath.Base(d.WriteTop[0]))
+		assert.Equal(t, filepath.Dir(d.WriteTop[0]), d.Read[0], "code-generator's worktree is read, its bin/ written")
+	}
+
+	require.Len(t, f.gate, 1)
+	g := f.gate[0]
+	assert.Equal(t, []string{fakeSandbox}, g.BuildSandbox)
+	f.sandboxed, f.prepared = nil, nil
+	_, _, err := g.Run(context.Background(), f.codegen.Dir, []string{"SERVICE_CONTROLLER_SOURCE_PATH=" + f.ctrl.Dir, "AWS_SERVICE_SDK_VERSION=v1.97.3"}, "make", "build-controller")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"make"}, f.sandboxed, "regen-clean's make runs in the sandbox")
+	require.Len(t, f.prepared, 1)
+	assert.Equal(t, []string{f.ctrl.Dir}, f.prepared[0].Write, "regen-clean writes its scratch clone")
+	f.sandboxed = nil
+	_, _, _ = g.Run(context.Background(), f.ctrl.Dir, nil, fakeSandbox, "env", "go", "mod", "tidy")
+	assert.Equal(t, []string{"go"}, f.sandboxed, "the build check's own sandbox prefix is not wrapped twice")
+}
+
+// TestSandboxFailureIsTheEnvironment: a step the sandbox cannot run is
+// REGEN_ENV_FAILED (backed off), never the bump's own failure.
+func TestSandboxFailureIsTheEnvironment(t *testing.T) {
+	f := newBumpFixture(t)
+	o := f.sandboxedOptions()
+	o.prepareDirs = func(sandboxDirs) error { return errors.New("chown: operation not permitted") }
+	rep := Run(context.Background(), o)
+	assert.Equal(t, Result{Outcome: OutcomeFailed, Reason: "REGEN_ENV_FAILED"}, rep.Result)
+	assert.Empty(t, f.sandboxed, "nothing ran unsandboxed or at all")
+}
+
+// TestPrepareDirs: Write opens everything below the directory to the
+// sandbox group but the directory itself and .git; WriteTop the directory
+// too; Read only reads (walk); symlinks are left alone. Without root, Lchown to the
+// sandbox gid fails: that is an error, never a silent read-only tree.
+func TestPrepareDirs(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("checks the non-root failure")
+	}
+	dir := t.TempDir()
+	require.NoError(t, os.MkdirAll(filepath.Join(dir, "ctrl", "apis"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "ctrl", "apis", "x.go"), []byte("x"), 0o600))
+	assert.Error(t, prepareDirs(sandboxDirs{Write: []string{filepath.Join(dir, "ctrl")}}))
+
+	ro := filepath.Join(dir, "ro")
+	require.NoError(t, os.MkdirAll(filepath.Join(ro, "sub"), 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(ro, "sub", "f"), []byte("x"), 0o600))
+	require.NoError(t, os.Symlink("/etc/passwd", filepath.Join(ro, "link")))
+	require.NoError(t, walk(ro, false, false))
+	for p, want := range map[string]os.FileMode{ro: 0o755, filepath.Join(ro, "sub"): 0o755, filepath.Join(ro, "sub", "f"): 0o644} {
+		info, err := os.Stat(p)
+		require.NoError(t, err)
+		assert.Equal(t, want, info.Mode().Perm(), p)
 	}
 }
