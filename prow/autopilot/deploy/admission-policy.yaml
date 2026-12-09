@@ -117,6 +117,8 @@ spec:
         (variables.addField && has(v.emptyDir)) ||
         (variables.addField && has(v.hostPath) && v.hostPath.path in ['/lib/modules', '/sys/fs/cgroup']))
     message: "volumes: the workflow's SecretProviderClass; for sdk-bump the PAT secret the sidecar censors (mode 0400); for add-field the kind-in-Docker emptyDirs and host paths"
+  # main only: the launcher is prod-only (prowlaunch.Namespace), so a
+  # Dispatcher on another TEST_INFRA_BRANCH is not supported.
   - expression: >-
       request.operation != 'CREATE' || !has(object.spec.extra_refs) ||
       object.spec.extra_refs.all(r, r.org in ['aws-controllers-k8s', '${TEST_INFRA_ORG}'] &&
