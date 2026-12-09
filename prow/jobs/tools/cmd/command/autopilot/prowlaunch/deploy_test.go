@@ -419,5 +419,5 @@ func TestAdmissionPolicyDodVolumeIsTheSigningKey(t *testing.T) {
 
 	pol, err := os.ReadFile(filepath.Join(deployDir, "admission-policy.yaml"))
 	require.NoError(t, err)
-	assert.Contains(t, string(pol), "(variables.dod && v.name == 'autopilot-dod-signing' && has(v.secret) &&\n         v.secret.secretName == 'autopilot-dod-signing-key')")
+	assert.Contains(t, string(pol), "(variables.dod && v.name == 'autopilot-dod-signing' && has(v.secret) &&\n         v.secret.secretName == 'autopilot-dod-signing-key' &&\n         has(v.secret.defaultMode) && v.secret.defaultMode == 256)")
 }

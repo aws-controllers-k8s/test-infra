@@ -381,6 +381,9 @@ func NewCatalog(agentWorkflows map[string]Workflow, sdkBump, dod Workflow) (*Cat
 	// add-resource has add-field's shape (agent-plugin's pod, e2e,
 	// the agent token); the admission policy pins it to that shape.
 	if ar, ok := agentWorkflows["add-resource"]; ok {
+		if ar.DispatcherOnly {
+			return nil, errors.New("workflow add-resource must not be dispatcher_only: agent-plugin serves /agent add-resource, and the Dispatcher's runs must match it")
+		}
 		c.workflows["add-resource"] = ar
 	}
 	if len(dod.EnvironmentFromSecrets) > 0 || dod.E2E {
