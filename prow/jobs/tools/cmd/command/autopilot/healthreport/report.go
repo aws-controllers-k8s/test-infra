@@ -153,10 +153,11 @@ func (r *report) runs(w window) (runCounts, []event) {
 
 // isFailure keeps every entry the failure sections read: a move into
 // ESCALATED, a RETRY or NEW_GENERATION requeue, a move into RETRY_ENV (the
-// gate's environment), and a triage failure.
+// gate's environment), and a triage failure. A hold or its resume
+// (dispatcher.IsHoldReason) keeps the item's state and is no failure.
 func isFailure(it *ledger.WorkItem, i int) bool {
 	h := it.History[i]
-	return h.To == ledger.Escalated || h.To == ledger.RetryEnv ||
+	return h.To == ledger.Escalated || isEnvRetry(it, i) ||
 		(h.To == ledger.Queued && (strings.HasPrefix(h.Reason, "RETRY ") || strings.HasPrefix(h.Reason, "NEW_GENERATION "))) ||
 		strings.HasPrefix(h.Reason, "TRIAGE_FAILED ")
 }
@@ -178,10 +179,17 @@ func revived(it *ledger.WorkItem, i int) bool {
 	return false
 }
 
+// isEnvRetry keeps a move into RETRY_ENV: an entry into it that is not a
+// hold or its resume.
+func isEnvRetry(it *ledger.WorkItem, i int) bool {
+	h := it.History[i]
+	return h.To == ledger.RetryEnv && !dispatcher.IsHoldReason(h.Reason)
+}
+
 // envRetries counts the moves into RETRY_ENV in w, and how many of them
 // started a long back-off (GATE_ENV_BACKOFF).
 func (r *report) envRetries(w window) (all, long int) {
-	for _, e := range r.events(w, func(it *ledger.WorkItem, i int) bool { return it.History[i].To == ledger.RetryEnv }) {
+	for _, e := range r.events(w, isEnvRetry) {
 		all++
 		if strings.HasSuffix(e.h().Reason, " GATE_ENV_BACKOFF") {
 			long++
