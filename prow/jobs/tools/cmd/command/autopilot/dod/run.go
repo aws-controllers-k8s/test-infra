@@ -662,6 +662,9 @@ func runChecks(ctx context.Context, o Options) (*ran, error) {
 		switch id {
 		case CheckPathAllowlist:
 			c = checkPathAllowlist(o.ChangeClass, files)
+			if o.ChangeClass == ClassNewResource {
+				c = withNewResourceTests(c, files)
+			}
 		case CheckProvenance:
 			c, humans = checkProvenance(commits, o.BotEmails, o.WorkItem, o.ChangeClass)
 		case CheckRegenClean:

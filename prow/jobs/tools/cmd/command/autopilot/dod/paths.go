@@ -16,6 +16,7 @@ package dod
 import (
 	"path"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -180,4 +181,54 @@ func checkPathAllowlist(class string, files []changedFile) Check {
 		c.Labels = []string{LabelSensitivePath}
 	}
 	return c
+}
+
+// apisNonKindFiles are the apis/<version>/ files that are not one Kind's.
+var apisNonKindFiles = map[string]bool{
+	"doc.go": true, "enums.go": true, "groupversion_info.go": true, "types.go": true, "zz_generated.deepcopy.go": true,
+}
+
+// apisKindRE is apis/<version>/<snake_kind>.go.
+var apisKindRE = regexp.MustCompile(`^apis/v[0-9a-z]+/([a-z0-9_]+)\.go$`)
+
+// withNewResourceTests adds new-resource's file requirements to its
+// path-allowlist check: the PR adds a Kind
+// (apis/<version>/<snake>.go, generated), and for each one an e2e test
+// test/e2e/tests/test_<snake>.py and a resource template
+// test/e2e/resources/<snake>*.yaml. Whether the test covers create, read,
+// update and delete stays a person's review.
+func withNewResourceTests(c Check, files []changedFile) Check {
+	added := map[string]bool{}
+	var kinds []string
+	for _, f := range files {
+		if f.Status != 'A' {
+			continue
+		}
+		added[f.Path] = true
+		if m := apisKindRE.FindStringSubmatch(f.Path); m != nil && !apisNonKindFiles[m[1]+".go"] && f.Generated {
+			kinds = append(kinds, m[1])
+		}
+	}
+	findings := slices.Clone(c.Findings)
+	if len(kinds) == 0 {
+		findings = append(findings, Finding{Signature: "NEW_RESOURCE_KIND_MISSING", Detail: "no generated apis/<version>/<kind>.go is added", Fails: true})
+	}
+	for _, k := range kinds {
+		if test := "test/e2e/tests/test_" + k + ".py"; !added[test] {
+			findings = append(findings, Finding{Signature: "NEW_RESOURCE_E2E_MISSING", File: test, Detail: "the new Kind's e2e test is not added", Fails: true})
+		}
+		template := false
+		for p := range added {
+			if strings.HasPrefix(p, "test/e2e/resources/"+k) && strings.HasSuffix(p, ".yaml") && !strings.Contains(strings.TrimPrefix(p, "test/e2e/resources/"), "/") {
+				template = true
+				break
+			}
+		}
+		if !template {
+			findings = append(findings, Finding{Signature: "NEW_RESOURCE_E2E_MISSING", File: "test/e2e/resources/" + k + "*.yaml", Detail: "the new Kind's resource template is not added", Fails: true})
+		}
+	}
+	out := newCheck(c.ID, findings)
+	out.Reclassify, out.Labels = c.Reclassify, c.Labels
+	return out
 }
