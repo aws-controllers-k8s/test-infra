@@ -48,4 +48,6 @@
       - name: github-token-censor
         secret:
           secretName: prowjob-github-pat-token
+          # Root (Prow's censoring) only: the build steps are not meant to read it.
+          defaultMode: 0400
 {{ end }}
