@@ -44,6 +44,7 @@ type dodFlags struct {
 	botEmails, botLogins, skip                                      []string
 	codegenDir, runtimeDir, ackGenerate, crdCompat, sdkModel        string
 	cacheDir, prBody, output, verdictOut, trailerOut                string
+	checks, delegatedRef, execResultOut                             string
 	timeout                                                         time.Duration
 }
 
@@ -65,10 +66,20 @@ var dodCmd = &cobra.Command{
 regen-clean, build, crd-diff, sensitive-field, code-scan, leak-inventory,
 sdk-pin, ignore-effective) on --base-ref (its merge base with --head-ref) ..
 --head-ref of the controller checkout at --repo-dir, which is never written.
---change-class picks the binding checks. Prints the ack.autopilot.verdict/v1
+--change-class picks the binding checks. Prints the ack.autopilot.verdict/v2
 document (--output json) or a summary (text), and writes the exact bytes to
 --verdict-out and "Gate-Verdict: sha256:<hex>" to --trailer-out.
-Exit 0 = pass, 1 = fail, 2 = no verdict. Needs no credentials.`,
+--checks picks what runs. all (the default, and what the presubmit runs) runs
+every check here. static runs only the checks that read git objects and the
+given files (everything but build and regen-clean; the CRD document must be a
+--crd-compat-json file) and lists build and regen-clean as delegated: they did
+not run, the verdict does not cover them, and its verdict is pending, never
+pass, when every check that ran passes. exec runs only build and regen-clean
+and writes an unsigned exec result to --exec-result-out instead of a verdict;
+it is for people reading the job's artifacts, and no gate trusts it.
+Exit 0 = pass, 1 = fail, 2 = no verdict (or no exec result), 3 = pending (a
+static run whose checks passed; the delegated checks must pass in their own
+job). Needs no credentials.`,
 	SilenceUsage: true,
 	RunE: func(cmd *cobra.Command, _ []string) error {
 		return runDod(cmd.Context(), dodOpts, cmd.InOrStdin(), cmd.OutOrStdout(), cmd.ErrOrStderr())
@@ -86,8 +97,12 @@ Consistent is not authentic: anyone who can write the file can make a
 consistent one. A verdict is authentic only if its source is: a PR body only
 the bot writes (sdk-bump), or, for a dod job's verdict, its signature, which
 --public-key and --signature-file check.
+A static run's verdict is consistent with build and regen-clean delegated;
+its verdict is then pending (or fail), and the output names the delegated
+checks, which this command cannot see: they must pass in their own job.
 Exit 0 = consistent (and signed, with --public-key) and its verdict is pass;
-1 = the same but its verdict is fail (0 with --allow-fail); 2 = not consistent
+1 = the same but its verdict is fail; 3 = the same but it is pending (0 for
+either with --allow-fail); 2 = not consistent
 (no trailer, digest, tree or base mismatch, checks that do not give the
 verdict, unparseable file), a missing or bad signature, or any other error.`,
 	SilenceUsage: true,
@@ -129,6 +144,9 @@ func init() {
 	f.StringVar(&dodOpts.output, "output", "text", "text or json")
 	f.StringVar(&dodOpts.verdictOut, "verdict-out", "", "write the verdict document here")
 	f.StringVar(&dodOpts.trailerOut, "trailer-out", "", "write the Gate-Verdict trailer line here")
+	f.StringVar(&dodOpts.checks, "checks", dod.CheckSetAll, "all, static (no PR code or tools over the PR; build and regen-clean delegated) or exec (build and regen-clean only; writes --exec-result-out, no verdict)")
+	f.StringVar(&dodOpts.delegatedRef, "delegated-ref", "", "with --checks static: where the delegated checks run, recorded as delegated_ref")
+	f.StringVar(&dodOpts.execResultOut, "exec-result-out", "", "with --checks exec: write the unsigned exec result here")
 	f.DurationVar(&dodOpts.timeout, "timeout", 90*time.Minute, "give up (exit 2) after this long")
 	for _, name := range []string{"service", "base-ref", "change-class"} {
 		_ = dodCmd.MarkFlagRequired(name)
@@ -142,7 +160,7 @@ func init() {
 	v.StringVar(&verifyOpts.prBody, "pr-body-file", "", "read the Gate-Verdict trailer from this PR body")
 	v.StringVar(&verifyOpts.publicKey, "public-key", "", "dod verdict public key (base64 Ed25519); the verdict must carry a valid --signature-file")
 	v.StringVar(&verifyOpts.signature, "signature-file", "", "the verdict's signature (verdict.sig, base64); needs --public-key")
-	v.BoolVar(&verifyOpts.allowFail, "allow-fail", false, "exit 0 for a consistent verdict even if it is fail")
+	v.BoolVar(&verifyOpts.allowFail, "allow-fail", false, "exit 0 for a consistent verdict even if it is fail or pending")
 	_ = verifyVerdictCmd.MarkFlagRequired("file")
 
 	Command.AddCommand(dodCmd, verifyVerdictCmd)
@@ -163,12 +181,20 @@ func runDod(ctx context.Context, f dodFlags, stdin io.Reader, out, errw io.Write
 	if f.crdCompat == "-" && f.prBody == "-" {
 		return noVerdict(errors.New(`only one of --crd-compat-json and --pr-body-file can be "-"`))
 	}
+	exec := f.checks == dod.CheckSetExec
+	switch {
+	case exec && (f.verdictOut != "" || f.trailerOut != ""):
+		return noVerdict(errors.New("--checks exec writes no verdict: give --exec-result-out, not --verdict-out or --trailer-out"))
+	case !exec && f.execResultOut != "":
+		return noVerdict(errors.New("--exec-result-out needs --checks exec"))
+	}
 	o := dod.Options{
 		RepoDir: f.repoDir, Repo: f.repo, Service: f.service, BaseRef: f.baseRef, HeadRef: f.headRef,
 		ChangeClass: f.changeClass, WorkItem: f.workItem, BotEmails: f.botEmails,
 		PRAuthor: f.prAuthor, BotLogins: f.botLogins,
 		CodegenDir: f.codegenDir, RuntimeDir: f.runtimeDir, ACKGenerate: f.ackGenerate,
 		SDKModelPath: f.sdkModel, CacheDir: f.cacheDir, Skip: f.skip,
+		CheckSet: f.checks, DelegatedRef: f.delegatedRef,
 		ToolRevision: dod.BuildRevision(), Log: errw,
 	}
 	var err error
@@ -186,6 +212,9 @@ func runDod(ctx context.Context, f dodFlags, stdin io.Reader, out, errw io.Write
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, f.timeout)
 		defer cancel()
+	}
+	if exec {
+		return runDodExec(ctx, f, o, out)
 	}
 	v, err := dod.Run(ctx, o)
 	if err != nil {
@@ -213,8 +242,41 @@ func runDod(ctx context.Context, f dodFlags, stdin io.Reader, out, errw io.Write
 	if err != nil {
 		return noVerdict(err)
 	}
-	if v.Verdict != dod.StatusPass {
-		return exitError{code: 1, err: fmt.Errorf("verdict fail: %s", strings.Join(v.Reasons, " "))}
+	switch v.Verdict {
+	case dod.StatusPass:
+		return nil
+	case dod.StatusPending:
+		return exitError{code: 3, err: fmt.Errorf("verdict pending: %s delegated, not run here; they must pass in their own job", strings.Join(v.Delegated, ", "))}
+	}
+	return exitError{code: 1, err: fmt.Errorf("verdict fail: %s", strings.Join(v.Reasons, " "))}
+}
+
+// runDodExec is dod --checks exec: the exec checks and their unsigned result.
+func runDodExec(ctx context.Context, f dodFlags, o dod.Options, out io.Writer) error {
+	noResult := func(err error) error { return exitError{code: 2, err: err} }
+	r, err := dod.RunExec(ctx, o)
+	if err != nil {
+		return noResult(err)
+	}
+	b, err := dod.MarshalExecResult(r)
+	if err != nil {
+		return noResult(err)
+	}
+	if f.execResultOut != "" {
+		if err := os.WriteFile(f.execResultOut, b, 0o644); err != nil {
+			return noResult(err)
+		}
+	}
+	if f.output == "json" {
+		_, err = out.Write(b)
+	} else {
+		err = dod.WriteExecText(out, r)
+	}
+	if err != nil {
+		return noResult(err)
+	}
+	if r.Outcome != dod.StatusPass {
+		return exitError{code: 1, err: fmt.Errorf("exec fail: %s", strings.Join(r.Reasons, " "))}
 	}
 	return nil
 }
@@ -261,11 +323,22 @@ func runVerify(ctx context.Context, f verifyFlags, out io.Writer) error {
 	if err != nil {
 		return rejected(err)
 	}
-	if _, err := fmt.Fprintf(out, "verdict ok digest=%s verdict=%s reclassify_to=%q signature=%s\n", want, v.Verdict, v.ReclassifyTo, signature); err != nil {
+	if _, err := fmt.Fprintf(out, "verdict ok digest=%s verdict=%s reclassify_to=%q signature=%s check_set=%s delegated=%s delegated_ref=%q\n",
+		want, v.Verdict, v.ReclassifyTo, signature, v.CheckSet, strings.Join(v.Delegated, ","), v.DelegatedRef); err != nil {
 		return rejected(err)
 	}
-	if v.Verdict != dod.StatusPass && !f.allowFail {
-		return exitError{code: 1, err: fmt.Errorf("consistent verdict, but it is %s: %s", v.Verdict, strings.Join(v.Reasons, " "))}
+	if len(v.Delegated) > 0 {
+		// The checks that ran agree with the verdict; the delegated ones are
+		// not in this file at all.
+		if _, err := fmt.Fprintf(out, "delegated %s: not run by this verdict's job and not covered by it; they must pass in their own job\n", strings.Join(v.Delegated, ",")); err != nil {
+			return rejected(err)
+		}
 	}
-	return nil
+	switch {
+	case v.Verdict == dod.StatusPass || f.allowFail:
+		return nil
+	case v.Verdict == dod.StatusPending:
+		return exitError{code: 3, err: fmt.Errorf("consistent verdict, but it is pending: %s delegated", strings.Join(v.Delegated, ", "))}
+	}
+	return exitError{code: 1, err: fmt.Errorf("consistent verdict, but it is %s: %s", v.Verdict, strings.Join(v.Reasons, " "))}
 }
