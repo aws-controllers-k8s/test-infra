@@ -125,3 +125,27 @@ func TestNewResourceOpenPRCapCountsEveryOpenPR(t *testing.T) {
 	assert.Empty(t, waits)
 	assert.Len(t, picks, 1, "its own PR does not block it")
 }
+
+// TestNewResourceOpenPRCapClearsForAClosedPR: an ESCALATED
+// item whose PR trackPRs recorded as closed or merged no longer holds the
+// repo's new-resource PR cap.
+func TestNewResourceOpenPRCapClearsForAClosedPR(t *testing.T) {
+	for name, set := range map[string]func(r *ledger.Review){
+		"closed": func(r *ledger.Review) { r.ClosedAt = "2026-11-02T00:00:00Z" },
+		"merged": func(r *ledger.Review) { r.MergedAt = "2026-11-02T00:00:00Z" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := withNewResource(testPolicy(t), true)
+			esc := newResource("Index", ledger.Escalated)
+			esc.History = []ledger.Transition{{TS: "2026-11-01T00:00:00Z", To: ledger.Escalated, By: actor}}
+			esc.Links.PR = "https://github.com/aws-controllers-k8s/s3-controller/pull/9"
+			esc.Review = &ledger.Review{Number: 9, Author: "ack-agent"}
+			set(esc.Review)
+			q := newResource("Table", ledger.Queued)
+			picks, waits := schedule(ledgerOf(esc, q), p, now)
+			assert.Empty(t, waits)
+			require.Len(t, picks, 1)
+			assert.Equal(t, q, picks[0].item)
+		})
+	}
+}

@@ -51,6 +51,16 @@ func trackPRs(ctx context.Context, items map[string]*ledger.WorkItem, e prEnv) [
 				continue
 			}
 			track = trackParked
+		case ledger.Escalated:
+			// A person may still merge or close the PR of an escalated item:
+			// record it once, so the PR stops holding the
+			// new-resource open-PR cap. After that the PR is not read
+			// again: a PR reopened after PR_CLOSED_UNMERGED stays ESCALATED
+			// until a person edits the ledger, on purpose.
+			if w.Review == nil || prClosed(w) {
+				continue
+			}
+			track = trackParked
 		default:
 			continue
 		}
@@ -168,9 +178,10 @@ func redraftedByBot(ctx context.Context, w *ledger.WorkItem, pr PR, e prEnv) err
 	return nil
 }
 
-// trackParked follows the PR of a QUEUED or BLOCKED item for a merge (MERGED
-// -> DONE) or a close (ESCALATED PR_CLOSED_UNMERGED) only; its next run, or
-// route, owns everything else.
+// trackParked follows the PR of a QUEUED, BLOCKED or ESCALATED item for a
+// merge (MERGED -> DONE) or a close (ESCALATED PR_CLOSED_UNMERGED; an
+// ESCALATED item only records ClosedAt) only; its next run, route or a
+// person owns everything else.
 func trackParked(ctx context.Context, w *ledger.WorkItem, e prEnv) error {
 	n, ok := prNumber(w)
 	if !ok {
@@ -184,7 +195,11 @@ func trackParked(ctx context.Context, w *ledger.WorkItem, e prEnv) error {
 	case pr.Merged:
 		w.Review.MergedAt, w.Review.MergeSHA = pr.MergedAt, pr.MergeSHA
 		finish(w, ledger.Merged, e.ts, "PR_MERGED", nil)
+		// The old escalation's verdict says nothing about a merged change.
+		w.Verdict = nil
 		transition(w, ledger.Done, e.ts, "NO_RELEASE_TRACKING")
+	case pr.State != "open" && w.State == ledger.Escalated:
+		w.Review.ClosedAt = pr.ClosedAt
 	case pr.State != "open":
 		w.Review.ClosedAt = pr.ClosedAt
 		finish(w, ledger.Escalated, e.ts, "PR_CLOSED_UNMERGED", &ledger.Verdict{Outcome: OutcomeNeedsHuman, Reason: "PR_CLOSED_UNMERGED"})

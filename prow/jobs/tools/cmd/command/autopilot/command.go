@@ -485,6 +485,9 @@ func dispatch(ctx context.Context, client *github.Client, o ingestOptions, now t
 	for _, r := range reasons {
 		fmt.Fprintf(out, "held %s %d\n", r, tick.Held[r])
 	}
+	for _, l := range tick.Superseded {
+		fmt.Fprintln(out, l)
+	}
 	for _, p := range tick.Problems {
 		fmt.Fprintf(out, "problem %s\n", p)
 	}

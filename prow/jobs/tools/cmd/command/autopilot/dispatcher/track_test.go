@@ -560,3 +560,48 @@ func TestTrackIgnoresFutureCommitDates(t *testing.T) {
 	trackPRs(context.Background(), ledgerOf(w), e)
 	assert.Contains(t, states(w), ledger.Stale)
 }
+
+// TestTrackEscalatedItemsPR: a person may still merge or close
+// the PR of an ESCALATED item. A merge is MERGED -> DONE; a close only
+// records ClosedAt (no second escalation), and the PR is not read again.
+func TestTrackEscalatedItemsPR(t *testing.T) {
+	escalated := func() *ledger.WorkItem {
+		w := inReview(item(fieldKey, "config-only", ledger.Queued), "ack-agent")
+		finish(w, ledger.Escalated, "2026-11-12T08:30:00Z", "STALE_TWICE", &ledger.Verdict{Outcome: OutcomeNeedsHuman, Reason: "STALE_TWICE"})
+		return w
+	}
+	w := escalated()
+	gh := newFakeGH()
+	p := readyPR(w, "ack-agent")
+	p.State, p.Merged, p.MergedAt, p.MergeSHA = "closed", true, "2026-11-12T08:50:00Z", head2
+	gh.prs[7] = p
+	items := ledgerOf(w)
+	assert.Empty(t, trackPRs(context.Background(), items, trackEnv(gh, &fakeLauncher{})))
+	assert.Equal(t, ledger.Done, w.State)
+	assert.Equal(t, "2026-11-12T08:50:00Z", w.Review.MergedAt)
+	assert.Nil(t, w.Verdict, "the old escalation's verdict is dropped")
+	assertLints(t, items)
+
+	w = escalated()
+	p.Merged, p.MergedAt, p.MergeSHA, p.ClosedAt = false, "", "", "2026-11-12T08:55:00Z"
+	gh.prs[7] = p
+	items = ledgerOf(w)
+	n := len(w.History)
+	assert.Empty(t, trackPRs(context.Background(), items, trackEnv(gh, &fakeLauncher{})))
+	assert.Equal(t, ledger.Escalated, w.State)
+	assert.Equal(t, "2026-11-12T08:55:00Z", w.Review.ClosedAt)
+	assert.Len(t, w.History, n, "no second escalation")
+	assert.Equal(t, "STALE_TWICE", w.Verdict.Reason)
+	assertLints(t, items)
+
+	gh.err = errors.New("must not be read")
+	assert.Empty(t, trackPRs(context.Background(), items, trackEnv(gh, &fakeLauncher{})), "a recorded close is not read again")
+
+	// Still open: nothing changes.
+	w = escalated()
+	gh.err = nil
+	gh.prs[7] = readyPR(w, "ack-agent")
+	assert.Empty(t, trackPRs(context.Background(), ledgerOf(w), trackEnv(gh, &fakeLauncher{})))
+	assert.Equal(t, ledger.Escalated, w.State)
+	assert.Empty(t, w.Review.ClosedAt)
+}
