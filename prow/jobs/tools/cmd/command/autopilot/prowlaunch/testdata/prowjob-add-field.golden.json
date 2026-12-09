@@ -158,7 +158,7 @@
               "value": "add-field"
             }
           ],
-          "image": "registry.example/prow:add-resource-0.0.32",
+          "image": "registry.example/prow:add-resource-0.0.33",
           "name": "workflow-runner",
           "resources": {
             "limits": {
