@@ -98,7 +98,9 @@ type fakeLauncher struct {
 	statuses  map[string]Status
 	statusErr map[string]error
 	launchErr error
-	launched  []LaunchRequest
+	// launchErrFor fails the launch of one launch id.
+	launchErrFor map[string]error
+	launched     []LaunchRequest
 	abortErr  error
 	aborted   []string
 	// active, when set, makes the fake an Inventory.
@@ -124,6 +126,9 @@ func (f inventoryLauncher) Active(context.Context) ([]ActiveJob, error) {
 func (f *fakeLauncher) Launch(_ context.Context, r LaunchRequest) error {
 	if f.launchErr != nil {
 		return f.launchErr
+	}
+	if err := f.launchErrFor[r.LaunchID]; err != nil {
+		return err
 	}
 	f.launched = append(f.launched, r)
 	return nil

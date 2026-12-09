@@ -14,6 +14,7 @@
 package prowlaunch
 
 import (
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -74,6 +75,10 @@ func TestBuildRefuses(t *testing.T) {
 			_, err := c.Build(testConfig, tc.req)
 			require.Error(t, err)
 			assert.Contains(t, err.Error(), tc.want)
+			// The item's own request can never launch: the Dispatcher
+			// escalates it. A workflow off the allowlist is the lane
+			// table's error, not the item's.
+			assert.Equal(t, !strings.Contains(tc.want, "allowlist"), errors.Is(err, dispatcher.ErrLaunchInvalid), name)
 		})
 	}
 }
@@ -88,6 +93,7 @@ func TestBuildConfigAndTimeout(t *testing.T) {
 	} {
 		_, err := c.Build(cfg, goldenAddField)
 		assert.Error(t, err, name)
+		assert.NotErrorIs(t, err, dispatcher.ErrLaunchInvalid, "%s: a config error is about every item", name)
 	}
 	short := goldenAddField
 	short.Timeout = 90 * time.Minute
