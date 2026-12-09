@@ -42,7 +42,7 @@ func TestSignRoundTrip(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, priv.Public(), pub)
 
-	verdict := []byte(`{"schema":"ack.autopilot.verdict/v1"}` + "\n")
+	verdict := []byte(`{"schema":"ack.autopilot.verdict/v2"}` + "\n")
 	sig := Sign(priv, verdict)
 	assert.Equal(t, byte('\n'), sig[len(sig)-1])
 	require.NoError(t, VerifySignature(pub, verdict, sig))
