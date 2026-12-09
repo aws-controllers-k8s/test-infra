@@ -8,7 +8,7 @@
       "prow.k8s.io/refs.org": "aws-controllers-k8s",
       "prow.k8s.io/refs.pull": "0",
       "prow.k8s.io/refs.repo": "s3-controller",
-      "workflow-agent/command-args": "base-sha=2222222222222222222222222222222222222222,change-class=config-only,head-sha=1111111111111111111111111111111111111111,pr-author=ack-agent,pr=7,service=s3,work-item=sha256:0123456789abcdef",
+      "workflow-agent/command-args": "base-sha=2222222222222222222222222222222222222222,change-class=config-only,delegated-ref=autopilot-0123456789abcdef-g1-x1@1111111111111111111111111111111111111111,head-sha=1111111111111111111111111111111111111111,pr-author=ack-agent,pr=7,service=s3,work-item=sha256:0123456789abcdef",
       "workflow-agent/issue-number": "0",
       "workflow-agent/workflow-name": "dod"
     },
@@ -58,12 +58,6 @@
       {
         "base_ref": "main",
         "org": "aws-controllers-k8s",
-        "path_alias": "github.com/aws-controllers-k8s/runtime",
-        "repo": "runtime"
-      },
-      {
-        "base_ref": "main",
-        "org": "aws-controllers-k8s",
         "path_alias": "github.com/aws-controllers-k8s/test-infra",
         "repo": "test-infra",
         "workdir": true
@@ -91,8 +85,16 @@
               "value": "2222222222222222222222222222222222222222"
             },
             {
+              "name": "AUTOPILOT_DOD_CHECKS",
+              "value": "static"
+            },
+            {
               "name": "AUTOPILOT_DOD_CLASS",
               "value": "config-only"
+            },
+            {
+              "name": "AUTOPILOT_DOD_DELEGATED_REF",
+              "value": "autopilot-0123456789abcdef-g1-x1@1111111111111111111111111111111111111111"
             },
             {
               "name": "AUTOPILOT_DOD_HEAD_SHA",
@@ -143,12 +145,12 @@
           "name": "workflow-runner",
           "resources": {
             "limits": {
-              "cpu": "4",
-              "memory": "8Gi"
+              "cpu": "2",
+              "memory": "4Gi"
             },
             "requests": {
-              "cpu": "4",
-              "memory": "8Gi"
+              "cpu": "2",
+              "memory": "4Gi"
             }
           },
           "volumeMounts": [

@@ -51,7 +51,8 @@ var (
 )
 
 // verdictWorkflows are the workflows that leave a verdict.json the
-// Dispatcher reads: sdk-bump's in-process gate and the dod job.
+// Dispatcher reads: sdk-bump's in-process gate and the dod job. Never
+// dod-exec, whose pod runs the PR's code.
 var verdictWorkflows = map[string]bool{"sdk-bump": true, "dod": true}
 
 // New is the launcher for cat's workflows.
@@ -117,9 +118,14 @@ func (l *Launcher) Status(ctx context.Context, id string) (dispatcher.Status, er
 		return dispatcher.Status{Phase: dispatcher.PhaseUnknown}, nil
 	}
 	st := dispatcher.Status{Phase: dispatcher.PhaseFinished, Job: job}
-	if pj.Metadata.Labels[LabelWorkflow] == "dod" {
+	switch pj.Metadata.Labels[LabelWorkflow] {
+	case "dod":
 		// A dod job writes a verdict, not an agent-result.json; gate reads
 		// it with Verdict.
+		return st, nil
+	case "dod-exec":
+		// Only the job's state counts: its exec-result.json is the PR's
+		// code's to write, and nothing reads it.
 		return st, nil
 	}
 	workItem := pj.Metadata.Annotations[AnnotationWorkItem]

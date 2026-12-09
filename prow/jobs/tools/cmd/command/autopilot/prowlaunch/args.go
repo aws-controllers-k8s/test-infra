@@ -47,11 +47,15 @@ var validators = map[string]*regexp.Regexp{
 	// The detector's server-default mark (add-field and triage).
 	"server-default": regexp.MustCompile(`^true$`),
 	"mode":           regexp.MustCompile(`^(` + ModeBump + `|` + ModeRefresh + `)$`),
-	// The dod job's: from the GitHub API, never from PR text.
+	// The gate jobs' (dod, dod-exec): from the GitHub API, never from PR
+	// text.
 	"pr":        regexp.MustCompile(`^[1-9][0-9]{0,9}$`),
 	"head-sha":  regexp.MustCompile(`^[0-9a-f]{40}$`),
 	"base-sha":  regexp.MustCompile(`^[0-9a-f]{40}$`),
 	"pr-author": regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9-]{0,37}[A-Za-z0-9])?(\[bot\])?$`),
+	// The dod job's: its gate's exec job and head, <launch id>@<head sha>
+	// (Build checks both).
+	"delegated-ref": regexp.MustCompile(`^autopilot-[0-9a-f]{16}-g[0-9]{1,4}-x[1-9][0-9]{0,2}@[0-9a-f]{40}$`),
 }
 
 // workflowValidators override validators for one workflow's args. Triage
@@ -62,6 +66,7 @@ var validators = map[string]*regexp.Regexp{
 var workflowValidators = map[string]map[string]*regexp.Regexp{
 	"add-resource": {"change-class": regexp.MustCompile(`^new-resource$`)},
 	"dod":          {"change-class": regexp.MustCompile(`^(SDK-bump|config-only|new-resource)$`)},
+	"dod-exec":     {"change-class": regexp.MustCompile(`^(SDK-bump|config-only|new-resource)$`)},
 	"triage": {
 		"change-class":  regexp.MustCompile(`^(config-only|hand-written-code)$`),
 		"detector-work": regexp.MustCompile(`^[a-z][a-z0-9-]{0,31}$`),
@@ -77,12 +82,12 @@ const maxArgLen = 256
 // classesOf is the change classes each workflow is started for. A triage
 // run carries the item's detector class.
 var classesOf = map[string][]string{
-	"add-field": {"config-only"},
-	"sdk-bump":  {"SDK-bump"},
-	"triage":    {"config-only", "hand-written-code"},
-	// The new-resource lane and the dod gate job.
+	"add-field":    {"config-only"},
+	"sdk-bump":     {"SDK-bump"},
+	"triage":       {"config-only", "hand-written-code"},
 	"add-resource": {"new-resource"},
 	"dod":          {"SDK-bump", "config-only", "new-resource"},
+	"dod-exec":     {"SDK-bump", "config-only", "new-resource"},
 }
 
 func quoteOr(ss []string) string {
