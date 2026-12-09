@@ -83,8 +83,8 @@ type prEnv struct {
 }
 
 // gate runs GATING for every item in GATING or RETRY_ENV:
-// it reads the verdict for the PR head (sdk-bump's own, or an autopilot-dod
-// job's it launches), checks it with dod.VerifyWith against the head through
+// it reads the verdict for the PR head (sdk-bump's own, which can only fail
+// the gate or launch a dod job, or an autopilot-dod job's it launches), checks it with dod.VerifyWith against the head through
 // the GitHub API, and moves the item to PR_READY -> HUMAN_REVIEW, RETRY_ENV
 // (which waits out a back-off before the next dod job), back to QUEUED
 // (attempt+1) or ESCALATED. It returns one problem per item it
@@ -260,6 +260,13 @@ func gateOne(ctx context.Context, w *ledger.WorkItem, e prEnv) error {
 		abortClaim(ctx, w, e)
 		finish(w, ledger.Escalated, e.ts, "GATE_TOOL_UNPINNED", &ledger.Verdict{Outcome: OutcomeNeedsHuman, Reason: "GATE_TOOL_UNPINNED"})
 		return nil
+	}
+	if w.Claim.Workflow == "sdk-bump" && v.Verdict == dod.StatusPass {
+		// sdk-bump's in-pod verdict is advice: its pod builds
+		// code nobody reviewed for this run, so only the Dispatcher's own
+		// signed dod job on the head may pass the gate. A failing one still
+		// stops the PR here.
+		return launchGate(ctx, w, pr, e, "GATE_SDK_BUMP_ADVISORY")
 	}
 	recordGate(w, pr, v, want, e.ts)
 	switch {
@@ -527,7 +534,8 @@ func unready(ctx context.Context, w *ledger.WorkItem, pr PR, e prEnv) error {
 func recordGate(w *ledger.WorkItem, pr PR, v *dod.Verdict, digest, ts string) {
 	g := w.Gate
 	if g == nil || g.LaunchID != w.Claim.LaunchID {
-		// sdk-bump's in-process gate: the first gate of the PR.
+		// sdk-bump's in-process gate, which only ever records a failure (a
+		// pass launches a dod job): the first gate of the PR.
 		g = &ledger.Gate{Source: ledger.GateSourceSDKBump, LaunchID: w.Claim.LaunchID, Gates: 1}
 		if w.Gate != nil {
 			g.Gates = w.Gate.Gates + 1
