@@ -42,7 +42,9 @@ const (
 	// contradicts the job state, an unknown outcome, an invalid PR link, a
 	// status that stayed unreadable (STATUS_UNREADABLE), and a reaped run
 	// (INFRA_NO_VERDICT, RUN_OVERDUE). A reaped run did not do its job, so it
-	// counts as failed. InfraFailure tells the infrastructure's apart.
+	// counts as failed. InfraFailure tells the infrastructure's apart. A
+	// launch the launcher refused (INVALID_LAUNCH_ARGS) never ran: it is an
+	// escalation, not a run.
 	RunFailed
 	// RunWontFix: the run reported wont_fix:<reason>; neither completed nor
 	// failed (the failure rate excludes WONT_FIX). An LLM lane's
@@ -90,7 +92,9 @@ func RunEnd(w *ledger.WorkItem, i int) RunClass {
 // verdict is entry i's: i is the item's last move into a final state
 // (ESCALATED, WONT_FIX, DONE) and the verdict is still set. Otherwise it is
 // read back from the reason a run with no reason of its own leaves
-// (COMPLETED_NO_CHANGE, WONT_FIX_<reason>), or empty.
+// (COMPLETED_NO_CHANGE, WONT_FIX_<reason>), or empty. An escalated item
+// whose PR a person merged has its verdict cleared (ESCALATED -> MERGED ->
+// DONE), so its escalation is read back this way too.
 func RunOutcome(w *ledger.WorkItem, i int) string {
 	if w.Verdict != nil && i == lastFinal(w.History) {
 		return w.Verdict.Outcome
@@ -185,7 +189,11 @@ func InfraFailure(w *ledger.WorkItem, i int) bool {
 // requeue (or ATTEMPTS_EXHAUSTED straight out of GATING), GATE_FAILED_AFTER_REVIEW
 // or GATE_RECLASSIFY_*. Environment failures (RETRY_ENV, GATE_ENV_EXHAUSTED),
 // tampered or invalid verdicts (GATE_VERDICT_*, GATE_VERIFY_FAILED) and
-// verdicts for an old head (GATE_HEAD_MOVED) never match.
+// verdicts for an old head (GATE_HEAD_MOVED) never match. Neither does
+// GATE_SDK_BUMP_ADVISORY: sdk-bump's in-pod pass only launches the
+// Dispatcher's dod job, so a bump PR's first verdict is an
+// in-pod failure or that job's. PR_IDENTITY_MISMATCH checks the PR, not a
+// verdict.
 func GateVerdictAt(h []ledger.Transition, i int) (pass, ok bool) {
 	if i < 0 || i >= len(h) {
 		return false, false

@@ -73,6 +73,12 @@ func TestRunEnd(t *testing.T) {
 			&ledger.Verdict{Outcome: OutcomeNeedsHuman, Reason: "NO_CODE_CHANGE"}, RunFailed},
 		"no change, PR open": {to(ledger.Escalated, "NO_CHANGE_PR_OPEN"),
 			&ledger.Verdict{Outcome: OutcomeNeedsHuman, Reason: "NO_CHANGE_PR_OPEN"}, RunCompleted},
+		// #1232–#1235 reasons.
+		"sdk-bump no diff": {to(ledger.Escalated, "NO_DIFF"),
+			&ledger.Verdict{Outcome: OutcomeNeedsHuman, Reason: "NO_DIFF"}, RunFailed},
+		"token too privileged": {to(ledger.Escalated, "IDENTITY_TOO_PRIVILEGED"),
+			&ledger.Verdict{Outcome: OutcomeNeedsHuman, Reason: "IDENTITY_TOO_PRIVILEGED"}, RunFailed},
+		"regen env, new generation": {to(ledger.Queued, "NEW_GENERATION 2 REGEN_ENV_FAILED"), nil, RunFailed},
 	} {
 		t.Run(name, func(t *testing.T) {
 			assert.Equal(t, tc.want, RunEnd(itemWith(tc.verdict, to(ledger.Queued, ""), run, tc.end), 2))
@@ -84,6 +90,18 @@ func TestRunEnd(t *testing.T) {
 	assert.Equal(t, RunNone, RunEnd(w, 3))
 	triage := itemWith(nil, to(ledger.Detected, ""), to(ledger.Detected, "TRIAGE_FAILED MODEL_CALL_FAILED"))
 	assert.Equal(t, RunNone, RunEnd(triage, 1), "a triage run is not a workflow run")
+	invalid := itemWith(nil, to(ledger.Detected, ""), to(ledger.Queued, ""), to(ledger.Escalated, ReasonInvalidLaunchArgs))
+	assert.Equal(t, RunNone, RunEnd(invalid, 2), "a launch the launcher refused never ran")
+	feedback := itemWith(nil, to(ledger.HumanReview, "MARKED_READY"), to(ledger.Feedback, "FEEDBACK"), to(ledger.HumanReview, "FEEDBACK_NO_PUSH"))
+	assert.Equal(t, RunNone, RunEnd(feedback, 2), "address-feedback is agent-plugin's job, not a lane run")
+
+	// An escalated item whose PR a person merged (#1235): the verdict is
+	// cleared and DONE is the last final, so the escalated run is read back
+	// from its reason.
+	merged := itemWith(nil, to(ledger.Queued, ""), run, to(ledger.Escalated, "COMPLETED_NO_CHANGE"),
+		to(ledger.Merged, "PR_MERGED"), to(ledger.Done, "PR_MERGED"))
+	assert.Equal(t, RunCompleted, RunEnd(merged, 2))
+	assert.Equal(t, RunNone, RunEnd(merged, 4))
 
 	// A verdict belongs to the last move into a final state only.
 	old := itemWith(&ledger.Verdict{Outcome: "wont_fix:not_real"}, to(ledger.Queued, ""), run,
@@ -139,6 +157,19 @@ func TestInfraFailure(t *testing.T) {
 		"triage overdue":   {to(ledger.Detected, ""), to(ledger.Detected, "TRIAGE_FAILED TRIAGE_OVERDUE"), nil, "TRIAGE_OVERDUE", true},
 		"triage own":       {to(ledger.Detected, ""), to(ledger.Detected, "TRIAGE_FAILED RESULT_INVALID"), nil, "RESULT_INVALID", false},
 		"triage by policy": {to(ledger.Detected, ""), to(ledger.Detected, "TRIAGE_FAILED ABORTED_BY_POLICY"), nil, "ABORTED_BY_POLICY", false},
+		// #1232–#1235 reasons: the run's own failed reasons through
+		// InfraReason, the Dispatcher's escalations as the work's.
+		"regen env":          {run, to(ledger.Queued, "RETRY REGEN_ENV_FAILED"), nil, "REGEN_ENV_FAILED", true},
+		"identity down":      {run, to(ledger.Queued, "RETRY IDENTITY_LOOKUP_FAILED"), nil, "IDENTITY_LOOKUP_FAILED", true},
+		"triage clone":       {to(ledger.Detected, ""), to(ledger.Detected, "TRIAGE_FAILED CONTROLLER_CLONE_FAILED"), nil, "CONTROLLER_CLONE_FAILED", true},
+		"branch moved":       {run, to(ledger.Queued, "RETRY BRANCH_MOVED"), nil, "BRANCH_MOVED", false},
+		"invalid launch":     {to(ledger.Queued, ""), to(ledger.Escalated, ReasonInvalidLaunchArgs), nil, ReasonInvalidLaunchArgs, false},
+		"invalid dod launch": {gating, to(ledger.Escalated, ReasonInvalidLaunchArgs), nil, ReasonInvalidLaunchArgs, false},
+		"pr identity":        {gating, to(ledger.Escalated, "PR_IDENTITY_MISMATCH"), nil, "PR_IDENTITY_MISMATCH", false},
+		"too privileged":     {run, to(ledger.Escalated, "IDENTITY_TOO_PRIVILEGED"), nil, "IDENTITY_TOO_PRIVILEGED", false},
+		"bump pr open":       {run, to(ledger.Escalated, "NO_CHANGE_PR_OPEN"), nil, "NO_CHANGE_PR_OPEN", false},
+		"triage retry":       {to(ledger.Detected, "TRIAGE_FAILED RESULT_INVALID"), to(ledger.Detected, "TRIAGE_RETRY by alice"), nil, "TRIAGE_RETRY", false},
+		"feedback no push":   {to(ledger.Feedback, "FEEDBACK"), to(ledger.HumanReview, "FEEDBACK_NO_PUSH"), nil, "FEEDBACK_NO_PUSH", false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			w := itemWith(tc.verdict, tc.prev, tc.e)
@@ -171,6 +202,10 @@ func TestGateVerdictAt(t *testing.T) {
 		"stalled":       {gating, to(ledger.Escalated, "GATE_STALLED"), false, false},
 		"run exhausted": {to(ledger.Running, "r1"), to(ledger.Escalated, "ATTEMPTS_EXHAUSTED"), false, false},
 		"stale requeue": {to(ledger.Stale, "IDLE_14D"), to(ledger.Queued, "RETRY STALE_REQUEUE"), false, false},
+		// sdk-bump's in-pod pass only launches the Dispatcher's dod job:
+		// a bump PR's verdict is that job's.
+		"bump advisory": {gating, to(ledger.Gating, "GATE_SDK_BUMP_ADVISORY autopilot-x-g1-d1"), false, false},
+		"pr identity":   {gating, to(ledger.Escalated, "PR_IDENTITY_MISMATCH"), false, false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			pass, ok := GateVerdictAt(hist(tc.prev, tc.e), 1)

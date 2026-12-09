@@ -21,7 +21,9 @@ import (
 // entries the tick appended: Tick only ever appends to History.
 type Counts struct {
 	// GateFirstPass and GateFirstFail count items whose first valid ack-dod
-	// verdict (FirstGateVerdict) was recorded this tick.
+	// verdict (FirstGateVerdict) was recorded this tick. A bump PR gates
+	// twice: sdk-bump's in-pod pass is advice and not counted, so its first
+	// verdict is an in-pod failure or the Dispatcher's dod job's.
 	GateFirstPass, GateFirstFail int
 	// RunsCompleted and RunsFailed count workflow runs reconciled this tick
 	// (RunEnd); triage and dod runs are not workflow runs. RunsFailedInfra
