@@ -69,6 +69,18 @@ func TestSDKBumpInvalidInputRecordsAResult(t *testing.T) {
 	assert.Equal(t, "INVALID_INPUT", readRecorded(t, f).Reason)
 }
 
+func TestSDKBumpRecordsTheWorkItemFromTheStart(t *testing.T) {
+	f := bumpFlags(t)
+	f.service, f.workItem = "S3", "sha256:0123456789abcdef"
+	err := runSDKBump(context.Background(), f, env(nil), &bytes.Buffer{})
+	assert.Equal(t, 1, sdkBumpExitCode(err))
+	b, err := os.ReadFile(filepath.Join(f.artifactsDir, "agent-result.json"))
+	require.NoError(t, err)
+	rr, err := dispatcher.ParseResult(b, f.workItem)
+	require.NoError(t, err, "the launcher reads it for this item")
+	assert.Equal(t, "INVALID_INPUT", rr.Reason)
+}
+
 func TestSDKBumpWriteNeedsAToken(t *testing.T) {
 	f := bumpFlags(t)
 	f.write = true
