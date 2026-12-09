@@ -33,6 +33,9 @@
 #   AUTOPILOT_LEDGER_REPO   where to clone the ledger repo; must not exist
 #                           (default /tmp/ack-private)
 #   AUTOPILOT_BIN           the ack-build-tools binary (default /tmp/ack-build-tools)
+#   AUTOPILOT_AGENT_AUTHOR  login add-field and add-resource PRs are opened as:
+#                           the login of agent-github-pat-token (default ack-agent)
+#   AUTOPILOT_SDK_BUMP_AUTHOR login sdk-bump PRs are opened as (default ack-bot)
 #
 # Requires GITHUB_TOKEN (from the preset-github-secrets preset; a dry run reads
 # with it) and the ack-build-tools binary at AUTOPILOT_BIN. Run it from the
@@ -85,6 +88,8 @@ BOT_LOGIN="${AUTOPILOT_BOT_LOGIN:-ack-bot}"
 TEAM_OWNER="${AUTOPILOT_TEAM_OWNER:-$OWNER}"
 TEAM_SLUG="${AUTOPILOT_TEAM_SLUG:-ack-admin}"
 COMMENT_LOGIN="${AUTOPILOT_COMMENT_LOGIN:-ack-bot}"
+AGENT_AUTHOR="${AUTOPILOT_AGENT_AUTHOR:-ack-agent}"
+SDK_BUMP_AUTHOR="${AUTOPILOT_SDK_BUMP_AUTHOR:-ack-bot}"
 GIT_NAME="${AUTOPILOT_GIT_NAME:-ack-bot}"
 GIT_EMAIL="${AUTOPILOT_GIT_EMAIL:-ack-bot@users.noreply.github.com}"
 COMMENT="${AUTOPILOT_COMMENT:-false}"
@@ -141,7 +146,8 @@ dispatch() {
   "$BIN" autopilot dispatch \
     --issues-owner "$OWNER" --issues-repo "$ISSUES_REPO" \
     --bot-login "$BOT_LOGIN" --team-owner "$TEAM_OWNER" --team-slug "$TEAM_SLUG" \
-    --ledger-dir "$LEDGER_DIR" --test-infra-dir "$TEST_INFRA_DIR" "$@"
+    --ledger-dir "$LEDGER_DIR" --test-infra-dir "$TEST_INFRA_DIR" \
+    --agent-author "$AGENT_AUTHOR" --sdk-bump-author "$SDK_BUMP_AUTHOR" "$@"
 }
 
 post_status() {

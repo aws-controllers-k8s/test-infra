@@ -202,6 +202,14 @@ periodics:
           # gated drafts stay draft and a person marks them ready.
           - name: AUTOPILOT_PR_WRITE
             value: "false"
+          # The logins the gate requires as PR authors: the
+          # agent workflows open PRs as the owner of agent-github-pat-token,
+          # sdk-bump as the owner of its token. A mismatch escalates
+          # PR_AUTHOR_MISMATCH, so set them to the deployment's tokens.
+          - name: AUTOPILOT_AGENT_AUTHOR
+            value: "ack-agent"
+          - name: AUTOPILOT_SDK_BUMP_AUTHOR
+            value: "ack-bot"
           # The base64 public half of the secret autopilot-dod-signing-key,
           # printed by "ack-build-tools autopilot dod-keygen".
           # It is not a secret. The Dispatcher trusts a dod verdict only with
