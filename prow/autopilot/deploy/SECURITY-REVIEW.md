@@ -83,7 +83,15 @@ namespace; no ClusterRole.
   for any args the policy does not check (service, resource, field), so a
   stolen token can start up to "add-field on any controller" runs (5 h, e2e
   pod, ack-agent fork PAT) and sdk-bump runs (ack-bot token). It can abort
-  only the Dispatcher's own jobs, and read their state.
+  only the Dispatcher's own jobs, and read their state. On this branch the
+  CREATE rules still leave free: env entries with a literal value (any name,
+  duplicates; for example `GH_HOST`, `HTTPS_PROXY`, `GIT_CONFIG_*`, which could
+  send the PAT off cluster), add-field's args, `securityContext`, `resources`
+  and `volumeMounts`, pod fields the policy does not name (`tolerations`,
+  `hostAliases`, `dnsConfig`, ...) and decoration fields such as `timeout` or
+  `censor_secrets`. Per-job env-name allowlists with pinned values (as dod's)
+  land in autopilot-lifecycle (#1235), next to dod's; this review must not be
+  signed off before they do.
 
 ## sdk-bump holds ack-bot's token while it builds untrusted code
 
