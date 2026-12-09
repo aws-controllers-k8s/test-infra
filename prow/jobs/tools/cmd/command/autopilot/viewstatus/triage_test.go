@@ -87,6 +87,12 @@ func TestRenderTriageVariants(t *testing.T) {
 	nwm := RenderTriage(pendingAt(triageKey, ledger.DecisionNotWorthModelling, "", false))
 	assert.Contains(t, nwm, "wont_fix:product_decision`: the field needs no work")
 	assert.Contains(t, nwm, "To keep the field out of the CRD instead, reject")
+	assert.NotContains(t, nwm, "overrides the detector's", "a config-only item has no class to loosen")
+
+	// A reject with field-config loosens a hand-written-code item: say so.
+	hw := pendingAt(triageKey, ledger.DecisionFieldHook, "hand-written-code", false)
+	hw.ChangeClass = "hand-written-code"
+	assert.Contains(t, RenderTriage(hw), "`reject ... field-config` overrides the detector's `hand-written-code`")
 }
 
 func TestPlanTriage(t *testing.T) {
