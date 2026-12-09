@@ -26,7 +26,9 @@ import (
 // It is the only mode in Phase 1.
 const TriageModeAPI = "api"
 
-// The mode-api decisions, a closed enum.
+// The mode-api decisions, a closed enum. not-worth-modelling
+// means nothing to do; a field to keep out of the CRD is undecided, for a
+// person (an ignore entry is not something the add-field lane writes).
 const (
 	DecisionResource          = "resource"
 	DecisionFieldConfig       = "field-config"
