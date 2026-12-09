@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
-# Runs ack-dod (ack-build-tools autopilot dod) on the
-# controller PR a Prow presubmit checked out, the way the sdk-bump workflow
-# will. Writes $ARTIFACTS/verdict.json and $ARTIFACTS/gate-verdict.txt
-# and exits with dod's code: 0 pass, 1 fail, 2 no verdict.
+# Runs ack-dod (ack-build-tools autopilot dod) on the controller PR a Prow
+# job checked out, the way the sdk-bump workflow does in-process. Writes
+# $ARTIFACTS/verdict.json and $ARTIFACTS/gate-verdict.txt (or, with
+# AUTOPILOT_DOD_CHECKS=exec, $ARTIFACTS/exec-result.json) and exits with dod's
+# code: 0 pass, 1 fail, 2 no verdict, 3 pending (static: the checks that ran
+# passed; build and regen-clean are delegated and must pass in their own job).
 #
 # Rendered only for services in jobs_config.yaml autopilot_dod_services (empty
 # in Phase 1), as an optional job started by hand: /test <service>-autopilot-dod.
@@ -30,14 +32,31 @@
 #                              ack-bot's GitHub noreply address
 #                              82905295+ack-bot@… is always accepted too)
 #   AUTOPILOT_DOD_PR_BODY_FILE the PR description to scan for leaks (default:
-#                              fetched anonymously from the GitHub API)
+#                              fetched anonymously from the GitHub API; not
+#                              read with AUTOPILOT_DOD_CHECKS=exec)
+#   AUTOPILOT_DOD_CHECKS       dod --checks (default all, which the presubmit
+#                              uses): all runs every check here; static runs
+#                              only the checks that read git objects, builds
+#                              no code-generator and delegates build and
+#                              regen-clean; exec runs only those two and
+#                              writes an unsigned exec-result.json that no
+#                              gate trusts
+#   AUTOPILOT_DOD_CRD_COMPAT_JSON
+#                              static only: the ack.crd-compat/v1 document
+#                              for this head (dod --crd-compat-json); without
+#                              it crd-diff and sensitive-field skip, which
+#                              fails every class that binds them
+#   AUTOPILOT_DOD_DELEGATED_REF
+#                              static only: where the delegated checks run,
+#                              recorded in the verdict (dod --delegated-ref)
 #
-# dod itself needs no credentials and the job mounts no secrets, but the build
-# check runs the PR's code (go build/vet/test) as the job's ServiceAccount
-# (pre-submit-service-account, which can write the Prow logs bucket), in the
-# same container that writes the verdict. This job's verdict is therefore
-# advisory: nothing may trust it until the build is sandboxed and the verdict
-# signed.
+# dod itself needs no credentials and the job mounts no secrets, but with all
+# (the presubmit) or exec the build check runs the PR's code (go build/vet/test)
+# as the job's ServiceAccount (pre-submit-service-account in the presubmit,
+# which can write the Prow logs bucket), in the same container that writes the
+# verdict or exec result. The presubmit's verdict is therefore advisory:
+# nothing may trust it until the build is sandboxed and the verdict signed. An
+# exec result is never trusted, whoever runs it.
 set -euo pipefail
 
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -47,6 +66,14 @@ CODEGEN_DIR="$WORKSPACE_DIR/code-generator"
 RUNTIME_DIR="$WORKSPACE_DIR/runtime"
 # No verdict (exit 2) when an input is missing.
 die() { echo "autopilot-dod: $*" >&2; exit 2; }
+CHECKS="${AUTOPILOT_DOD_CHECKS:-all}"
+case "$CHECKS" in
+  all|static|exec) ;;
+  *) die "AUTOPILOT_DOD_CHECKS must be all, static or exec, not '$CHECKS'" ;;
+esac
+if [ "$CHECKS" != static ] && { [ -n "${AUTOPILOT_DOD_CRD_COMPAT_JSON:-}" ] || [ -n "${AUTOPILOT_DOD_DELEGATED_REF:-}" ]; }; then
+  die "AUTOPILOT_DOD_CRD_COMPAT_JSON and AUTOPILOT_DOD_DELEGATED_REF are for AUTOPILOT_DOD_CHECKS=static"
+fi
 [ -n "${SERVICE:-}" ] || die "SERVICE must be set"
 [ -n "${PULL_BASE_SHA:-}" ] || die "PULL_BASE_SHA must be set"
 TARGET_DIR="$WORKSPACE_DIR/${SERVICE}-controller"
@@ -67,7 +94,7 @@ name_re='^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$'
 [[ "$REPO" =~ $name_re ]] || die "JOB_SPEC .refs.repo ${REPO@Q} is not a GitHub repository"
 
 PR_BODY="${AUTOPILOT_DOD_PR_BODY_FILE:-}"
-if [ -z "$PR_BODY" ]; then
+if [ -z "$PR_BODY" ] && [ "$CHECKS" != exec ]; then
   [[ "$PR_NUMBER" =~ ^[0-9]+$ ]] || die "JOB_SPEC has no PR number"
   PR_BODY="$ARTIFACTS/pr-body.md"
   curl -fsSL --retry 3 "https://api.github.com/repos/${ORG}/${REPO}/pulls/${PR_NUMBER}" \
@@ -75,23 +102,38 @@ if [ -z "$PR_BODY" ]; then
 fi
 
 (cd "$TEST_INFRA_DIR" && go build -mod=mod -o /tmp/ack-build-tools ./prow/jobs/tools/cmd) || die "could not build ack-build-tools"
-make -C "$CODEGEN_DIR" build-ack-generate || die "could not build ack-generate"
 
-args=(autopilot dod
+args=(autopilot dod --checks "$CHECKS"
   --repo-dir "$TARGET_DIR" --repo "${ORG}/${REPO}" --service "$SERVICE"
   --base-ref "$PULL_BASE_SHA" --head-ref "$PULL_PULL_SHA" --change-class "$AUTOPILOT_DOD_CLASS"
   --work-item "$AUTOPILOT_DOD_WORK_ITEM"
   --pr-author "$PR_AUTHOR" --bot-login "${AUTOPILOT_DOD_BOT_LOGIN:-ack-bot}"
   --bot-email "${AUTOPILOT_DOD_BOT_EMAIL:-ack-bot@users.noreply.github.com}"
-  --bot-email 82905295+ack-bot@users.noreply.github.com
-  --pr-body-file "$PR_BODY"
-  --codegen-dir "$CODEGEN_DIR" --runtime-dir "$RUNTIME_DIR"
-  --ack-generate "$CODEGEN_DIR/bin/ack-generate"
-  --verdict-out "$ARTIFACTS/verdict.json" --trailer-out "$ARTIFACTS/gate-verdict.txt")
+  --bot-email 82905295+ack-bot@users.noreply.github.com)
+case "$CHECKS" in
+  all)
+    make -C "$CODEGEN_DIR" build-ack-generate || die "could not build ack-generate"
+    args+=(--pr-body-file "$PR_BODY"
+      --codegen-dir "$CODEGEN_DIR" --runtime-dir "$RUNTIME_DIR"
+      --ack-generate "$CODEGEN_DIR/bin/ack-generate"
+      --verdict-out "$ARTIFACTS/verdict.json" --trailer-out "$ARTIFACTS/gate-verdict.txt")
+    ;;
+  static)
+    # No code-generator: nothing in a static run executes over the PR.
+    args+=(--pr-body-file "$PR_BODY"
+      --verdict-out "$ARTIFACTS/verdict.json" --trailer-out "$ARTIFACTS/gate-verdict.txt")
+    [ -z "${AUTOPILOT_DOD_CRD_COMPAT_JSON:-}" ] || args+=(--crd-compat-json "$AUTOPILOT_DOD_CRD_COMPAT_JSON")
+    [ -z "${AUTOPILOT_DOD_DELEGATED_REF:-}" ] || args+=(--delegated-ref "$AUTOPILOT_DOD_DELEGATED_REF")
+    ;;
+  exec)
+    args+=(--codegen-dir "$CODEGEN_DIR" --runtime-dir "$RUNTIME_DIR"
+      --exec-result-out "$ARTIFACTS/exec-result.json")
+    ;;
+esac
 
 set +e
 /tmp/ack-build-tools "${args[@]}"
 code=$?
 set -e
-echo "ack-dod exit code $code (0 pass, 1 fail, 2 no verdict)"
+echo "ack-dod --checks $CHECKS exit code $code (0 pass, 1 fail, 2 no verdict, 3 pending)"
 exit "$code"

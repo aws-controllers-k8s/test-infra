@@ -401,6 +401,9 @@
     # that writes the verdict. So this verdict is advisory: unsandboxed and
     # unsigned, nothing may trust it. Keep autopilot_dod_services empty until the
     # build runs sandboxed and the verdict is signed (the Dispatcher's dod job).
+    # It runs every check in this one job (autopilot-dod.sh's default
+    # AUTOPILOT_DOD_CHECKS=all), not the static/exec split the Dispatcher's
+    # jobs use: it is unsigned and runs on the PR's code anyway.
     optional: true
     always_run: false
     path_alias: github.com/aws-controllers-k8s/{{ $service }}-controller
