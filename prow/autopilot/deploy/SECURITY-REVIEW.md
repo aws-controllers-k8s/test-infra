@@ -20,7 +20,7 @@ Nothing in this directory is deployed by Argo CD or Flux
 | No cluster API calls | `create`, `get`, `list`, `patch` on `prowjobs` in `prow` |
 | No result reads | One S3 GET per finished run: `logs/<job>/<build id>/artifacts/agent-result.json`, at most 64 KiB; and, for GATING, `verdict.json` of a finished `autopilot-sdk-bump` or `autopilot-dod` job, at most 1 MiB, and the `autopilot-dod` job's `verdict.sig`, at most 1 KiB; `s3:ListBucket` only under the five jobs' `logs/<job>/` prefixes, so a missing result is a 404 and a 403 is an error (a wrong role or bucket never reads as "the run wrote nothing") |
 | No PR reads or writes | Reads, with `GITHUB_TOKEN`, only the PRs the ledger's `links.pr` names (pull, commits, reviews, commit tree, compare) and each queued repo's open PRs (runtime-release back-off). Its writes, marking a gated draft ready for review and turning a PR it marked ready back into a draft while a new head re-gates, need `AUTOPILOT_PR_WRITE=true` and a separate `AUTOPILOT_PR_GITHUB_TOKEN`; both are off/absent in the periodic |
-| No other ProwJob reads | `list` of agent-plugin's `address-feedback` jobs for one PR (label selector), to wait while one runs; read only, never adopted, aborted or reconciled |
+| No other ProwJob reads | `list` of agent-plugin's `address-feedback` jobs for one PR (label selector), to wait while one runs and to see one finish without a push (FEEDBACK back to HUMAN_REVIEW, `FEEDBACK_NO_PUSH`); read only, never adopted, aborted or reconciled |
 
 No listener is opened anywhere: the Dispatcher is a client of the Kubernetes
 API (pod ServiceAccount token, cluster CA, no proxy) and of S3 (SigV4 with the
