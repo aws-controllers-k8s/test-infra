@@ -124,17 +124,25 @@ func lastFinal(h []ledger.Transition) int {
 }
 
 // infraProblems are the Dispatcher's own reasons for a run or gate the
-// infrastructure failed: the job errored, left no verdict or
-// no readable file, its status stayed unreadable, it ran past its deadline,
-// or the gate's environment never recovered. With InfraReason (a run's own
-// "failed" reasons) and triage's TRIAGE_OVERDUE they are what InfraFailure
-// counts. RESULT_INVALID, RESULT_TOO_LARGE, RESULT_FOR_OTHER_*,
-// RESULT_STATE_MISMATCH and RESULT_SCHEMA_UNSUPPORTED are the run's own.
+// infrastructure failed: the job errored, left no verdict or no readable
+// file, its status stayed unreadable, it ran past its deadline, or the
+// gate's environment never recovered. The dod gate adds its pair's
+// bookkeeping and integrity reasons: a dod job with no exec job of its own
+// (GATE_EXEC_MISSING, which re-gates), and a signed static verdict that does
+// not delegate exactly the exec checks (GATE_VERDICT_NOT_DELEGATED) or
+// delegates them to another gate (GATE_DELEGATED_REF_MISMATCH). Those two
+// escalate for a person, but say nothing about the PR's change. With
+// InfraReason (a run's own "failed" reasons) and triage's TRIAGE_OVERDUE
+// they are what InfraFailure counts. RESULT_INVALID, RESULT_TOO_LARGE,
+// RESULT_FOR_OTHER_*, RESULT_STATE_MISMATCH and RESULT_SCHEMA_UNSUPPORTED
+// are the run's own; so is GATE_EXEC_FAILED, the exec job's build or
+// regeneration of the PR failing.
 var infraProblems = map[string]bool{
 	"INFRA_JOB_ERROR": true, "INFRA_NO_VERDICT": true,
 	ProblemResultMissing: true, ProblemResultUnlocatable: true,
 	"STATUS_UNREADABLE": true, "RUN_OVERDUE": true,
 	"GATE_ENV_EXHAUSTED": true, "GATE_STALLED": true,
+	"GATE_EXEC_MISSING": true, "GATE_VERDICT_NOT_DELEGATED": true, "GATE_DELEGATED_REF_MISMATCH": true,
 }
 
 // FailureReason is the reason entry i failed for, without its prefix:
@@ -164,16 +172,19 @@ func FailureReason(w *ledger.WorkItem, i int) string {
 
 // InfraFailure reports whether entry i is a failure the infrastructure
 // caused rather than the run's own work: every NEW_GENERATION requeue and
-// every move into RETRY_ENV (both only follow infrastructure failures), a
-// triage failure triage backs off for, and any other entry whose
-// FailureReason is InfraReason or one of the Dispatcher's infrastructure
-// problems (INFRA_JOB_ERROR, INFRA_NO_VERDICT, RESULT_MISSING,
-// RESULT_UNLOCATABLE, STATUS_UNREADABLE, RUN_OVERDUE, GATE_ENV_EXHAUSTED,
-// GATE_STALLED). An exhausted item is the infrastructure's when its last
-// failure was. Anything else (an unknown reason included) is the work's.
+// every move into RETRY_ENV (both only follow infrastructure failures: for
+// the dod gate also an exec job Prow aborted or errored, GATE_OVERDUE, and
+// a static verdict failing only for SDK_MODEL_MISSING), a triage failure
+// triage backs off for, and any other entry whose FailureReason is
+// InfraReason or one of infraProblems. A hold or its resume
+// (IsHoldReason) keeps a RETRY_ENV item where it is and is no failure. An
+// exhausted item is the infrastructure's when its last failure was.
+// Anything else (an unknown reason included) is the work's.
 func InfraFailure(w *ledger.WorkItem, i int) bool {
 	e := w.History[i]
 	switch {
+	case IsHoldReason(e.Reason):
+		return false
 	case strings.HasPrefix(e.Reason, newGenerationReason+" "), e.To == ledger.RetryEnv:
 		return true
 	case strings.HasPrefix(e.Reason, triageFailedReason+" "):
@@ -185,17 +196,23 @@ func InfraFailure(w *ledger.WorkItem, i int) bool {
 	return InfraReason(r) || infraProblems[r]
 }
 
-// GateVerdictAt reports whether h[i] records a valid ack-dod verdict for the
-// item's PR, and whether it passed. Valid means gate checked it (signature,
-// digest, tree, item) and acted on its verdict: GATE_PASSED, a GATE_FAILED
-// requeue (or ATTEMPTS_EXHAUSTED straight out of GATING), GATE_FAILED_AFTER_REVIEW
-// or GATE_RECLASSIFY_*. Environment failures (RETRY_ENV, GATE_ENV_EXHAUSTED),
-// tampered or invalid verdicts (GATE_VERDICT_*, GATE_VERIFY_FAILED) and
-// verdicts for an old head (GATE_HEAD_MOVED) never match. Neither does
-// GATE_SDK_BUMP_ADVISORY: sdk-bump's in-pod pass only launches the
-// Dispatcher's dod job, so a bump PR's first verdict is an
-// in-pod failure or that job's. PR_IDENTITY_MISMATCH checks the PR, not a
-// verdict.
+// GateVerdictAt reports whether h[i] records a valid gate result for the
+// item's PR, and whether it passed. Valid means gate checked the verdict
+// (signature, digest, tree, item) and acted on it: GATE_PASSED (for the dod
+// gate, a signed pending static verdict and its exec job's success), a
+// GATE_FAILED requeue (or ATTEMPTS_EXHAUSTED straight out of GATING),
+// GATE_FAILED_AFTER_REVIEW or GATE_RECLASSIFY_*. A dod gate whose static
+// verdict was valid and whose exec job failed (a GATE_EXEC_FAILED requeue,
+// GATE_EXEC_FAILED_AFTER_REVIEW) is a valid result that failed: the PR's own
+// build or regeneration failed. Environment failures (RETRY_ENV,
+// GATE_ENV_EXHAUSTED), tampered, invalid or misdelegated verdicts
+// (GATE_VERDICT_*, GATE_DELEGATED_REF_MISMATCH, GATE_VERIFY_FAILED), a pair
+// that re-gates (GATE_EXEC_MISSING) and verdicts for an old head
+// (GATE_HEAD_MOVED) never match. Neither does GATE_SDK_BUMP_ADVISORY:
+// sdk-bump's in-pod pass only launches the Dispatcher's dod gate, so a bump
+// PR's first verdict is an in-pod failure or that gate's. PR_IDENTITY_MISMATCH
+// checks the PR, not a verdict. A pending static verdict is never recorded
+// on its own: it waits for the exec job.
 func GateVerdictAt(h []ledger.Transition, i int) (pass, ok bool) {
 	if i < 0 || i >= len(h) {
 		return false, false
@@ -203,10 +220,12 @@ func GateVerdictAt(h []ledger.Transition, i int) (pass, ok bool) {
 	switch r := h[i].Reason; {
 	case r == "GATE_PASSED":
 		return true, true
-	case r == "RETRY GATE_FAILED", r == "GATE_FAILED_AFTER_REVIEW", strings.HasPrefix(r, "GATE_RECLASSIFY"):
+	case r == "RETRY GATE_FAILED", r == "GATE_FAILED_AFTER_REVIEW", strings.HasPrefix(r, "GATE_RECLASSIFY"),
+		r == "RETRY GATE_EXEC_FAILED", r == "GATE_EXEC_FAILED_AFTER_REVIEW":
 		return false, true
 	case r == "ATTEMPTS_EXHAUSTED" && i > 0 && (h[i-1].To == ledger.Gating || h[i-1].To == ledger.RetryEnv):
-		// gate's only retry is GATE_FAILED; reconcile's comes out of RUNNING.
+		// gate's only retries are GATE_FAILED and GATE_EXEC_FAILED;
+		// reconcile's come out of RUNNING.
 		return false, true
 	}
 	return false, false
