@@ -1,8 +1,10 @@
 {{- range $_, $service := .Config.AutopilotSDKBumpServices }}
 - name: autopilot-sdk-bump-{{ $service }}
   decorate: true
-  # ACK Autopilot sdk-bump. Daily dry run for one controller; the launcher
-  # replaces it. Rerun by hand from Deck. One run per controller at a time.
+  # ACK Autopilot sdk-bump. Daily dry run for one controller, kept beside the
+  # launcher for dry and hand runs; it stops after the ledger read when
+  # there is nothing to bump. Rerun by hand from Deck. One run per controller
+  # at a time.
   cron: "0 3 * * *"
   max_concurrency: 1
   decoration_config:
