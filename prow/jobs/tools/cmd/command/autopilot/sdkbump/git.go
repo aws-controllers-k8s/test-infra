@@ -16,6 +16,7 @@ package sdkbump
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"os"
@@ -26,14 +27,35 @@ import (
 )
 
 // gitOps runs git in one repository through a dod.Runner, so tests can see
-// (and the push guard can be checked on) every command.
+// (and the push guard can be checked on) every command. pushToken goes to git
+// push alone.
 type gitOps struct {
-	dir string
-	run dod.Runner
+	dir       string
+	run       dod.Runner
+	pushToken string
 }
 
-// gitEnv never lets git prompt; GIT_ASKPASS (set by the script) is inherited.
+// gitEnv never lets git prompt or read the system config. No askpass helper
+// or credential is inherited: the environment is scrubbed (ScrubEnv).
 var gitEnv = []string{"GIT_TERMINAL_PROMPT=0", "GIT_CONFIG_NOSYSTEM=1"}
+
+// configEnv sets git config through GIT_CONFIG_COUNT, which outranks every
+// config file and, unlike -c, does not show in a process listing.
+func configEnv(kv ...[2]string) []string {
+	env := []string{fmt.Sprintf("GIT_CONFIG_COUNT=%d", len(kv))}
+	for i, c := range kv {
+		env = append(env, fmt.Sprintf("GIT_CONFIG_KEY_%d=%s", i, c[0]), fmt.Sprintf("GIT_CONFIG_VALUE_%d=%s", i, c[1]))
+	}
+	return env
+}
+
+// pushAuth is the push's own credential: an Authorization header for
+// github.com, with every credential helper cleared.
+func pushAuth(token string) []string {
+	basic := base64.StdEncoding.EncodeToString([]byte("x-access-token:" + token))
+	return configEnv([2]string{"credential.helper", ""},
+		[2]string{"http.https://github.com/.extraheader", "Authorization: Basic " + basic})
+}
 
 const stderrTail = 2 << 10
 
@@ -219,7 +241,11 @@ func (g gitOps) push(ctx context.Context, remote, service, sha, old string) erro
 	if old != "" && !shaRE.MatchString(old) {
 		return errors.New("push: the lease must be a commit SHA or empty")
 	}
-	_, err = g.git(ctx, "push", "--quiet", "--no-verify", "--porcelain",
+	var env []string
+	if g.pushToken != "" {
+		env = pushAuth(g.pushToken)
+	}
+	_, err = g.raw(ctx, env, "push", "--quiet", "--no-verify", "--porcelain",
 		"--force-with-lease="+BranchRef(service)+":"+old, remote, spec)
 	return err
 }

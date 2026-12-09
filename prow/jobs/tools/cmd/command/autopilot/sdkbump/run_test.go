@@ -15,6 +15,7 @@ package sdkbump
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -40,6 +41,7 @@ type bumpFixture struct {
 	ledger   string
 	forge    *FakeForge
 	runs     []string
+	envs     [][]string // env of each run
 	builds   int
 	svcPin   string // the aws_service_sdk_version fake regeneration writes
 	failMake string // make's stderr when it fails
@@ -96,6 +98,7 @@ func (f *bumpFixture) saveLedger(ws ...*ledger.WorkItem) {
 
 func (f *bumpFixture) runner(ctx context.Context, dir string, env []string, name string, args ...string) ([]byte, []byte, error) {
 	f.runs = append(f.runs, name+" "+strings.Join(args, " "))
+	f.envs = append(f.envs, env)
 	switch {
 	case name == "git":
 		return dod.ExecRunner(ctx, dir, env, name, args...)
@@ -422,6 +425,31 @@ func TestBumpPushesOnlyTheBumpBranch(t *testing.T) {
 		}
 	}
 	assert.Equal(t, 2, pushes)
+}
+
+func TestBumpGivesTheTokenOnlyToPush(t *testing.T) {
+	f := newBumpFixture(t)
+	o := f.options()
+	o.PushToken = "ghp_secret"
+	rep := Run(context.Background(), o)
+	require.True(t, rep.Pushed)
+	header := "GIT_CONFIG_VALUE_1=Authorization: Basic " + base64.StdEncoding.EncodeToString([]byte("x-access-token:ghp_secret"))
+	pushes := 0
+	for i, r := range f.runs {
+		joined := strings.Join(f.envs[i], "\n")
+		if strings.HasPrefix(r, "git push") {
+			pushes++
+			assert.Contains(t, f.envs[i], header)
+			assert.Contains(t, f.envs[i], "GIT_CONFIG_KEY_0=credential.helper")
+			continue
+		}
+		assert.NotContains(t, joined, "Authorization", r)
+		assert.NotContains(t, joined, base64.StdEncoding.EncodeToString([]byte("x-access-token:ghp_secret")), r)
+	}
+	assert.Equal(t, 1, pushes)
+	for _, g := range f.gate {
+		assert.NotContains(t, fmt.Sprintf("%+v", g), "ghp_secret", "dod never sees the token")
+	}
 }
 
 func TestRunRefusesUnsafeOptions(t *testing.T) {

@@ -38,7 +38,7 @@ type sdkBumpFlags struct {
 	controllerDir, codegenRepo, runtimeRepo, ackGenerate, cacheDir, ledgerDir string
 	attributionGen, crdCompatRef, crdCompatRev                                string
 	org, remote, botName, botEmail, botLogin                                  string
-	artifactsDir, resultFile, resolveTo                                       string
+	artifactsDir, resultFile, resolveTo, tokenFile                            string
 	timeout                                                                   time.Duration
 }
 
@@ -57,7 +57,10 @@ Exit codes: 0 pr_opened or completed_no_change; 1 needs_human or failed; 2 when
 agent-result.json cannot be written.`,
 	SilenceUsage: true,
 	RunE: func(cmd *cobra.Command, _ []string) error {
-		return runSDKBump(cmd.Context(), sdkBumpOpts, os.Getenv, cmd.OutOrStdout())
+		// Every child (builds, generators, dod's go test and git) inherits
+		// only the scrubbed environment; this process keeps the old one.
+		environ := sdkbump.ScrubEnv()
+		return runSDKBump(cmd.Context(), sdkBumpOpts, lookupIn(environ), cmd.OutOrStdout())
 	},
 }
 
@@ -86,6 +89,7 @@ func init() {
 	f.StringVar(&sdkBumpOpts.botLogin, "bot-login", "ack-bot", "GitHub login that owns the bump PRs")
 	f.StringVar(&sdkBumpOpts.artifactsDir, "artifacts-dir", "", "verdict.json, gate-verdict.txt, pr-body.md, plan.txt (default $ARTIFACTS)")
 	f.StringVar(&sdkBumpOpts.resultFile, "result-file", "", "agent-result.json path (default <artifacts-dir>/agent-result.json)")
+	f.StringVar(&sdkBumpOpts.tokenFile, "github-token-file", "", "file with the GitHub token (default $GITHUB_TOKEN); it goes to the API client and git push only")
 	f.BoolVar(&sdkBumpOpts.write, "write", false, "push to the org repo and write to GitHub (the script sets it only when AUTOPILOT_SDK_BUMP_WRITE=true)")
 	f.DurationVar(&sdkBumpOpts.timeout, "timeout", 150*time.Minute, "give up after this long")
 	_ = sdkBumpCmd.MarkFlagRequired("service")
@@ -193,16 +197,28 @@ func runSDKBump(ctx context.Context, f sdkBumpFlags, getenv func(string) string,
 	if job := strings.TrimSpace(getenv("JOB_NAME") + " " + getenv("BUILD_ID")); job != "" {
 		fmt.Fprintf(out, "sdk-bump: run %s\n", job)
 	}
-	forge, err := newSDKBumpForge(f.write, getenv("GITHUB_TOKEN"))
+	token := getenv("GITHUB_TOKEN")
+	if f.tokenFile != "" {
+		b, err := os.ReadFile(f.tokenFile)
+		if err != nil {
+			return invalid(err.Error())
+		}
+		token = strings.TrimSpace(string(b))
+	}
+	forge, err := newSDKBumpForge(f.write, token)
 	if err != nil {
 		return invalid(err.Error())
+	}
+	pushToken := ""
+	if f.write {
+		pushToken = token
 	}
 	rep := sdkbump.Run(ctx, sdkbump.Options{
 		Inputs: in, Mode: f.mode, Org: f.org,
 		ControllerDir: f.controllerDir, CodegenRepo: f.codegenRepo, RuntimeRepo: f.runtimeRepo,
 		ACKGenerate: f.ackGenerate, CRDCompatRef: f.crdCompatRef, CRDCompatRev: f.crdCompatRev, AttributionGen: f.attributionGen, CacheDir: f.cacheDir, LedgerDir: f.ledgerDir,
 		BotName: f.botName, BotEmail: f.botEmail, BotLogin: f.botLogin,
-		Remote: f.remote, Write: f.write, ArtifactsDir: f.artifactsDir,
+		Remote: f.remote, Write: f.write, PushToken: pushToken, ArtifactsDir: f.artifactsDir,
 		JobURL: getenv("AUTOPILOT_JOB_URL"),
 		Forge:  forge, Run: dod.ExecRunner, Gate: dod.Run, Log: out,
 	})
@@ -231,6 +247,17 @@ func runSDKBump(ctx context.Context, f sdkBumpFlags, getenv func(string) string,
 		return nil
 	}
 	return exitError{code: 1, err: fmt.Errorf("sdk-bump: %s %s", rep.Outcome, rep.Reason)}
+}
+
+// lookupIn is os.Getenv over a saved environment.
+func lookupIn(environ []string) func(string) string {
+	m := map[string]string{}
+	for _, kv := range environ {
+		if k, v, ok := strings.Cut(kv, "="); ok {
+			m[k] = v
+		}
+	}
+	return func(k string) string { return m[k] }
 }
 
 // newSDKBumpForge: without --write a DryRunForge (with a read-only reader

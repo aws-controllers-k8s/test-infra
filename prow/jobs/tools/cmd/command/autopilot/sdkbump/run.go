@@ -48,7 +48,7 @@ func Run(ctx context.Context, o Options) Report {
 }
 
 func bump(ctx context.Context, o Options, t Target) Report {
-	g := gitOps{dir: o.ControllerDir, run: o.Run}
+	g := gitOps{dir: o.ControllerDir, run: o.Run, pushToken: o.PushToken}
 	base, err := g.revParse(ctx, "HEAD")
 	if err != nil {
 		o.logf("%v", err)
