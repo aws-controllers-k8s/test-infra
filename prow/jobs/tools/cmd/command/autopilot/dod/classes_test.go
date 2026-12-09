@@ -14,6 +14,7 @@
 package dod
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -93,4 +94,69 @@ func TestGateSetsCoverEveryInputClass(t *testing.T) {
 	assert.Equal(t, ClassBreakingAPI, atLeast(ClassSDKBump, ClassBreakingAPI))
 	assert.Equal(t, ClassConfigOnly, atLeast(ClassConfigOnly, ClassSDKBump))
 	assert.Equal(t, ClassSDKBump, atLeast("", ClassSDKBump))
+}
+
+// staticChecks is allPass with ExecChecks delegated, as a static run writes.
+func staticChecks() []Check {
+	checks := allPass()
+	for _, id := range ExecChecks {
+		checks = with(checks, DelegatedCheck(id))
+	}
+	return checks
+}
+
+func TestDecideDelegated(t *testing.T) {
+	leak := newCheck(CheckLeaks, []Finding{{Signature: "AWS_ACCESS_KEY", Fails: true}})
+	labelled := DelegatedCheck(CheckBuild)
+	labelled.Labels, labelled.Reclassify = []string{LabelSensitivePath}, ClassBreakingAPI
+	for name, tc := range map[string]struct {
+		class      string
+		checks     []Check
+		verdict    Status
+		reasons    []string
+		reclassify string
+	}{
+		"all ran and passed":           {ClassSDKBump, allPass(), StatusPass, nil, ""},
+		"static passes: pending":       {ClassSDKBump, staticChecks(), StatusPending, nil, ""},
+		"mechanical: regen-clean info": {ClassMechanical, staticChecks(), StatusPending, nil, ""},
+		"a failure that ran is final":  {ClassSDKBump, with(staticChecks(), leak), StatusFail, []string{"leak-inventory:AWS_ACCESS_KEY"}, ""},
+		"a skip that ran fails":        {ClassSDKBump, with(staticChecks(), skipCheck(CheckCRDDiff, "CRD_COMPAT_MISSING")), StatusFail, []string{"crd-diff:CRD_COMPAT_MISSING"}, ""},
+		"delegated gives nothing":      {ClassSDKBump, with(staticChecks(), labelled), StatusPending, nil, ""},
+	} {
+		v := decide(tc.class, true, tc.checks)
+		assert.Equal(t, tc.verdict, v.Verdict, name)
+		assert.ElementsMatch(t, tc.reasons, v.Reasons, name)
+		assert.Equal(t, tc.reclassify, v.ReclassifyTo, name)
+		if tc.verdict == StatusPass {
+			assert.Equal(t, CheckSetAll, v.CheckSet, name)
+			assert.Empty(t, v.Delegated, name)
+			continue
+		}
+		assert.Equal(t, CheckSetStatic, v.CheckSet, name)
+		assert.Equal(t, ExecChecks, v.Delegated, name)
+		assert.Empty(t, v.Labels, name)
+		for _, c := range v.Checks {
+			// Delegated checks keep the class's binding flag: build binds
+			// every class, regen-clean all but mechanical.
+			assert.Equal(t, binding(tc.class, true, c.ID), c.Binding, "%s %s", name, c.ID)
+		}
+	}
+}
+
+// Every check is in exactly one of StaticChecks and ExecChecks; the exec ones
+// are those that run something other than git over the PR.
+func TestCheckSetsPartitionTheChecks(t *testing.T) {
+	assert.ElementsMatch(t, CheckOrder, append(slices.Clone(StaticChecks), ExecChecks...))
+	for _, id := range StaticChecks {
+		assert.NotContains(t, ExecChecks, id)
+	}
+	assert.ElementsMatch(t, []string{CheckBuild, CheckRegenClean}, ExecChecks)
+	assert.Equal(t, CheckOrder, ChecksIn(CheckSetAll))
+	assert.Equal(t, CheckOrder, ChecksIn(""))
+	assert.Equal(t, []string{CheckRegenClean, CheckBuild}, ChecksIn(CheckSetExec))
+	assert.Len(t, ChecksIn(CheckSetStatic), len(StaticChecks))
+	assert.Empty(t, ChecksIn("nope"))
+	for _, class := range InputClasses {
+		assert.Contains(t, gateSets[class], CheckBuild, "the exec job always matters: build binds %s", class)
+	}
 }

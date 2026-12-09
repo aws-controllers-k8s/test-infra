@@ -36,6 +36,7 @@ func sampleVerdict() *Verdict {
 		Verdict:      StatusFail,
 		Reasons:      []string{"path-allowlist:PATH_NOT_ALLOWED"},
 		ReclassifyTo: "hand-written-code",
+		CheckSet:     CheckSetAll,
 		Checks: []Check{{
 			ID: "path-allowlist", Binding: true, Status: StatusFail,
 			Reasons: []string{"PATH_NOT_ALLOWED"}, Reclassify: "hand-written-code",
@@ -45,7 +46,7 @@ func sampleVerdict() *Verdict {
 }
 
 const sampleGolden = `{
-  "schema": "ack.autopilot.verdict/v1",
+  "schema": "ack.autopilot.verdict/v2",
   "tool": {
     "name": "ack-build-tools autopilot dod",
     "revision": "test"
@@ -78,6 +79,9 @@ const sampleGolden = `{
   "labels": [],
   "human_commits": 0,
   "not_covered": [],
+  "check_set": "all",
+  "delegated": [],
+  "delegated_ref": "",
   "checks": [
     {
       "id": "path-allowlist",
@@ -141,13 +145,19 @@ func TestParseVerdictRejects(t *testing.T) {
 	good, err := Marshal(sampleVerdict())
 	require.NoError(t, err)
 	for name, data := range map[string]string{
-		"unknown field": `{"schema":"ack.autopilot.verdict/v1","verdict":"pass","extra":1}`,
-		"trailing data": string(good) + "{}",
-		"wrong schema":  `{"schema":"ack.autopilot.verdict/v0","verdict":"pass"}`,
-		"skip verdict":  `{"schema":"ack.autopilot.verdict/v1","verdict":"skip"}`,
+		"unknown field":     `{"schema":"ack.autopilot.verdict/v2","verdict":"pass","extra":1}`,
+		"trailing data":     string(good) + "{}",
+		"wrong schema":      `{"schema":"ack.autopilot.verdict/v0","verdict":"pass"}`,
+		"v1 schema":         `{"schema":"ack.autopilot.verdict/v1","verdict":"pass"}`,
+		"skip verdict":      `{"schema":"ack.autopilot.verdict/v2","verdict":"skip"}`,
+		"delegated verdict": `{"schema":"ack.autopilot.verdict/v2","verdict":"delegated"}`,
 	} {
 		_, err := ParseVerdict([]byte(data))
 		assert.Error(t, err, name)
+	}
+	for _, verdict := range []Status{StatusPass, StatusFail, StatusPending} {
+		_, err := ParseVerdict([]byte(`{"schema":"ack.autopilot.verdict/v2","verdict":"` + string(verdict) + `"}`))
+		assert.NoError(t, err, verdict)
 	}
 }
 
