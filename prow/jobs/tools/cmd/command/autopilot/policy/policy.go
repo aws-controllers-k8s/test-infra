@@ -101,8 +101,8 @@ type Triage struct {
 	// SDK-bump launches leave free while a triaged item is
 	// QUEUED.
 	ReservedReviewSlotsTriaged int `yaml:"reserved_review_slots_triaged"`
-	// Model is the Bedrock model id triage runs use (the job's --model), the
-	// only optional key. Empty: the job's default (Claude Opus).
+	// Model is the Bedrock model id triage runs use (the job's --model),
+	// triage.yaml's only optional key. Empty: the job's default (Claude Opus).
 	Model string `yaml:"model,omitempty"`
 }
 

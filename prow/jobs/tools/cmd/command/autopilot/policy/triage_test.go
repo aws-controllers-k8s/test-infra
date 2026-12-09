@@ -62,7 +62,7 @@ func TestLoadTriagePolicy(t *testing.T) {
 	assert.False(t, p.Triage.ModeEnabled("e2e-flake"))
 	assert.Empty(t, Lint(root))
 
-	// model is the one optional key.
+	// model is triage.yaml's one optional key.
 	root = withTriage(t, [2]string{"# model: us.anthropic.claude-opus-5-5", "model: us.anthropic.claude-sonnet-4-5-20250929-v1:0"})
 	p, err = Load(root)
 	require.NoError(t, err)
