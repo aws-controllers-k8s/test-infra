@@ -214,6 +214,11 @@ func (s *Server) processAgentCommand(
 	if err != nil {
 		return postComment(fmt.Sprintf("Unknown workflow: %s", agentCmd.WorkflowName))
 	}
+	if workflow.DispatcherOnly {
+		return postComment(fmt.Sprintf(
+			"Workflow `%s` is started only by the ACK Autopilot Dispatcher and can't be run with /agent.",
+			agentCmd.WorkflowName))
+	}
 
 	if err := agentCmd.ValidateRequiredArgs(workflow.RequiredArgs); err != nil {
 		return postComment(err.Error())

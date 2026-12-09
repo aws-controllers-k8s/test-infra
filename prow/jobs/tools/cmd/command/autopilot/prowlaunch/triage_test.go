@@ -164,6 +164,19 @@ func TestNewCatalogRefusesATriageWithSecretsE2EOrRefs(t *testing.T) {
 		_, err := NewCatalog(aw, SDKBump("r:t", "o", false))
 		assert.ErrorContains(t, err, "workflow triage must have no", name)
 	}
+
+	// agent-plugin must refuse /agent triage; add-field stays agent-plugin's.
+	w := tr["triage"]
+	w.DispatcherOnly = false
+	aw["triage"] = w
+	_, err = NewCatalog(aw, SDKBump("r:t", "o", false))
+	assert.ErrorContains(t, err, "workflow triage must be dispatcher_only")
+	aw["triage"] = tr["triage"]
+	af := aw["add-field"]
+	af.DispatcherOnly = true
+	aw["add-field"] = af
+	_, err = NewCatalog(aw, SDKBump("r:t", "o", false))
+	assert.ErrorContains(t, err, "add-field must not be dispatcher_only")
 }
 
 // TestTheRealAgentWorkflowsHaveTriage reads the generated file this repo
@@ -178,6 +191,7 @@ func TestTheRealAgentWorkflowsHaveTriage(t *testing.T) {
 	assert.Empty(t, tr.EnvironmentFromSecrets)
 	assert.False(t, tr.E2E)
 	assert.Empty(t, tr.ExtraRefs)
+	assert.True(t, tr.DispatcherOnly, "agent-plugin refuses /agent triage")
 	assert.Equal(t, []string{"model", "server-default"}, tr.OptionalArgs)
 	assert.Len(t, tr.RequiredArgs, len(goldenTriage.Args))
 	for _, a := range tr.RequiredArgs {

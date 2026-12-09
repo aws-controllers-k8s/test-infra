@@ -81,6 +81,9 @@ func (g *DefaultGenerator) CreateWorkflowProwJob(
 	if err != nil {
 		return nil, err
 	}
+	if workflow.DispatcherOnly {
+		return nil, fmt.Errorf("workflow %s is started only by the ACK Autopilot Dispatcher", workflowName)
+	}
 
 	envVars := []v1.EnvVar{
 		{Name: "WORKFLOW_NAME", Value: workflowName},
