@@ -171,6 +171,29 @@ func TestInfraFailure(t *testing.T) {
 		"bump pr open":       {run, to(ledger.Escalated, "NO_CHANGE_PR_OPEN"), nil, "NO_CHANGE_PR_OPEN", false},
 		"triage retry":       {to(ledger.Detected, "TRIAGE_FAILED RESULT_INVALID"), to(ledger.Detected, "TRIAGE_RETRY by alice"), nil, "TRIAGE_RETRY", false},
 		"feedback no push":   {to(ledger.Feedback, "FEEDBACK"), to(ledger.HumanReview, "FEEDBACK_NO_PUSH"), nil, "FEEDBACK_NO_PUSH", false},
+		// The dod gate's pair: the exec job's failure is the PR's own; an
+		// exec job Prow did not run to an end, an overrun pair, a static
+		// verdict that only missed the SDK model, a pair with no exec job
+		// and a signed verdict that does not delegate to this gate are the
+		// infrastructure's.
+		"exec failed":       {gating, to(ledger.Queued, "RETRY GATE_EXEC_FAILED"), nil, "GATE_EXEC_FAILED", false},
+		"exec after review": {gating, to(ledger.Escalated, "GATE_EXEC_FAILED_AFTER_REVIEW"), nil, "GATE_EXEC_FAILED_AFTER_REVIEW", false},
+		"exec exhausted": {gating, to(ledger.Escalated, "ATTEMPTS_EXHAUSTED"),
+			&ledger.Verdict{Outcome: OutcomeFailed, Reason: "GATE_EXEC_FAILED"}, "GATE_EXEC_FAILED", false},
+		"exec errored": {gating, to(ledger.RetryEnv, "GATE_EXEC_JOB_ERRORED"), nil, "GATE_EXEC_JOB_ERRORED", true},
+		"exec aborted": {gating, to(ledger.RetryEnv, "GATE_EXEC_JOB_ABORTED"), nil, "GATE_EXEC_JOB_ABORTED", true},
+		"exec unknown": {gating, to(ledger.RetryEnv, "GATE_EXEC_JOB_UNKNOWN GATE_ENV_BACKOFF"), nil, "GATE_EXEC_JOB_UNKNOWN", true},
+		"pair overdue": {gating, to(ledger.RetryEnv, "GATE_OVERDUE"), nil, "GATE_OVERDUE", true},
+		"model fetch":  {gating, to(ledger.RetryEnv, "GATE_ENV"), nil, "GATE_ENV", true},
+		"exec env exhausted": {to(ledger.RetryEnv, "GATE_EXEC_JOB_ERRORED"), to(ledger.Escalated, "GATE_ENV_EXHAUSTED"),
+			&ledger.Verdict{Outcome: OutcomeFailed, Reason: "GATE_EXEC_JOB_ERRORED"}, "GATE_EXEC_JOB_ERRORED", true},
+		"exec missing":              {gating, to(ledger.Gating, "GATE_EXEC_MISSING autopilot-x-g1-d2"), nil, "GATE_EXEC_MISSING", true},
+		"not delegated":             {gating, to(ledger.Escalated, "GATE_VERDICT_NOT_DELEGATED"), nil, "GATE_VERDICT_NOT_DELEGATED", true},
+		"delegated to another gate": {gating, to(ledger.Escalated, "GATE_DELEGATED_REF_MISMATCH"), nil, "GATE_DELEGATED_REF_MISMATCH", true},
+		// A hold and its resume keep the item where it is: no failure.
+		"held in RETRY_ENV":    {to(ledger.RetryEnv, "GATE_EXEC_JOB_ERRORED"), to(ledger.RetryEnv, ReasonGateHeld), nil, ReasonGateHeld, false},
+		"resumed in RETRY_ENV": {to(ledger.RetryEnv, ReasonGateHeld), to(ledger.RetryEnv, ReasonGateResumed), nil, ReasonGateResumed, false},
+		"held in GATING":       {gating, to(ledger.Gating, ReasonGateHeld), nil, ReasonGateHeld, false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			w := itemWith(tc.verdict, tc.prev, tc.e)
@@ -207,6 +230,18 @@ func TestGateVerdictAt(t *testing.T) {
 		// a bump PR's verdict is that job's.
 		"bump advisory": {gating, to(ledger.Gating, "GATE_SDK_BUMP_ADVISORY autopilot-x-g1-d1"), false, false},
 		"pr identity":   {gating, to(ledger.Escalated, "PR_IDENTITY_MISMATCH"), false, false},
+		// The dod gate's pair: a failed exec job after a valid static
+		// verdict is the PR's result; a verdict that does not delegate to
+		// this gate's exec job, a pair with no exec job and an exec job Prow
+		// did not finish are not results.
+		"exec failed":       {gating, to(ledger.Queued, "RETRY GATE_EXEC_FAILED"), false, true},
+		"exec after review": {gating, to(ledger.Escalated, "GATE_EXEC_FAILED_AFTER_REVIEW"), false, true},
+		"not delegated":     {gating, to(ledger.Escalated, "GATE_VERDICT_NOT_DELEGATED"), false, false},
+		"other exec job":    {gating, to(ledger.Escalated, "GATE_DELEGATED_REF_MISMATCH"), false, false},
+		"exec missing":      {gating, to(ledger.Gating, "GATE_EXEC_MISSING autopilot-x-g1-d2"), false, false},
+		"exec errored":      {gating, to(ledger.RetryEnv, "GATE_EXEC_JOB_ERRORED"), false, false},
+		"pair overdue":      {gating, to(ledger.RetryEnv, "GATE_OVERDUE"), false, false},
+		"held":              {gating, to(ledger.Gating, ReasonGateHeld), false, false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			pass, ok := GateVerdictAt(hist(tc.prev, tc.e), 1)
@@ -385,14 +420,57 @@ func TestTickCountsLifecycle(t *testing.T) {
 	require.Equal(t, dodWorkflow, bump.Claim.Workflow)
 	assert.Equal(t, Counts{RunsCompleted: 1}, res.Counts)
 
-	d := bump.Claim.LaunchID
-	l.statuses[d] = Status{Phase: PhaseFinished, Job: JobSucceeded}
-	l.verdicts[d] = verdictFor(t, bump, dod.StatusPass, "")
-	l.sigs[d] = signFor(t, l.verdicts[d])
+	// The gate is a pair: Launched has the dod job and its exec job.
+	var flows []string
+	for _, x := range res.Launched {
+		flows = append(flows, x.Workflow)
+	}
+	assert.ElementsMatch(t, []string{dodWorkflow, dodExecWorkflow}, flows)
+
+	passGateJobs(t, l, bump)
 	cfg.Now = now.Add(time.Hour)
 	res = Tick(context.Background(), cfg, items)
 	require.Equal(t, ledger.HumanReview, bump.State)
 	assert.Equal(t, Counts{GateFirstPass: 1}, res.Counts)
+}
+
+// TestCountsGatePair: the dod gate's two jobs give one result. A failed exec
+// job is a first fail; an exec job that errored, or a verdict that does not
+// delegate to this gate, is no verdict, and its escalation is the
+// infrastructure's.
+func TestCountsGatePair(t *testing.T) {
+	otherGate := func(v *dod.Verdict) { v.DelegatedRef = "autopilot-x-g1-x9@" + head1 }
+	for name, tc := range map[string]struct {
+		status  dod.Status
+		reasons []string
+		exec    JobState
+		edit    func(v *dod.Verdict)
+		want    Counts
+		reason  string
+	}{
+		"pass":           {dod.StatusPending, nil, JobSucceeded, nil, Counts{GateFirstPass: 1}, "MARKED_READY"},
+		"exec failed":    {dod.StatusPending, nil, JobFailed, nil, Counts{GateFirstFail: 1}, "RETRY GATE_EXEC_FAILED"},
+		"exec errored":   {dod.StatusPending, nil, JobErrored, nil, Counts{}, "GATE_EXEC_JOB_ERRORED"},
+		"model missing":  {dod.StatusFail, []string{"sensitive-field:SDK_MODEL_MISSING"}, "", nil, Counts{}, "GATE_ENV"},
+		"static failed":  {dod.StatusFail, []string{"leak-inventory:LEAK_FOUND"}, "", nil, Counts{GateFirstFail: 1}, "RETRY GATE_FAILED"},
+		"other exec job": {dod.StatusPending, nil, JobSucceeded, otherGate, Counts{ItemsEscalated: 1, ItemsEscalatedInfra: 1}, "GATE_DELEGATED_REF_MISMATCH"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w, _, l, e := pairGating(t)
+			finishGate(t, l, w, tc.status, tc.exec, tc.reasons...)
+			if tc.edit != nil {
+				d := w.Claim.LaunchID
+				l.verdicts[d] = reVerdict(t, l.verdicts[d], tc.edit)
+				l.sigs[d] = signFor(t, l.verdicts[d])
+			}
+			items := ledgerOf(w)
+			before := historyLens(items)
+			assert.Empty(t, gate(context.Background(), items, e))
+			assert.Equal(t, tc.reason, last(w).Reason)
+			assert.Equal(t, tc.want, countTick(before, items))
+			assertLints(t, items)
+		})
+	}
 }
 
 // TestTickCountsLLMDecisionsAndBackoff: an LLM lane's escalated decisions
@@ -448,4 +526,34 @@ func TestRunsOverdue(t *testing.T) {
 	triaging := item("api-change|s3|Bucket|spec:E|needs-config", "config-only", ledger.Detected)
 	triaging.Triage = &ledger.Triage{Mode: ledger.TriageModeAPI, Claim: &ledger.Claim{LaunchID: "t", Deadline: "2026-11-12T08:00:00Z"}}
 	assert.Equal(t, 3, RunsOverdue(ledgerOf(late, onTime, gatingRun, dodLate, triaging), now))
+}
+
+// TestCountsHoldIsNoFailure: a switch that holds a RETRY_ENV item and then
+// releases it adds two entries into RETRY_ENV, neither an env retry nor a
+// failure: the tick counts nothing for either.
+func TestCountsHoldIsNoFailure(t *testing.T) {
+	w, _, l, e := pairGating(t)
+	finishGate(t, l, w, dod.StatusPending, JobErrored)
+	items := ledgerOf(w)
+	assert.Empty(t, gate(context.Background(), items, e))
+	require.Equal(t, ledger.RetryEnv, w.State)
+
+	on := e.sw
+	e.sw.Paused = true
+	e = at(e, e.now.Add(10*time.Minute))
+	before := historyLens(items)
+	assert.Empty(t, gate(context.Background(), items, e))
+	require.Equal(t, ReasonGateHeld, last(w).Reason)
+	assert.Equal(t, Counts{}, countTick(before, items))
+	assert.False(t, InfraFailure(w, len(w.History)-1))
+
+	e.sw = on
+	e = at(e, e.now.Add(10*time.Minute))
+	before = historyLens(items)
+	assert.Empty(t, gate(context.Background(), items, e))
+	require.Equal(t, ReasonGateResumed, last(w).Reason)
+	require.Equal(t, ledger.RetryEnv, last(w).To)
+	assert.Equal(t, Counts{}, countTick(before, items))
+	assert.False(t, InfraFailure(w, len(w.History)-1))
+	assertLints(t, items)
 }
