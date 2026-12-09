@@ -224,15 +224,16 @@ periodics:
             value: "ack-agent"
           - name: AUTOPILOT_SDK_BUMP_AUTHOR
             value: "ack-bot"
-          # The tick publishes RunSucceeded (Job=autopilot-dispatch),
-          # WorkItemsReapedToday, GateFirstPass, GateFirstFail, RunsCompleted,
-          # RunsFailed, ItemsEscalated, RunsFailedInfra, ItemsEscalatedInfra
-          # and TickProblems here, once per tick, dry run or not.
-          # the periodic role's
-          # CloudWatchAutopilotMetrics allows this namespace only. Empty
-          # publishes nothing.
+          # The job's CloudWatch metrics (the list is
+          # in metrics.go), published once per job from the script's exit
+          # trap. Empty publishes nothing; the tick still prints them. The
+          # shared periodic role has no CloudWatch grant (every
+          # periodic and the sdk-bump pods share it, so any of them could
+          # forge RunSucceeded): set "ACK/Autopilot" in the go-live step that
+          # sets serviceAccountName to autopilot-dispatcher, whose role allows
+          # this namespace only.
           - name: AUTOPILOT_METRICS_NAMESPACE
-            value: "ACK/Autopilot"
+            value: ""
           - name: AUTOPILOT_METRICS_REGION
             value: "us-west-2"
           # The prow launcher resolves agent-workflows.yaml's image repository

@@ -21,7 +21,7 @@ Nothing in this directory is deployed by Argo CD or Flux
 | No result reads | One S3 GET per finished run: `logs/<job>/<build id>/artifacts/agent-result.json`, at most 64 KiB; and, for GATING, `verdict.json` of a finished `autopilot-sdk-bump` or `autopilot-dod` job, at most 1 MiB, and the `autopilot-dod` job's `verdict.sig`, at most 1 KiB; nothing of `autopilot-dod-exec`, whose ProwJob state alone counts; `s3:ListBucket` only under the five reading jobs' `logs/<job>/` prefixes, so a missing result is a 404 and a 403 is an error (a wrong role or bucket never reads as "the run wrote nothing") |
 | No PR reads or writes | Reads, with `GITHUB_TOKEN`, only the PRs the ledger's `links.pr` names (pull, commits, reviews, commit tree, compare) and each queued repo's open PRs (runtime-release back-off). Its writes, marking a gated draft ready for review and turning a PR it marked ready back into a draft while a new head re-gates, need `AUTOPILOT_PR_WRITE=true` and a separate `AUTOPILOT_PR_GITHUB_TOKEN`; both are off/absent in the periodic |
 | No other ProwJob reads | `list` of agent-plugin's `address-feedback` jobs for one PR (label selector), to wait while one runs and to see one finish without a push (FEEDBACK back to HUMAN_REVIEW, `FEEDBACK_NO_PUSH`); read only, never adopted, aborted or reconciled |
-| No metrics | One `cloudwatch:PutMetricData` per tick, in namespace `ACK/Autopilot` only (`RunSucceeded` with `Job=autopilot-dispatch`, `WorkItemsReapedToday`, `GateFirstPass`, `GateFirstFail`, `RunsCompleted`, `RunsFailed`, `ItemsEscalated`, `RunsFailedInfra`, `ItemsEscalatedInfra`, `TickProblems`), only when `AUTOPILOT_METRICS_NAMESPACE` is set in `autopilot-dispatch.tpl`. Until the dedicated role is applied it runs as `periodic-service-account`, whose role has the same statement (`CloudWatchAutopilotMetrics` in `flux/ack/charts/ack-pod-identity-roles/templates/prow-iam-roles.yaml`) |
+| No metrics | One `cloudwatch:PutMetricData` per job, from the script's exit trap, in namespace `ACK/Autopilot` only ("Metrics" below), only when `AUTOPILOT_METRICS_NAMESPACE` is set in `autopilot-dispatch.tpl`. It is empty until the go-live step that switches the Dispatcher to `autopilot-dispatcher`: `periodic-service-account`'s role, which every periodic and the sdk-bump pods share, has no CloudWatch grant, so no other job can write these metrics |
 
 No listener is opened anywhere: the Dispatcher is a client of the Kubernetes
 API (pod ServiceAccount token, cluster CA, no proxy), of S3 and of CloudWatch
@@ -392,6 +392,30 @@ too); it never writes.
   `workflow-runner`, and skip the triage caps); `NewCatalog` requires the flag
   on triage and refuses it on add-field.
 
+## Metrics
+
+The contract with the alarms: namespace
+`ACK/Autopilot`, unit `Count`, names and dimensions never renamed (new ones are
+added at the end; `metrics.go` has the same list). `autopilot-dispatch.sh`
+publishes them once per job from its exit trap (`ack-build-tools autopilot
+publish-metrics`), with the counts of the attempt whose ledger was saved, so a
+retried push is counted once and a failed one publishes `RunSucceeded=0` alone.
+A dry run publishes only `RunSucceeded`, `WorkItemsReapedToday` and
+`TickProblems`: its counts were never saved and the next tick would count them
+again. Every tick prints all of them on its `metrics` line.
+
+| Metric | Dimensions | What it is | Alarm on |
+|---|---|---|---|
+| `RunSucceeded` | `Job=autopilot-dispatch` | 1 when the job exited 0, else 0 (a failed tick, push or post-status) | Minimum < 1, and missing data (a job that never ends, or never ran) |
+| `WorkItemsReapedToday` | none | gauge: runs the reaper ended in the last 24 h (no verdict, or stopped past the deadline: `RUN_OVERDUE`) | Maximum > 2; never Sum, every job publishes it again |
+| `GateFirstPass`, `GateFirstFail` | none | items whose first valid gate verdict came this tick (a bump PR's is its dod job's) | Sum; GateFirstPassRate = pass / (pass + fail) as metric math |
+| `RunsCompleted`, `RunsFailed`, `RunsFailedInfra` | none | lane runs reconciled this tick; the infra part by `dispatcher.InfraFailure` | Sum |
+| `ItemsEscalated`, `ItemsEscalatedInfra` | none | moves into ESCALATED this tick; the infra part as above | Sum |
+| `TickProblems` | none | problem lines the tick printed; a lasting one repeats every tick | Minimum > 0 over N periods (it lasts), or Maximum |
+| `RunsStarted` | none (total), and `Lane` = `add-field`, `add-resource`, `sdk-bump`, `dod`, `triage` | jobs the tick started (shadow launches not included; refreshes are `sdk-bump`) | Sum per lane over an hour or a day (a runaway lane) |
+| `TokensSpent`, `E2ERuns` | none | what the runs reconciled this tick spent (growth of the items' `usage`) | Sum over a day; the spend caps are these alarms' thresholds, not policy budgets |
+| `RunsOverdue` | none | gauge: runs in flight past their deadline (RUNNING, a dod gate job, triage) | Maximum > 0 over a few periods |
+
 ## Log censoring
 
 Prow's sidecar censors the values of **secret volumes** mounted in the test
@@ -542,13 +566,15 @@ All PRs stay human-merge (Phases 1-4); the org rulesets make that a control.
 - [ ] Apply `serviceaccount.yaml`, `rbac.yaml`, then `admission-policy.yaml` (values resolved; `kubectl apply --server-side`), and `serviceaccount-build.yaml` on the build cluster.
 - [ ] Verify the policy before anything else: as the ServiceAccount (`kubectl create token autopilot-dispatcher -n test-pods`), a create of a job with another image is denied, and `kubectl auth can-i --as=system:serviceaccount:test-pods:autopilot-dispatcher delete prowjobs -n prow` says no.
 - [ ] Apply `pod-identity.yaml` (values resolved) and wait for the ACK Roles and PodIdentityAssociations (the Dispatcher's, dod's, and dod-exec's and triage's on the build cluster) to be synced.
-- [ ] test-infra PR: `serviceAccountName: autopilot-dispatcher` in `autopilot-dispatch.tpl` (`AUTOPILOT_LAUNCHER_ENABLED` stays `"false"`); `make prow-gen`. Watch one dry tick on the new ServiceAccount: no `problem inventory:` line, Status reads work, and the `metrics` line says `published to ACK/Autopilot`.
+- [ ] test-infra PR: `serviceAccountName: autopilot-dispatcher` and `AUTOPILOT_METRICS_NAMESPACE: "ACK/Autopilot"` in `autopilot-dispatch.tpl` (`AUTOPILOT_LAUNCHER_ENABLED` stays `"false"`); `make prow-gen`. The namespace is set here, not before: only `autopilot-dispatcher-role` may publish to it. Watch one dry tick on the new ServiceAccount: no `problem inventory:` line, Status reads work, the job's last `metrics` line says `published to ACK/Autopilot`, and `aws cloudwatch list-metrics --namespace ACK/Autopilot` shows `RunSucceeded` with `Job=autopilot-dispatch`. Only then create the alarms below.
 - [ ] Ledger token: create the separate ack-bot classic PAT (scope `repo`, 90 days) and the secret `ack/prow/autopilot-ledger-token` (`bootstrap/README.md` step 2), apply `secret-provider.yaml`, then a test-infra PR uncomments the `ledger-token` volume and mount in `autopilot-dispatch.tpl` (`make prow-gen`). The next dry tick starts (the CSI mount works) and `AUTOPILOT_LEDGER_TOKEN` is set.
 - [ ] ack-private `main` ruleset: pull requests required, no force-push, no deletion; the only bypass is the ledger token's user, ack-bot for now (the Dispatcher pushes the ledger straight to `main`). `ack-agent` has no access to ack-private.
 - [ ] Staging check: one `autopilot-dod` run, one `autopilot-dod-exec` run and one `agent-workflow-triage` run each upload their logs and artifacts (`verdict.json`, `verdict.sig`, `gate-verdict.txt`; `exec-result.json`; triage's `agent-result.json`) to the logs bucket with their write-only roles, and the sidecar logs no `AccessDenied`.
 - [ ] Staging check: a tick with `AUTOPILOT_LEDGER_WRITE: "true"` clones and pushes the ledger with the ledger token (`ledger pushed`, through the ruleset bypass), the team lookup works, a push by anyone else to `main` is refused, and the job log shows no token.
 - [ ] ack-private `autopilot/` bootstrapped (`workitems/` and `policy/`), then `AUTOPILOT_LEDGER_WRITE: "true"` (and later `AUTOPILOT_COMMENT: "true"`) in `autopilot-dispatch.tpl`.
 - [ ] Problems alarm: an alarm on `TickProblems` (and on missing `RunSucceeded` data). Problems never fail the tick, so this alarm is the only signal that one lasts. A dry run before the bootstrap always has one problem (no policy).
+- [ ] The other alarms of "Metrics" above, with the spend caps as the `TokensSpent`/`E2ERuns` thresholds, before any lane is enabled.
+- [ ] Before `AUTOPILOT_LEDGER_WRITE: "true"`: the daily report reaches oncall. Recommended: the first write tick of a UTC day posts the report's summary table, with a link to `autopilot/reports/<date>.md`, as a comment on a pinned "Autopilot daily" issue in ack-private (post-status, the ledger token's Issues write). Until then the report is in each dry run's job log only.
 - [ ] Confirm the production `pre-submit-service-account` permissions on the Prow logs bucket (staging has `s3:Put*` and `s3:DeleteObject` on the whole bucket; see "Why the dod verdict is signed"). Narrowing them is the infra item below.
 - [ ] Ledger token rotation runbook, every 90 days (the PAT's expiry): as the ledger token's user, create a new PAT with the same scope; `aws secretsmanager put-secret-value --secret-id ack/prow/autopilot-ledger-token`; check that the next tick (which mounts the new value) pushes or reports `ledger unchanged`; revoke the old PAT. Set a reminder 2 weeks before expiry: an expired token turns every write tick red.
 - [ ] Move the ledger to `ack-autopilot` once GitHub has the account visible: invite it to ack-private with Write, store its classic `repo` PAT with `put-secret-value` on `ack/prow/autopilot-ledger-token`, set `AUTOPILOT_COMMENT_LOGIN`, `AUTOPILOT_GIT_NAME` and `AUTOPILOT_GIT_EMAIL` to it (the defaults in `scripts/autopilot-dispatch.sh`), make it the ruleset's only bypass, then revoke the ack-bot ledger PAT.
