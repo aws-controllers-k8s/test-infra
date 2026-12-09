@@ -32,7 +32,9 @@ var (
 // written (Consistent), the commit has the verdict's head tree, and the
 // verdict's base is an ancestor of the commit (the metrics and, in Phase 5, the
 // Merger). This shows the three agree; it does not show who wrote the file.
-// That needs VerifySignature, or a trailer only the bot can write.
+// That needs VerifySignature, or a trailer only the bot can write. A pending
+// verdict (a static run's) verifies too; it is not a pass, and the caller
+// must see its Delegated checks pass in their own job.
 func Verify(ctx context.Context, repoDir, commit string, data []byte, want string) (*Verdict, error) {
 	v, err := ParseVerdict(data)
 	if err != nil {
@@ -61,9 +63,14 @@ func Verify(ctx context.Context, repoDir, commit string, data []byte, want strin
 // Consistent errors unless v is what decide writes for its own checks: this
 // tool's name, a gated class, every check in CheckOrder, each check's status
 // and reasons following from its findings, each check's binding flag, and the
-// verdict, reasons, reclassify_to, labels and not_covered recomputed. A
-// hand-written "pass" with no checks fails here; a fully forged document does
-// not, which is what the signature is for.
+// verdict, reasons, reclassify_to, labels, not_covered, check_set and
+// delegated recomputed. A delegated check carries nothing but its one reason,
+// the delegated checks are none or exactly ExecChecks, and delegated_ref is
+// empty unless some are. A static verdict is consistent with build and
+// regen-clean delegated, and its verdict is then pending or fail, never pass:
+// consistency never covers a check that did not run. A hand-written "pass"
+// with no checks fails here; a fully forged document does not, which is what
+// the signature is for.
 func Consistent(v *Verdict) error {
 	bad := func(format string, args ...any) error {
 		return fmt.Errorf("%w: %s", ErrInconsistent, fmt.Sprintf(format, args...))
@@ -93,6 +100,11 @@ func Consistent(v *Verdict) error {
 			if len(c.Reasons) != 1 || len(c.Findings) != 0 {
 				return bad("skipped check %s", c.ID)
 			}
+		case StatusDelegated:
+			want = DelegatedCheck(c.ID)
+			if len(c.Findings) != 0 || len(c.Labels) != 0 || c.Reclassify != "" {
+				return bad("delegated check %s carries results", c.ID)
+			}
 		case StatusPass, StatusFail:
 			want = newCheck(c.ID, slices.Clone(c.Findings))
 		default:
@@ -104,6 +116,9 @@ func Consistent(v *Verdict) error {
 		checks[i] = c
 	}
 	d := decide(v.Inputs.ChangeClass, provBinds, checks)
+	if len(d.Delegated) > 0 && !slices.Equal(sortedUnique(d.Delegated), sortedUnique(ExecChecks)) {
+		return bad("delegated %v, want none or %v", d.Delegated, ExecChecks)
+	}
 	for i := range checks {
 		if checks[i].Binding != v.Checks[i].Binding {
 			return bad("check %s binding", checks[i].ID)
@@ -120,6 +135,12 @@ func Consistent(v *Verdict) error {
 		return bad("labels")
 	case !slices.Equal(sortedUnique(d.NotCovered), sortedUnique(v.NotCovered)):
 		return bad("not_covered")
+	case d.CheckSet != v.CheckSet:
+		return bad("check_set %q, its checks give %q", v.CheckSet, d.CheckSet)
+	case !slices.Equal(sortedUnique(d.Delegated), sortedUnique(v.Delegated)):
+		return bad("delegated")
+	case v.DelegatedRef != "" && (v.CheckSet != CheckSetStatic || !delegatedRefRE.MatchString(v.DelegatedRef)):
+		return bad("delegated_ref %q", v.DelegatedRef)
 	}
 	return nil
 }

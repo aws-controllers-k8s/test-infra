@@ -70,6 +70,63 @@ var CheckOrder = []string{
 	CheckSensitive, CheckCodeScan, CheckLeaks, CheckSDKPin, CheckIgnore,
 }
 
+// Check sets: what one dod run does (Options.CheckSet, --checks).
+const (
+	// CheckSetAll runs every check in one process; the presubmit and
+	// sdk-bump's in-process gate use it.
+	CheckSetAll = "all"
+	// CheckSetStatic runs StaticChecks and writes a verdict that lists
+	// ExecChecks as delegated: they were not run here and the verdict does not
+	// cover them.
+	CheckSetStatic = "static"
+	// CheckSetExec runs ExecChecks and writes an unsigned exec result, never a
+	// verdict.
+	CheckSetExec = "exec"
+)
+
+// CheckSets are the values Options.CheckSet takes ("" is CheckSetAll).
+var CheckSets = []string{CheckSetAll, CheckSetStatic, CheckSetExec}
+
+// ExecChecks run the PR's code, or tools other than git over the PR's files:
+// build runs go build/vet/test (the PR's tests and module graph) and
+// regen-clean runs code-generator's make build-controller over the PR's
+// generator.yaml, templates and hooks. They are the checks a job that holds
+// nothing worth stealing runs.
+var ExecChecks = []string{CheckRegenClean, CheckBuild}
+
+// StaticChecks read only git objects and the inputs given as files (the CRD
+// document, the SDK model, the PR body), in this process: nothing from the PR
+// runs, and no tool other than git runs over it. In a static run the CRD
+// document must be a file (--crd-compat-json): ack-generate would run over the
+// PR's tree.
+var StaticChecks = []string{
+	CheckPathAllowlist, CheckProvenance, CheckCRDDiff, CheckSensitive,
+	CheckCodeScan, CheckLeaks, CheckSDKPin, CheckIgnore,
+}
+
+// ChecksIn returns the checks a check set runs, in CheckOrder.
+func ChecksIn(set string) []string {
+	var out []string
+	for _, id := range CheckOrder {
+		if inCheckSet(set, id) {
+			out = append(out, id)
+		}
+	}
+	return out
+}
+
+func inCheckSet(set, id string) bool {
+	switch set {
+	case "", CheckSetAll:
+		return slices.Contains(CheckOrder, id)
+	case CheckSetStatic:
+		return slices.Contains(StaticChecks, id)
+	case CheckSetExec:
+		return slices.Contains(ExecChecks, id)
+	}
+	return false
+}
+
 // LabelSensitivePath is the label for a change to a sensitive path.
 const LabelSensitivePath = "autopilot/sensitive-path"
 
@@ -116,12 +173,26 @@ func Decide(class string, provenanceBinds bool, checks []Check) Verdict {
 // decide applies the class's gate set: the verdict passes only when every
 // binding check passes. Reclassification comes from binding checks and only
 // ever moves up.
+//
+// Delegated checks (a static run's ExecChecks) did not run here. They keep
+// their binding flag, so a reader sees which of them the class needs, but
+// nothing else is taken from them: no reasons, labels or reclassification.
+// The rest is decided over the checks that ran. A failing binding check that
+// ran makes the verdict fail, which is final; otherwise a verdict with any
+// delegated check is pending, never pass, so a consumer that only asks "is it
+// pass?" cannot take a static verdict for a full one. CheckSet and Delegated
+// follow from the checks.
 func decide(class string, provenanceBinds bool, checks []Check) Verdict {
-	v := Verdict{Schema: Schema, Verdict: StatusPass, NotCovered: slices.Clone(notCovered[class])}
+	v := Verdict{Schema: Schema, Verdict: StatusPass, NotCovered: slices.Clone(notCovered[class]),
+		CheckSet: CheckSetAll, Delegated: []string{}}
 	reclass := ""
 	for i := range checks {
 		c := &checks[i]
 		c.Binding = binding(class, provenanceBinds, c.ID)
+		if c.Status == StatusDelegated {
+			v.Delegated = append(v.Delegated, c.ID)
+			continue
+		}
 		v.Labels = append(v.Labels, c.Labels...)
 		if !c.Binding {
 			continue
@@ -140,6 +211,12 @@ func decide(class string, provenanceBinds bool, checks []Check) Verdict {
 	}
 	if reclass != "" && classRank[reclass] > classRank[class] {
 		v.ReclassifyTo = reclass
+	}
+	if len(v.Delegated) > 0 {
+		v.CheckSet = CheckSetStatic
+		if v.Verdict == StatusPass {
+			v.Verdict = StatusPending
+		}
 	}
 	v.Checks = checks
 	return v
