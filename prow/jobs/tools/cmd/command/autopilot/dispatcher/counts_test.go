@@ -70,7 +70,8 @@ func TestRunEnd(t *testing.T) {
 		"llm wont fix, no verdict":  {to(ledger.Escalated, "WONT_FIX_NOT_REAL"), nil, RunWontFix},
 		"llm no change, no verdict": {to(ledger.Escalated, "COMPLETED_NO_CHANGE"), nil, RunCompleted},
 		"llm needs human": {to(ledger.Escalated, "NO_CODE_CHANGE"),
-			&ledger.Verdict{Outcome: OutcomeNeedsHuman, Reason: "NO_CODE_CHANGE"}, RunFailed},
+			&ledger.Verdict{Outcome: OutcomeNeedsHuman, Reason: "NO_CODE_CHANGE"}, RunCompleted},
+		"llm needs human, no verdict": {to(ledger.Escalated, "NO_CODE_CHANGE"), nil, RunCompleted},
 		"no change, PR open": {to(ledger.Escalated, "NO_CHANGE_PR_OPEN"),
 			&ledger.Verdict{Outcome: OutcomeNeedsHuman, Reason: "NO_CHANGE_PR_OPEN"}, RunCompleted},
 		// #1232–#1235 reasons.
