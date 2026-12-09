@@ -82,6 +82,9 @@ type Result struct {
 	Waiting  []Wait
 	// Held counts the items route left in place, by reason.
 	Held map[string]int
+	// Superseded are the new-resource duplicates route superseded, one line
+	// each ("superseded <hash> DUPLICATE_OF <hash> (<state>)").
+	Superseded []string
 	// Problems are failures the next tick retries: unreadable policy, run
 	// status or launch errors (and launches escalated as INVALID_LAUNCH_ARGS,
 	// which are not retried). The ledger stays consistent. They never fail
@@ -110,7 +113,7 @@ func Tick(ctx context.Context, cfg Config, items map[string]*ledger.WorkItem) Re
 			why = fmt.Sprintf("policy: %v", cfg.PolicyErr)
 		}
 		res.Problems = append(res.Problems, why+"; nothing reconciled or launched")
-		res.Held = route(items, ts)
+		res.Held, res.Superseded = routeAll(items, ts)
 		return res
 	}
 	p := *cfg.Policy
@@ -145,7 +148,7 @@ func Tick(ctx context.Context, cfg Config, items map[string]*ledger.WorkItem) Re
 		res.Problems = append(res.Problems, abortInflightTriage(ctx, items, launcher, p, cfg.Now)...)
 	}
 	res.Skipped = applyTriageCommands(items, cfg.TriageCommands, ts)
-	res.Held = route(items, ts)
+	res.Held, res.Superseded = routeAll(items, ts)
 	if cfg.GitHub != nil {
 		var problems []string
 		runtimeRelease, problems = runtimeReleaseRepos(ctx, cfg.GitHub, items, cfg.Now)
