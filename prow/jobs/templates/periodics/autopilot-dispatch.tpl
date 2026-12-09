@@ -77,6 +77,13 @@
           # gated drafts stay draft and a person marks them ready.
           - name: AUTOPILOT_PR_WRITE
             value: "false"
+          # The base64 public half of the secret autopilot-dod-signing-key,
+          # printed by "ack-build-tools autopilot dod-keygen".
+          # It is not a secret. The Dispatcher trusts a dod verdict only with
+          # a valid signature from that key; empty trusts none, and dod gates
+          # wait until they escalate GATE_STALLED.
+          - name: AUTOPILOT_DOD_PUBLIC_KEY
+            value: ""
           # The logins the gate requires as PR authors: the
           # agent workflows open PRs as the owner of agent-github-pat-token,
           # sdk-bump as the owner of its token. A mismatch escalates
@@ -85,13 +92,6 @@
             value: "ack-agent"
           - name: AUTOPILOT_SDK_BUMP_AUTHOR
             value: "ack-bot"
-          # The base64 public half of the secret autopilot-dod-signing-key,
-          # printed by "ack-build-tools autopilot dod-keygen".
-          # It is not a secret. The Dispatcher trusts a dod verdict only with
-          # a valid signature from that key; empty trusts none, and dod gates
-          # wait until they escalate GATE_STALLED.
-          - name: AUTOPILOT_DOD_PUBLIC_KEY
-            value: ""
           # The prow launcher resolves agent-workflows.yaml's image repository
           # with it, as the agent-workflow-config chart does for agent-plugin.
           - name: PROW_IMAGES_REPO_URI
