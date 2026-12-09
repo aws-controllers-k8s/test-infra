@@ -77,9 +77,31 @@ namespace; no ClusterRole.
 - **Residual with the policy applied.** The token can start the two workflows
   for any args the policy does not check (service, resource, field), so a
   stolen token can start up to "add-field on any controller" runs (5 h, e2e
-  pod, ack-agent fork PAT) and sdk-bump runs (ack-bot token, pushes only
-  `autopilot/<svc>/sdk-bump`, the sdk-bump push guard). It can abort only the
-  Dispatcher's own jobs, and read their state.
+  pod, ack-agent fork PAT) and sdk-bump runs (ack-bot token). It can abort
+  only the Dispatcher's own jobs, and read their state.
+
+## sdk-bump holds ack-bot's token while it builds untrusted code
+
+An sdk-bump pod has the shared ack-bot PAT (`GITHUB_TOKEN`, and the
+`prow-secrets` CSI mount at `/etc/github`) and runs code nobody reviewed for
+this run: `go get` of the new SDK and its dependencies, `make build-controller`
+at the controller's pinned code-generator revision (its scripts, `go install`s),
+`go mod tidy`, and the controller's `go test ./...` in the dod build check.
+Since #1232 the binary keeps `GITHUB_TOKEN` out of every child's environment
+(`sdkbump.ChildEnv`), git runs with hooks, fsmonitor and the global config off,
+and the token reaches only the GitHub API client and `git push`. The sdk-bump push
+guard (only `autopilot/<svc>/sdk-bump`, always a draft PR) limits what the
+**binary** pushes. It is not a limit on the token: anything that executes in
+the pod as the same user can still read the CSI mount or the process
+environment and use the PAT with all of ack-bot's rights.
+
+So sdk-bump has its own write switch, `AUTOPILOT_SDK_BUMP_WRITE_ENABLED` in
+`autopilot-dispatch.tpl` (`"false"`): the launcher passes it to every sdk-bump
+job as `AUTOPILOT_SDK_BUMP_WRITE`. While it is `"false"`, bump and refresh runs
+are dry runs (no push, no PR edit) even with the launcher on and the service
+listed. It stays `"false"` until the two sdk-bump items in "Going live" are
+done. The periodic added in #1232 has the same exposure in its dry runs (it
+holds the token too); it never writes.
 
 ## What the Dispatcher can launch (code-side controls)
 
@@ -154,6 +176,7 @@ minutes), and the inventory counts it against the caps.
 | Switch | Who flips it | Effect |
 |---|---|---|
 | `AUTOPILOT_LAUNCHER_ENABLED` in `autopilot-dispatch.tpl` | test-infra PR | not `"true"`: the prow launcher is refused; nothing reconciled or launched |
+| `AUTOPILOT_SDK_BUMP_WRITE_ENABLED` in `autopilot-dispatch.tpl` | test-infra PR | not `"true"`: sdk-bump runs (bump and refresh) are dry runs; nothing pushed, no PR edited |
 | `launcher: shadow` in `policy/autopilot.yaml` | ack-private PR | no runs start; runs in flight report unknown and are reaped after deadline + grace |
 | `paused: true` | ack-private PR | no launches (runs in flight continue) |
 | `abort_inflight: true` | ack-private PR | every run in flight (and every orphan) is aborted on the next tick, its item ESCALATED `ABORTED_BY_POLICY`; nothing launches |
@@ -187,6 +210,8 @@ All PRs stay human-merge (Phases 1-4); the org rulesets make that a control.
 - [ ] test-infra PR: `serviceAccountName: autopilot-dispatcher` and `AUTOPILOT_LAUNCHER_ENABLED: "true"` in `autopilot-dispatch.tpl`; `make prow-gen`.
 - [ ] Watch one dry tick on the new ServiceAccount (`AUTOPILOT_LEDGER_WRITE` unchanged): no `problem inventory:` line, Status reads work.
 - [ ] ack-private PR: `launcher: prow`, `services:` reduced to one low-risk service first.
+- [ ] Before `AUTOPILOT_SDK_BUMP_WRITE_ENABLED: "true"`: sdk-bump's build steps (regeneration, `go get`, `go mod tidy`, attribution-gen, crd-compat-check, the dod build check) run as the sandbox user with a clean environment, and only the root process holds the token (autopilot-lifecycle).
+- [ ] Before `AUTOPILOT_SDK_BUMP_WRITE_ENABLED: "true"`: sdk-bump has its own fine-grained token (Contents and Pull requests on the controller repos only; org admin), so a stolen token is bounded by GitHub, not by the binary.
 - [ ] After the first runs: check the Dispatcher's own logs upload (`OwnLogs` in `pod-identity.yaml` is the minimum Prow needs; widen only inside `logs/autopilot-dispatch/`).
 
 ## Rollback

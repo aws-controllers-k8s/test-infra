@@ -30,6 +30,15 @@ func TestEnvFrom(t *testing.T) {
 	e, err := EnvFrom(envOf(good))
 	require.NoError(t, err)
 	assert.Equal(t, Env{Vars: testVars, Bucket: "s3://example-prow-logs", Region: "us-west-2"}, e)
+	for v, want := range map[string]bool{"": false, "false": false, "true": true} {
+		m := map[string]string{SDKBumpWriteEnv: v}
+		for k, val := range good {
+			m[k] = val
+		}
+		e, err := EnvFrom(envOf(m))
+		require.NoError(t, err)
+		assert.Equal(t, want, e.Vars.SDKBumpWrite, v)
+	}
 
 	for name, edit := range map[string][2]string{
 		"no job spec":      {"JOB_SPEC", ""},
@@ -38,6 +47,7 @@ func TestEnvFrom(t *testing.T) {
 		"no region":        {"AWS_REGION", ""},
 		"no images repo":   {"PROW_IMAGES_REPO_URI", ""},
 		"unresolved token": {"PROW_IMAGES_REPO_URI", "${PROW_IMAGES_REPO_URI}"},
+		"write switch":     {SDKBumpWriteEnv, "yes"},
 	} {
 		m := map[string]string{}
 		for k, v := range good {

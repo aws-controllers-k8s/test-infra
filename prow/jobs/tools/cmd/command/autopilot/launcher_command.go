@@ -64,6 +64,7 @@ func launcherFor(ctx context.Context, p policy.Policy, testInfraDir string, env 
 
 type previewOptions struct {
 	LedgerDir, KeyHash, TestInfraDir, ImagesRepo, Org, Bucket string
+	SDKBumpWrite                                              bool
 }
 
 var previewOpts previewOptions
@@ -73,8 +74,8 @@ var launchPreviewCmd = &cobra.Command{
 	Short: "print the ProwJob the prow launcher would create for a QUEUED item's next run",
 	Long: `Reads the ledger and policy (read only) and prints, as JSON, the ProwJob the
 prow launcher would build for the item's next run, ignoring caps. Talks to no
-cluster and no GitHub. --images-repo, --org and --bucket stand in for the
-values a Dispatcher job reads from its environment.`,
+cluster and no GitHub. --images-repo, --org, --bucket and --sdk-bump-write
+stand in for the values a Dispatcher job reads from its environment.`,
 	RunE: func(cmd *cobra.Command, _ []string) error {
 		return launchPreview(previewOpts, cmd.OutOrStdout())
 	},
@@ -89,6 +90,7 @@ func init() {
 	f.StringVar(&previewOpts.ImagesRepo, "images-repo", "registry.example/prow", "stands in for PROW_IMAGES_REPO_URI")
 	f.StringVar(&previewOpts.Org, "org", "aws-controllers-k8s", "stands in for TEST_INFRA_ORG")
 	f.StringVar(&previewOpts.Bucket, "bucket", "s3://example-prow-logs", "stands in for the Prow logs bucket")
+	f.BoolVar(&previewOpts.SDKBumpWrite, "sdk-bump-write", false, "stands in for "+prowlaunch.SDKBumpWriteEnv+"=true")
 	_ = launchPreviewCmd.MarkFlagRequired("ledger-dir")
 	_ = launchPreviewCmd.MarkFlagRequired("key-hash")
 	Command.AddCommand(launchPreviewCmd)
@@ -119,7 +121,7 @@ func launchPreview(o previewOptions, out io.Writer) error {
 	if !ok {
 		return fmt.Errorf("%s is %s with class %s: nothing to launch", o.KeyHash, w.State, w.ChangeClass)
 	}
-	cat, err := prowlaunch.FromCheckout(o.TestInfraDir, prowlaunch.Vars{ImagesRepo: o.ImagesRepo, TestInfraOrg: o.Org})
+	cat, err := prowlaunch.FromCheckout(o.TestInfraDir, prowlaunch.Vars{ImagesRepo: o.ImagesRepo, TestInfraOrg: o.Org, SDKBumpWrite: o.SDKBumpWrite})
 	if err != nil {
 		return err
 	}
