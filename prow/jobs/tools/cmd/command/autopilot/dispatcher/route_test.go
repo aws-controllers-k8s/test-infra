@@ -124,6 +124,27 @@ func TestRouteDedupeNeverSupersedesAnItemWithAPR(t *testing.T) {
 	assertLints(t, items)
 }
 
+// TestRouteDedupePrefersAnOpenPR: an ESCALATED item whose PR
+// was closed ranks below an item whose PR is open, and every supersede is a
+// tick output line.
+func TestRouteDedupePrefersAnOpenPR(t *testing.T) {
+	closed := item("api-change|s3|Table|a-old|manual-review", "new-resource", ledger.Escalated)
+	closed.Resource, closed.AutonomyLevel = "Table", "draft"
+	closed.Links.PR = "https://github.com/aws-controllers-k8s/s3-controller/pull/5"
+	closed.Review = &ledger.Review{Number: 5, Author: "ack-agent", ClosedAt: "2026-11-11T00:00:00Z"}
+	closed.Verdict = &ledger.Verdict{Outcome: OutcomeNeedsHuman, Reason: "PR_CLOSED_UNMERGED"}
+	open := item("api-change|s3|Table|b|manual-review", "new-resource", ledger.Queued)
+	open.Resource, open.AutonomyLevel = "Table", "draft"
+	open.Links.PR = "https://github.com/aws-controllers-k8s/s3-controller/pull/7"
+	detector := newResource("Table", ledger.Detected)
+	items := ledgerOf(closed, open, detector)
+	_, lines := routeAll(items, "2026-11-12T09:00:00Z")
+	assert.Equal(t, ledger.Superseded, detector.State)
+	assert.Equal(t, "DUPLICATE_OF "+open.KeyHash, last(detector).Reason)
+	assert.Equal(t, []string{"superseded " + detector.KeyHash + " DUPLICATE_OF " + open.KeyHash + " (QUEUED)"}, lines)
+	assert.Equal(t, ledger.Escalated, closed.State)
+}
+
 func TestRouteBlocksUntilDependencyLands(t *testing.T) {
 	bump := item(bumpKey, "SDK-bump", ledger.Queued)
 	field := item(fieldKey, "config-only", ledger.Triaged)

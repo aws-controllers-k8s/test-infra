@@ -35,7 +35,9 @@ const (
 	maxBodyBytes = 64 << 10
 	perPage      = 100
 	// maxPages bounds every list; GitHub returns at most 250 commits of a
-	// PR anyway.
+	// PR anyway. A PR with more than 500 reviews is an error on every tick,
+	// on purpose: its item stops moving (fail closed, one problem line a
+	// tick) until a person takes it over.
 	maxPages = 5
 )
 

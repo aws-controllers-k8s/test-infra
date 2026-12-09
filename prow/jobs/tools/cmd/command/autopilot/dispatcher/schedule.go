@@ -139,7 +139,7 @@ func newLoad(items map[string]*ledger.WorkItem, b policy.Budgets, now time.Time,
 			l.openPRs[w.Repo+"|"+w.ChangeClass]++
 		}
 		if w.ChangeClass == "new-resource" && w.Links.PR != "" && !w.State.Landed() && !w.State.Terminal() &&
-			!w.State.OpenPR() && !w.State.ActiveRun() {
+			!w.State.OpenPR() && !w.State.ActiveRun() && !prClosed(w) {
 			if l.newResourcePRs[w.Repo] == nil {
 				l.newResourcePRs[w.Repo] = map[string]bool{}
 			}
@@ -366,4 +366,10 @@ func llmWorkflow(name string) bool {
 		}
 	}
 	return false
+}
+
+// prClosed reports whether trackPRs recorded the item's PR as closed or
+// merged: it no longer holds a repo's open-PR cap.
+func prClosed(w *ledger.WorkItem) bool {
+	return w.Review != nil && (w.Review.ClosedAt != "" || w.Review.MergedAt != "")
 }
