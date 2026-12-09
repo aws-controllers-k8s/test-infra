@@ -205,6 +205,22 @@ func restale(w *ledger.WorkItem, ts string) {
 	w.Triage.Restart(ledger.TriageInput(w), ts)
 }
 
+// triageLaunchInvalid records a triage launch the launcher refused as
+// invalid (ErrLaunchInvalid): the request can never start, so the item's
+// triage fails for good and a person decides. No run started, so Runs and
+// Launches stay as they were.
+func triageLaunchInvalid(w *ledger.WorkItem, req LaunchRequest, now time.Time) {
+	ts := now.UTC().Format(time.RFC3339)
+	if w.Triage == nil {
+		w.Triage = &ledger.Triage{Mode: ledger.TriageModeAPI, Input: ledger.TriageInput(w)}
+	}
+	t := w.Triage
+	t.AppendLog(ledger.TriageEvent{TS: ts, Event: ledger.TriageFailed, LaunchID: req.LaunchID, Reason: ReasonInvalidLaunchArgs})
+	t.NotBefore = ""
+	t.Failed = ReasonInvalidLaunchArgs
+	transition(w, ledger.Detected, ts, "TRIAGE_FAILED "+ReasonInvalidLaunchArgs)
+}
+
 // abortInflightTriage stops every triage run in flight (the policy
 // abort_inflight). An item in DETECTED stays there with that run used
 // (TRIAGE_FAILED ABORTED_BY_POLICY), so it is triaged again once the switch

@@ -15,6 +15,7 @@ package dispatcher
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"time"
 
@@ -93,6 +94,36 @@ func TestTickTriageInfraFailureWaits(t *testing.T) {
 	assert.Contains(t, res.Launched, Launch{Key: fieldKey, KeyHash: field.KeyHash, Workflow: triageWorkflow, LaunchID: ledger.TriageLaunchID(field, 2)})
 	assert.Empty(t, field.Triage.NotBefore)
 	assertLints(t, items)
+}
+
+// A triage request the launcher calls invalid ends that item's triage (a
+// person decides) and frees the triage slot for the next item in this tick.
+func TestTickTriageInvalidLaunchArgsFailsTheItem(t *testing.T) {
+	ctx := context.Background()
+	a := needsConfig("api-change|s3|Bucket|spec:Eta|needs-config", "config-only", "create-only")
+	b := needsConfig(fieldKey, "config-only", "create-only")
+	a.History[0].TS = now.Add(-20 * time.Minute).UTC().Format(time.RFC3339)
+	b.History[0].TS = now.Add(-10 * time.Minute).UTC().Format(time.RFC3339)
+	items := ledgerOf(a, b)
+	p := withTriage(t)
+	f := &fakeLauncher{launchErrFor: map[string]error{
+		ledger.TriageLaunchID(a, 1): fmt.Errorf("triage: %w", ErrLaunchInvalid),
+	}}
+	res := Tick(ctx, Config{Now: now, Policy: &p, Launcher: f}, items)
+	require.Len(t, res.Problems, 1)
+	assert.Contains(t, res.Problems[0], "triage failed INVALID_LAUNCH_ARGS")
+	assert.Equal(t, ledger.Detected, a.State)
+	assert.Equal(t, ReasonInvalidLaunchArgs, a.Triage.Failed)
+	assert.Nil(t, a.Triage.Claim)
+	assert.Zero(t, a.Triage.Launches)
+	assert.Equal(t, "TRIAGE_FAILED INVALID_LAUNCH_ARGS", last(a).Reason)
+	assert.Equal(t, []Launch{{Key: b.Key, KeyHash: b.KeyHash, Workflow: triageWorkflow, LaunchID: ledger.TriageLaunchID(b, 1)}}, res.Launched)
+	assertLints(t, items)
+
+	// A shadow launcher never fails an item.
+	c := needsConfig(fieldKey, "config-only", "create-only")
+	Tick(ctx, Config{Now: now, Policy: &p, Launcher: &ShadowLauncher{}, DryRun: true}, ledgerOf(c))
+	assert.Nil(t, c.Triage)
 }
 
 func TestTickTriageShadowAndDryRunChangeNothing(t *testing.T) {
