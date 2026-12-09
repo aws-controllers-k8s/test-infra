@@ -14,10 +14,11 @@
 // Package dod is ACK Autopilot's Definition-of-Done gate runner.
 // It checks one controller PR without an LLM or credentials and writes
 // a reproducible verdict document. A run does every check (CheckSetAll), or
-// is one half of a split: a static run (CheckSetStatic) reads only git objects
-// and given files and writes a verdict that delegates the exec checks, and an
-// exec run (CheckSetExec) runs those, the ones that execute the PR's code or
-// tools over it, and writes an unsigned result nothing trusts.
+// is one half of a split: a static run (CheckSetStatic) runs nothing from the
+// PR (git, crd-compat-check, the SDK model as data) and writes a verdict that
+// delegates the exec checks, and an exec run (CheckSetExec) runs those, the
+// ones that execute the PR's code or regenerate over it, and writes an
+// unsigned result nothing trusts.
 package dod
 
 import (

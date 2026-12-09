@@ -94,11 +94,12 @@ var CheckSets = []string{CheckSetAll, CheckSetStatic, CheckSetExec}
 // nothing worth stealing runs.
 var ExecChecks = []string{CheckRegenClean, CheckBuild}
 
-// StaticChecks read only git objects and the inputs given as files (the CRD
-// document, the SDK model, the PR body), in this process: nothing from the PR
-// runs, and no tool other than git runs over it. In a static run the CRD
-// document must be a file (--crd-compat-json): ack-generate would run over the
-// PR's tree.
+// StaticChecks execute nothing from the PR: they read git objects and data.
+// Besides git, a static run may run only ack-generate crd-compat-check (a
+// pinned code-generator build that parses the PR's CRD YAML, as these checks
+// parse git objects) or take that document as a file, and it fetches the SDK
+// model as one JSON file (fetchModelFile). It never regenerates, runs go, or
+// runs anything from the PR's tree.
 var StaticChecks = []string{
 	CheckPathAllowlist, CheckProvenance, CheckCRDDiff, CheckSensitive,
 	CheckCodeScan, CheckLeaks, CheckSDKPin, CheckIgnore,
