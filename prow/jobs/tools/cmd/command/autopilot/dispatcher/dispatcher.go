@@ -237,14 +237,26 @@ func abortInflight(ctx context.Context, items map[string]*ledger.WorkItem, l Lau
 // refreshTimeout bounds an sdk-bump --mode refresh run (no regeneration).
 const refreshTimeout = 30 * time.Minute
 
+// refreshRetries is how many more refreshes a set of dependents' states gets
+// after the first one failed, errored or was aborted. A refresh runs no LLM,
+// so its failures are almost always the environment's; past these, each tick
+// reports a problem line instead.
+const refreshRetries = 2
+
 // refreshBumps starts an sdk-bump --mode refresh run for every
 // SDK-bump item with an open PR whose server-default dependents (items that
 // depend on it and carry the server-default mark, ledger.WorkItem.ServerDefault,
 // whatever their detector work) are in states no refresh has seen yet. The launch id is derived from those states, so each set of
 // states gets one refresh, recorded in the bump's links.prowjobs. Refresh
-// runs take no claim, charge no attempt, and are not reconciled. The first
+// runs take no claim, charge no attempt, and count against no cap (at most
+// one per bump is in flight, and bumps are at most one per repo). The first
 // refresh after the PR opens repeats what the bump run already did; that is
 // harmless.
+//
+// The latest refresh for the current states is read back: if it failed,
+// errored or was aborted, the same states get up to refreshRetries more
+// (retry ids, still recorded in links.prowjobs), then a problem line every
+// tick. A refresh that succeeded, or whose job is gone, is not retried.
 //
 // A bump with a refresh still in flight (refreshing, from the inventory) gets
 // none: two runs editing one PR body could land out of order. The first tick
@@ -269,8 +281,14 @@ func refreshBumps(ctx context.Context, items map[string]*ledger.WorkItem, l Laun
 		if sw.Paused || sw.AbortInflight || sw.RepoPaused(b.Repo) || !sw.ServiceEnabled(b.Service) {
 			continue
 		}
-		id := refreshID(b, deps[b.Key])
-		if slices.Contains(b.Links.ProwJobs, id) || refreshInFlight(b, refreshing) {
+		if refreshInFlight(b, refreshing) {
+			continue
+		}
+		id, problem := nextRefresh(ctx, l, b, deps[b.Key])
+		if problem != "" {
+			problems = append(problems, problem)
+		}
+		if id == "" {
 			continue
 		}
 		args := lanes["SDK-bump"].args(b)
@@ -286,6 +304,34 @@ func refreshBumps(ctx context.Context, items map[string]*ledger.WorkItem, l Laun
 		}
 	}
 	return problems
+}
+
+// nextRefresh is the refresh to launch for bump b's dependents' current
+// states, or "" for none: the first id when none was launched, the next retry
+// id when the latest one failed, errored or was aborted and retries are left.
+// problem explains a refresh it cannot read or will not retry.
+func nextRefresh(ctx context.Context, l Launcher, b *ledger.WorkItem, deps []*ledger.WorkItem) (id, problem string) {
+	latest := -1
+	for n := 0; n <= refreshRetries; n++ {
+		if slices.Contains(b.Links.ProwJobs, refreshID(b, deps, n)) {
+			latest = n
+		}
+	}
+	if latest < 0 {
+		return refreshID(b, deps, 0), ""
+	}
+	last := refreshID(b, deps, latest)
+	st, err := l.Status(ctx, last)
+	if err != nil {
+		return "", fmt.Sprintf("refresh %s for %s: %v", last, b.Key, err)
+	}
+	if st.Phase != PhaseFinished || st.Job == JobSucceeded || st.Job == "" {
+		return "", ""
+	}
+	if latest == refreshRetries {
+		return "", fmt.Sprintf("refresh %s for %s ended %s after %d retries; not retried until the dependents change", last, b.Key, st.Job, refreshRetries)
+	}
+	return refreshID(b, deps, latest+1), ""
 }
 
 // refreshInFlight reports whether a refresh of bump b, of any generation, is
@@ -305,14 +351,18 @@ func refreshPrefix(b *ledger.WorkItem) string {
 	return "autopilot-" + strings.TrimPrefix(ledger.KeyHash(b.Key), "sha256:") + "-g"
 }
 
-// refreshID names the refresh of bump b for its dependents' current states:
-// autopilot-<key hash>-g<generation>-f<8 hex of the states>.
-func refreshID(b *ledger.WorkItem, deps []*ledger.WorkItem) string {
+// refreshID names the retry-th refresh (0 = the first) of bump b for its
+// dependents' current states: autopilot-<key hash>-g<generation>-f<8 hex of
+// the states and retry>.
+func refreshID(b *ledger.WorkItem, deps []*ledger.WorkItem, retry int) string {
 	lines := make([]string, 0, len(deps))
 	for _, d := range deps {
 		lines = append(lines, ledger.KeyHash(d.Key)+"="+string(d.State))
 	}
 	sort.Strings(lines)
+	if retry > 0 {
+		lines = append(lines, fmt.Sprintf("retry=%d", retry))
+	}
 	sum := sha256.Sum256([]byte(strings.Join(lines, "\n")))
 	return fmt.Sprintf("%s%d-f%s", refreshPrefix(b), b.Generation, hex.EncodeToString(sum[:])[:8])
 }

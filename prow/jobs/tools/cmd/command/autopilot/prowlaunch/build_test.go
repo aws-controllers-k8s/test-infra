@@ -112,4 +112,9 @@ func TestBuildConfigAndTimeout(t *testing.T) {
 	assert.Equal(t, "f0123abcd", pj.Metadata.Labels[LabelRun])
 	assert.Contains(t, pj.Spec.PodSpec.Containers[0].Env, EnvVar{Name: "AUTOPILOT_SDK_BUMP_MODE", Value: "refresh"})
 	assert.Empty(t, pj.Spec.PodSpec.Containers[0].Args, "sdk-bump takes its args as environment")
+	small := map[string]string{"cpu": "2", "memory": "4Gi"}
+	assert.Equal(t, ResourceRequirements{Limits: small, Requests: small}, pj.Spec.PodSpec.Containers[0].Resources, "a refresh regenerates nothing")
+	pj, err = c.Build(testConfig, goldenSDKBump)
+	require.NoError(t, err)
+	assert.Equal(t, "8", pj.Spec.PodSpec.Containers[0].Resources.Limits["cpu"])
 }

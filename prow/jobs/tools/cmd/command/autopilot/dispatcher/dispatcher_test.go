@@ -431,9 +431,65 @@ func TestTickSkipsRefreshInFlight(t *testing.T) {
 	f.active = nil
 	Tick(context.Background(), Config{Now: now.Add(30 * time.Minute), Policy: &p, Launcher: inv}, items)
 	require.Len(t, f.launched, 2)
-	assert.Equal(t, refreshID(bump, []*ledger.WorkItem{dep, dep2}), f.launched[1].LaunchID)
+	assert.Equal(t, refreshID(bump, []*ledger.WorkItem{dep, dep2}, 0), f.launched[1].LaunchID)
 	assert.Len(t, bump.Links.ProwJobs, 2)
 	assertLints(t, items)
+}
+
+// TestTickRetriesAFailedRefresh: a refresh that failed, errored or was
+// aborted is retried for the same states, twice; then each tick reports a
+// problem and launches nothing. A succeeded or gone refresh is not retried.
+func TestTickRetriesAFailedRefresh(t *testing.T) {
+	bump := item(bumpKey, "SDK-bump", ledger.HumanReview)
+	bump.Links.PR = "https://github.com/aws-controllers-k8s/s3-controller/pull/9"
+	dep := serverDefaultDep(fieldKey, bumpKey)
+	items := ledgerOf(bump, dep)
+	p := testPolicy(t)
+	f := &fakeLauncher{statuses: map[string]Status{}}
+	tick := func(n int) Result {
+		return Tick(context.Background(), Config{Now: now.Add(time.Duration(n) * 30 * time.Minute), Policy: &p, Launcher: f}, items)
+	}
+
+	tick(0)
+	require.Len(t, f.launched, 1)
+	ids := []string{f.launched[0].LaunchID}
+	for i, job := range []JobState{JobFailed, JobErrored} {
+		f.statuses[ids[i]] = Status{Phase: PhaseFinished, Job: job}
+		tick(i + 1)
+		require.Len(t, f.launched, i+2, job)
+		next := f.launched[i+1]
+		assert.Equal(t, refreshID(bump, []*ledger.WorkItem{dep}, i+1), next.LaunchID)
+		assert.Regexp(t, `^autopilot-[0-9a-f]{16}-g1-f[0-9a-f]{8}$`, next.LaunchID, "the shape the policy allows")
+		assert.Equal(t, "refresh", next.Args["mode"])
+		ids = append(ids, next.LaunchID)
+	}
+	assert.Equal(t, ids, bump.Links.ProwJobs)
+
+	f.statuses[ids[2]] = Status{Phase: PhaseFinished, Job: JobAborted}
+	res := tick(3)
+	assert.Len(t, f.launched, 3, "retries used up")
+	assert.Contains(t, res.Problems, fmt.Sprintf("refresh %s for %s ended aborted after 2 retries; not retried until the dependents change", ids[2], bumpKey))
+	assertLints(t, items)
+
+	// New states start over; a succeeded refresh is not retried.
+	dep.State = ledger.WontFix
+	dep.History = append(dep.History, ledger.Transition{TS: "2026-11-12T11:00:00Z", To: ledger.WontFix, By: "issuefinder"})
+	tick(4)
+	require.Len(t, f.launched, 4)
+	f.statuses[f.launched[3].LaunchID] = Status{Phase: PhaseFinished, Job: JobSucceeded}
+	res = tick(5)
+	assert.Len(t, f.launched, 4)
+	assert.Empty(t, res.Problems)
+
+	// A refresh whose job is gone (unknown) or still running is not retried
+	// either, and one whose status cannot be read is a problem.
+	f.statuses[f.launched[3].LaunchID] = Status{Phase: PhaseUnknown}
+	tick(6)
+	assert.Len(t, f.launched, 4)
+	f.statusErr = map[string]error{f.launched[3].LaunchID: errors.New("forbidden")}
+	res = tick(7)
+	assert.Len(t, f.launched, 4)
+	assert.Contains(t, res.Problems, fmt.Sprintf("refresh %s for %s: forbidden", f.launched[3].LaunchID, bumpKey))
 }
 
 func TestNextLaunch(t *testing.T) {
