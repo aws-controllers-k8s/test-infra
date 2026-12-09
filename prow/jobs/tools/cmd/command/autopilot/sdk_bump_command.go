@@ -50,8 +50,13 @@ var sdkBumpCmd = &cobra.Command{
 	Long: `sdk-bump is ACK Autopilot's sdk-bump workflow. It regenerates the
 controller at the target SDK model with the code-generator and runtime it was last
 generated with, commits as the bot, runs ack-dod, and force-pushes (with a lease)
-only to autopilot/<service>/sdk-bump. Without --write it writes nothing to GitHub
-and records needs_human/DRY_RUN_NO_WRITES; the plan goes to plan.txt.
+only to autopilot/<service>/sdk-bump. The PR stays a draft: the Dispatcher's own
+signed dod gate marks it ready. Without --write it writes nothing to GitHub and
+records needs_human/DRY_RUN_NO_WRITES; the plan goes to plan.txt.
+
+Every command it starts gets a scrubbed environment (no GITHUB_TOKEN); the
+token goes to the GitHub client and git push only. The push guard limits what
+this command pushes, not what the token can do.
 
 Exit codes: 0 pr_opened or completed_no_change; 1 needs_human or failed; 2 when
 agent-result.json cannot be written.`,

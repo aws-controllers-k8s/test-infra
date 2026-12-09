@@ -123,6 +123,8 @@ chainsaw_test_services:
 # ACK Autopilot sdk-bump: services that get the autopilot-sdk-bump-<service>
 # periodic (deterministic SDK bump, ack-dod, draft PR). It is a dry run
 # (AUTOPILOT_SDK_BUMP_WRITE=false in the template). Empty: nothing runs in Phase 1.
+# Keep it empty until its build steps run as the sandbox user and a
+# code-generator release has crd-compat-check --output json (CRD_COMPAT_RELEASE).
 autopilot_sdk_bump_services: []
 
 # List of AWS services onboarded for soak testing, executing in their Prow
