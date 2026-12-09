@@ -197,7 +197,10 @@ its hash). The Dispatcher:
 - keeps only token-shaped reasons and PR links in the item's repo;
 - reads a triage verdict only after the cross-check passes, and checks it
   again with `dispatcher.ParseTriage`, which fails closed to `undecided`; the
-  worst case is a wrong proposal that waits for a maintainer.
+  worst case is a wrong proposal that waits for a maintainer. The Dispatcher
+  checks the evidence refs for form only (it has neither the SDK model nor
+  the CRD), and the proposal comment says so: a forged verdict's refs carry no
+  "checked" label.
 
 Residual: an agent, or any job that can write the bucket, can still make a
 failed run look like a different failure, send an item to a person early, or
@@ -205,8 +208,9 @@ name another PR in the item's repo. A forged `pr_opened` reaches only
 HUMAN_REVIEW, where a person looks at the PR. Before any gate acts on that PR,
 autopilot-lifecycle (#1235) checks it through the GitHub API: author is the
 lane's login, head branch is the item's, and the body's `Work-Item:` trailer is
-the item's key hash. Signing results (as the dod verdict is), or an IAM Deny on
-the result keys for every role but the job's own uploader, is the Phase 2 item.
+the item's key hash. Signing results, triage verdicts included (as the dod
+verdict is), or an IAM Deny on the result keys for every role but the job's own
+uploader, is the Phase 2 item.
 The gate-agreement record and the ledger's `links.pr` are the checks
 after that.
 

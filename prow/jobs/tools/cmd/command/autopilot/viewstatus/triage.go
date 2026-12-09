@@ -59,7 +59,7 @@ func RenderTriage(w *ledger.WorkItem) string {
 		fmt.Fprintf(&b, "- Model's reason (unverified text): `%s`\n", code(p.Reason))
 	}
 	if len(p.EvidenceRefs) > 0 {
-		fmt.Fprintf(&b, "- Evidence (checked against the SDK model and the CRD): %s\n", spans(p.EvidenceRefs))
+		fmt.Fprintf(&b, "- Evidence (cited by the triage job; the Dispatcher checks only their form): %s\n", spans(p.EvidenceRefs))
 	}
 	switch p.Decision {
 	case ledger.DecisionNotWorthModelling:
