@@ -25,9 +25,9 @@ import (
 	"github.com/aws-controllers-k8s/test-infra/prow/jobs/tools/cmd/command/autopilot/ledger"
 )
 
-// TestTickLifecycle is the whole PR lifecycle in one ledger: an SDK bump's
-// run opens its PR, gates, is marked ready, is merged by a person, and its
-// BLOCKED config-only dependent is launched.
+// TestTickLifecycle is the lifecycle in one ledger: an SDK bump's run opens
+// its PR, gates (the dod pair), is marked ready, is merged by a person, and
+// its BLOCKED config-only dependent is launched.
 func TestTickLifecycle(t *testing.T) {
 	p := testPolicy(t)
 	bump := running(item(bumpKey, "SDK-bump", ledger.Queued), "2026-11-12T08:30:00Z", 1, 3)
@@ -56,10 +56,8 @@ func TestTickLifecycle(t *testing.T) {
 	assert.Equal(t, ledger.Gating, bump.State)
 	require.Equal(t, dodWorkflow, bump.Claim.Workflow)
 	assert.Empty(t, gh.ready)
-	d := bump.Claim.LaunchID
-	l.statuses[d] = Status{Phase: PhaseFinished, Job: JobSucceeded}
-	l.verdicts[d] = verdictFor(t, bump, dod.StatusPass, "")
-	l.sigs = map[string][]byte{d: signFor(t, l.verdicts[d])}
+	l.sigs = map[string][]byte{}
+	passGateJobs(t, l, bump)
 	cfg.Launcher = l
 	cfg.DodPublicKey = testDodPub()
 	cfg.Now = now.Add(time.Hour)
@@ -80,8 +78,8 @@ func TestTickLifecycle(t *testing.T) {
 	assert.Empty(t, res.Problems)
 	assert.Equal(t, ledger.Done, bump.State)
 	assert.Equal(t, ledger.Running, field.State, "the merged bump unblocks and launches its dependent")
-	require.Len(t, l.launched, 2)
-	assert.Equal(t, "add-field", l.launched[1].Workflow)
+	require.Len(t, l.launched, 3, "the dod pair, then the dependent")
+	assert.Equal(t, "add-field", l.launched[2].Workflow)
 	assertLints(t, items)
 }
 
@@ -105,8 +103,8 @@ func TestTickDryRunMarksNothingReady(t *testing.T) {
 	assert.Empty(t, gh.ready, "a dry run never writes to a PR")
 }
 
-// TestTickReportsDodLaunches: a tick that gates an
-// add-field PR reports its dod launch like any other.
+// TestTickReportsDodLaunches: a tick that gates an add-field PR reports the
+// dod gate's two launches like any other.
 func TestTickReportsDodLaunches(t *testing.T) {
 	p := testPolicy(t)
 	field := running(item(fieldKey, "config-only", ledger.Queued), "2026-11-12T08:30:00Z", 1, 3)
@@ -122,7 +120,10 @@ func TestTickReportsDodLaunches(t *testing.T) {
 	res := Tick(context.Background(), cfg, ledgerOf(field))
 	assert.Empty(t, res.Problems)
 	require.Equal(t, ledger.Gating, field.State)
-	assert.Equal(t, []Launch{{Key: field.Key, KeyHash: field.KeyHash, Workflow: "dod", LaunchID: field.Claim.LaunchID}}, res.Launched)
+	assert.Equal(t, []Launch{
+		{Key: field.Key, KeyHash: field.KeyHash, Workflow: "dod", LaunchID: field.Claim.LaunchID},
+		{Key: field.Key, KeyHash: field.KeyHash, Workflow: "dod-exec", LaunchID: field.Gate.ExecLaunchID},
+	}, res.Launched)
 }
 
 // TestTickTrustsTheConfiguredDodKey: Config.DodPublicKey is
@@ -140,10 +141,7 @@ func TestTickTrustsTheConfiguredDodKey(t *testing.T) {
 	res := Tick(context.Background(), cfg, items)
 	assert.Empty(t, res.Problems)
 	require.Equal(t, dodWorkflow, field.Claim.Workflow)
-	id := field.Claim.LaunchID
-	l.statuses[id] = Status{Phase: PhaseFinished, Job: JobSucceeded}
-	l.verdicts[id] = verdictFor(t, field, dod.StatusPass, "")
-	l.sigs[id] = signFor(t, l.verdicts[id])
+	passGateJobs(t, l, field)
 
 	res = Tick(context.Background(), cfg, items)
 	require.Len(t, res.Problems, 1)

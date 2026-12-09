@@ -167,7 +167,7 @@ func apply(w *ledger.WorkItem, r RunResult, b policy.Budgets, now time.Time) {
 		(r.Outcome == OutcomeFailed && r.Reason == "GATE_ENV" && r.PR != ""):
 		// RUNNING -> GATING: gate reads the verdict for
 		// the PR head. sdk-bump's GATE_ENV is a PR whose in-process gate
-		// hit an environment failure: gate retries it with a dod job.
+		// hit an environment failure: gate retries it with a dod gate.
 		if !ledger.PRInRepo(w.Repo, r.PR) || (w.Links.PR != "" && w.Links.PR != r.PR) {
 			finish(w, ledger.Escalated, ts, "INVALID_PR_LINK", &ledger.Verdict{Outcome: OutcomeNeedsHuman, Reason: "INVALID_PR_LINK"})
 			return

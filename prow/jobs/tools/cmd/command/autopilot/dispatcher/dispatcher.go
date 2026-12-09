@@ -305,6 +305,10 @@ func findOrphans(ctx context.Context, l Launcher, items map[string]*ledger.WorkI
 		if w.Claim != nil {
 			claimed[w.Claim.LaunchID] = true
 		}
+		// A dod gate's exec job goes with the dod job the claim holds.
+		if x := gateExecID(w); x != "" {
+			claimed[x] = true
+		}
 		// A triage run lives in w.Triage.Claim, not w.Claim.
 		if w.Triage != nil && w.Triage.Claim != nil {
 			claimed[w.Triage.Claim.LaunchID] = true
@@ -358,6 +362,12 @@ func abortInflight(ctx context.Context, items map[string]*ledger.WorkItem, l Lau
 		if err := l.Abort(ctx, w.Claim.LaunchID); err != nil {
 			problems = append(problems, fmt.Sprintf("abort %s for %s: %v", w.Claim.LaunchID, w.Key, err))
 			continue
+		}
+		if x := gateExecID(w); x != "" {
+			if err := l.Abort(ctx, x); err != nil {
+				problems = append(problems, fmt.Sprintf("abort %s for %s: %v", x, w.Key, err))
+				continue
+			}
 		}
 		finish(w, ledger.Escalated, ts, "ABORTED_BY_POLICY", &ledger.Verdict{Outcome: OutcomeNeedsHuman, Reason: "ABORTED_BY_POLICY"})
 	}
