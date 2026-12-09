@@ -84,7 +84,9 @@ func TestRenderTriageVariants(t *testing.T) {
 	sd.ServerDefault = false
 	assert.Contains(t, RenderTriage(sd), " not-worth-modelling\n", "the work name alone does not limit them")
 
-	assert.Contains(t, RenderTriage(pendingAt(triageKey, ledger.DecisionNotWorthModelling, "", false)), "wont_fix:product_decision")
+	nwm := RenderTriage(pendingAt(triageKey, ledger.DecisionNotWorthModelling, "", false))
+	assert.Contains(t, nwm, "wont_fix:product_decision`: the field needs no work")
+	assert.Contains(t, nwm, "To keep the field out of the CRD instead, reject")
 }
 
 func TestPlanTriage(t *testing.T) {
