@@ -111,10 +111,11 @@ spec:
          'secretProviderClass' in v.csi.volumeAttributes &&
          v.csi.volumeAttributes['secretProviderClass'] == (variables.sdkBump ? 'prow-secrets' : 'agent-secrets')) ||
         (variables.sdkBump && v.name == 'github-token-censor' && has(v.secret) &&
-         v.secret.secretName == 'prowjob-github-pat-token') ||
+         v.secret.secretName == 'prowjob-github-pat-token' &&
+         has(v.secret.defaultMode) && v.secret.defaultMode == 256) ||
         (variables.addField && has(v.emptyDir)) ||
         (variables.addField && has(v.hostPath) && v.hostPath.path in ['/lib/modules', '/sys/fs/cgroup']))
-    message: "volumes: the workflow's SecretProviderClass; for sdk-bump the PAT secret the sidecar censors; for add-field the kind-in-Docker emptyDirs and host paths"
+    message: "volumes: the workflow's SecretProviderClass; for sdk-bump the PAT secret the sidecar censors (mode 0400); for add-field the kind-in-Docker emptyDirs and host paths"
   - expression: >-
       request.operation != 'CREATE' || !has(object.spec.extra_refs) ||
       object.spec.extra_refs.all(r, r.org in ['aws-controllers-k8s', '${TEST_INFRA_ORG}'] &&

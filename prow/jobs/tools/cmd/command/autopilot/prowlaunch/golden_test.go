@@ -162,8 +162,9 @@ func TestBuildAddsTheDispatcherLabels(t *testing.T) {
 
 // TestSDKBumpMatchesThePeriodic: the sdk-bump job keeps what the
 // autopilot-sdk-bump periodic sets for a long run: Karpenter may not evict
-// it, its grace period, and the github-token-censor secret volume (Prow's
-// sidecar censors only secret volumes, not the CSI mount at /etc/github).
+// it, its grace period, and the github-token-censor secret volume, mode 0400
+// (Prow's sidecar censors only secret volumes, not the CSI mount at
+// /etc/github).
 // add-field stays exactly agent-plugin's job (its golden).
 func TestSDKBumpMatchesThePeriodic(t *testing.T) {
 	var bump, field ProwJob
@@ -176,7 +177,7 @@ func TestSDKBumpMatchesThePeriodic(t *testing.T) {
 	assert.Equal(t, "15m0s", field.Spec.DecorationConfig.GracePeriod)
 
 	pod := bump.Spec.PodSpec
-	assert.Contains(t, pod.Volumes, Volume{Name: "github-token-censor", Secret: &SecretVolumeSource{SecretName: "prowjob-github-pat-token"}})
+	assert.Contains(t, pod.Volumes, Volume{Name: "github-token-censor", Secret: &SecretVolumeSource{SecretName: "prowjob-github-pat-token", DefaultMode: int32Ptr(0o400)}})
 	assert.Contains(t, pod.Containers[0].VolumeMounts, VolumeMount{Name: "github-token-censor", MountPath: "/etc/github-censor", ReadOnly: true})
 	for _, v := range field.Spec.PodSpec.Volumes {
 		assert.Nil(t, v.Secret, v.Name)

@@ -200,7 +200,9 @@ func (c *Catalog) Build(cfg Config, req dispatcher.LaunchRequest) (*ProwJob, err
 		applyE2E(pod)
 	}
 	if w.pod.CensorSecret != "" {
-		pod.Volumes = append(pod.Volumes, Volume{Name: "github-token-censor", Secret: &SecretVolumeSource{SecretName: w.pod.CensorSecret}})
+		// 0400, as the periodic's: root (Prow's sidecar) reads it, a build
+		// step running as another user does not.
+		pod.Volumes = append(pod.Volumes, Volume{Name: "github-token-censor", Secret: &SecretVolumeSource{SecretName: w.pod.CensorSecret, DefaultMode: int32Ptr(0o400)}})
 		pod.Containers[0].VolumeMounts = append(pod.Containers[0].VolumeMounts,
 			VolumeMount{Name: "github-token-censor", MountPath: "/etc/github-censor", ReadOnly: true})
 	}
@@ -341,3 +343,5 @@ func sortedKeys[V any](m map[string]V) []string {
 }
 
 func boolPtr(b bool) *bool { return &b }
+
+func int32Ptr(i int32) *int32 { return &i }

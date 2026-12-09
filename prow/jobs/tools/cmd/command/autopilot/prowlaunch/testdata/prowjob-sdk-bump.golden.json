@@ -171,6 +171,7 @@
         {
           "name": "github-token-censor",
           "secret": {
+            "defaultMode": 256,
             "secretName": "prowjob-github-pat-token"
           }
         }
