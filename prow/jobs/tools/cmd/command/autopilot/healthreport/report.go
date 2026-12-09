@@ -378,7 +378,7 @@ func Render(items map[string]*ledger.WorkItem, pol *policy.Policy, polErr error,
 	p("# ACK Autopilot health report %s\n\n", day)
 	p("Window: %s to %s (UTC); 7-day figures from %s.\n", ts(r.day.From), ts(r.day.To), ts(r.week.From))
 	p("Generated from the ledger's history alone: the same ledger and date give the same report.\n")
-	p("Written once a day to `autopilot/reports/` (oncall reads it; delivering it is not automated yet).\n\n")
+	p("Written once a day to `autopilot/reports/` (the plan is for oncall to read it; delivering it is not automated yet).\n\n")
 	p("Not in this report, because the ledger records only what changed:\n\n")
 	p("- Whether and how often the Dispatcher ran: a day with no ticks reads like a quiet day. Liveness is the `RunSucceeded` metric's missing-data alarm (with ledger writes on, also the age of the last `autopilot: dispatcher tick` commit).\n")
 	p("- Tick problems (unreadable run status, launch and abort errors, an unreadable inventory) and shadow launches, which change no state: the job log's `problem` and `launch` lines, and the `TickProblems` and `RunsStarted` metrics.\n")
