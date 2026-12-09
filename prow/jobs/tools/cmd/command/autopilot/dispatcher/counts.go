@@ -71,7 +71,8 @@ func spent(before map[string]ledger.Usage, items map[string]*ledger.WorkItem) (t
 }
 
 // RunsOverdue counts the runs in flight past their deadline after a tick:
-// RUNNING items, GATING items waiting on a dod job, and triage runs. The
+// RUNNING items, GATING items waiting on a dod gate (its dod and dod-exec
+// jobs share the claim's deadline, so a gate counts once), and triage runs. The
 // reaper ends them once the grace has passed too; until then this is the
 // signal that one hangs.
 func RunsOverdue(items map[string]*ledger.WorkItem, now time.Time) int {
