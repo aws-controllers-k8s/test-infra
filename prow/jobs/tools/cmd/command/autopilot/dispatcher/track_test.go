@@ -126,7 +126,7 @@ func TestTrackMergeWhileGatingAbortsTheDodJob(t *testing.T) {
 	gh.prs[7] = p
 	trackPRs(context.Background(), ledgerOf(w), trackEnv(gh, l))
 	assert.Equal(t, ledger.Done, w.State)
-	assert.Equal(t, []string{dod}, l.aborted)
+	assert.Equal(t, []string{dod, execID(dod)}, l.aborted, "both gate jobs")
 	assert.Nil(t, w.Claim)
 	assert.Empty(t, w.Review.WouldMerge, "merged before any gate passed: no verdict to agree with")
 }
@@ -172,8 +172,9 @@ func TestTrackHeadMoveRegates(t *testing.T) {
 	items := ledgerOf(w)
 	trackPRs(context.Background(), items, trackEnv(gh, l))
 	assert.Equal(t, ledger.Gating, w.State)
-	require.Len(t, l.launched, 1)
+	require.Len(t, l.launched, 2)
 	assert.Equal(t, head2, l.launched[0].Args["head-sha"])
+	assert.Equal(t, head2, l.launched[1].Args["head-sha"])
 	assert.Equal(t, 1, w.Review.HumanCommits)
 	assert.True(t, w.Review.PinnedHumanMerge)
 	assert.Equal(t, 2, w.Gate.Gates)
@@ -388,8 +389,10 @@ func TestTrackMarksReadyAgainAfterANewGate(t *testing.T) {
 	trackPRs(context.Background(), items, e)
 	require.Equal(t, ledger.Gating, w.State)
 	id := w.Claim.LaunchID
-	l.statuses[id] = Status{Phase: PhaseFinished, Job: JobSucceeded}
-	l.verdicts[id] = reVerdict(t, verdictFor(t, w, dod.StatusPass, ""), func(v *dod.Verdict) { v.Subject.HeadSHA = head2 })
+	passGateJobs(t, l, w)
+	l.verdicts[id] = reVerdict(t, l.verdicts[id], func(v *dod.Verdict) {
+		v.Subject.HeadSHA, v.DelegatedRef = head2, execID(id)+"@"+head2
+	})
 	l.sigs[id] = signFor(t, l.verdicts[id])
 	assert.Empty(t, gate(context.Background(), items, e))
 	assert.Equal(t, ledger.HumanReview, w.State)
@@ -461,7 +464,7 @@ func TestTrackBotPushRegatesWithoutPinning(t *testing.T) {
 	items := ledgerOf(w)
 	trackPRs(context.Background(), items, trackEnv(gh, l))
 	assert.Equal(t, ledger.Gating, w.State)
-	require.Len(t, l.launched, 1)
+	require.Len(t, l.launched, 2)
 	assert.False(t, w.Review.PinnedHumanMerge)
 	assert.Equal(t, ledger.WouldMergeYes, w.Review.WouldMerge)
 	assertLints(t, items)

@@ -42,6 +42,15 @@ func reviewedItem(key string) *WorkItem {
 	return w
 }
 
+// dodGate makes w's gate a dod pair, d1 and the exec job with suffix x
+// ("-x1" is the gate's own).
+func dodGate(w *WorkItem, x string) {
+	d := strings.Replace(w.Gate.LaunchID, "-r1", "-d1", 1)
+	w.Links.ProwJobs = append(w.Links.ProwJobs, d, strings.Replace(d, "-d1", x, 1))
+	w.Gate.Source, w.Gate.LaunchID = GateSourceDod, d
+	w.Gate.ExecLaunchID = strings.Replace(d, "-d1", x, 1)
+}
+
 func TestReviewRoundTripAndLintClean(t *testing.T) {
 	root := t.TempDir()
 	w := reviewedItem("sdk-bump|s3|*|v1")
@@ -51,6 +60,16 @@ func TestReviewRoundTripAndLintClean(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, w, got[w.Key])
 	assert.Empty(t, Lint(root))
+
+	dodGate(w, "-x1")
+	w.Gate.Exec = GateExecSucceeded
+	require.NoError(t, Save(root, map[string]*WorkItem{w.Key: w}))
+	got, err = Load(root)
+	require.NoError(t, err)
+	assert.Equal(t, w, got[w.Key])
+	assert.Empty(t, Lint(root), "a dod pair's gate")
+	assert.Equal(t, w.Gate.LaunchID, DodIDOfExec(w.Gate.ExecLaunchID))
+	assert.Empty(t, DodIDOfExec(w.Gate.LaunchID))
 }
 
 func TestLintReviewRules(t *testing.T) {
@@ -78,6 +97,20 @@ func TestLintReviewRules(t *testing.T) {
 		"pinned and yes": {func(w *WorkItem) { w.Review.PinnedHumanMerge = true }, "pinned to human-merge"},
 		"merge sha":      {func(w *WorkItem) { w.Review.MergeSHA = "x" }, "merge_sha"},
 		"review ts":      {func(w *WorkItem) { w.Review.MergedAt = "2026-11-11" }, "merged_at"},
+		"exec on an sdk-bump gate": {func(w *WorkItem) {
+			w.Gate.ExecLaunchID = strings.Replace(w.Gate.LaunchID, "-r1", "-x1", 1)
+			w.Links.ProwJobs = append(w.Links.ProwJobs, w.Gate.ExecLaunchID)
+		}, "gate exec_launch_id"},
+		"exec of another gate": {func(w *WorkItem) { dodGate(w, "-x2") }, "gate exec_launch_id"},
+		"exec not in links": {func(w *WorkItem) {
+			dodGate(w, "-x1")
+			w.Links.ProwJobs = w.Links.ProwJobs[:2]
+		}, "gate exec_launch_id"},
+		"bad exec state": {func(w *WorkItem) {
+			dodGate(w, "-x1")
+			w.Gate.Exec = "maybe"
+		}, `gate exec "maybe"`},
+		"exec state with no job": {func(w *WorkItem) { w.Gate.Exec = GateExecSucceeded }, "needs an exec_launch_id"},
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {

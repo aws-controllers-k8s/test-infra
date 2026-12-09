@@ -14,10 +14,12 @@
 package dispatcher
 
 import (
+	"cmp"
 	"context"
 	"crypto/ed25519"
 	"errors"
 	"fmt"
+	"maps"
 	"regexp"
 	"slices"
 	"strconv"
@@ -29,17 +31,24 @@ import (
 	"github.com/aws-controllers-k8s/test-infra/prow/jobs/tools/cmd/command/autopilot/policy"
 )
 
-// dodWorkflow is the Dispatcher's own gate job (prowlaunch Allowed): ack-dod
-// on a PR head, in a pod with no secrets.
-const dodWorkflow = "dod"
+// dodWorkflow and dodExecWorkflow are the Dispatcher's own gate, two jobs on
+// one PR head (prowlaunch Allowed). dod runs the static checks, which read
+// only git objects, and signs its verdict; it runs no PR code. dod-exec runs
+// build and regen-clean, the PR's code, on the build cluster and holds
+// nothing: only its ProwJob's state, which Prow writes, counts. The claim
+// holds the dod job; the gate records the exec job (Gate.ExecLaunchID).
+const (
+	dodWorkflow     = "dod"
+	dodExecWorkflow = "dod-exec"
+)
 
-// dodTimeout bounds an autopilot-dod job (the presubmit job takes 30-90 minutes).
+// dodTimeout bounds each gate job (a full dod run takes 30-90 minutes).
 const dodTimeout = 2 * time.Hour
 
 // GateTimeout bounds GATING and RETRY_ENV (timeout ladder: gates
 // 24h), measured from the last move into either; then the item escalates
-// GATE_STALLED. The clock stops while a switch holds the
-// gate and starts again on the first tick after.
+// GATE_STALLED. The clock stops while a switch holds the gate and starts
+// again on the first tick after.
 const GateTimeout = 24 * time.Hour
 
 // LabelBlockedServerDefault and ContextServerDefault are sdk-bump's merge
@@ -52,11 +61,18 @@ const (
 )
 
 // envSignatures are dod reasons that say the environment failed, not the
-// change (sdkbump envReasons). BUILD_SANDBOX_FAILED is a
-// dod pod that could not sandbox the build: it retries,
-// then escalates, and never passes.
+// change (sdkbump envReasons). BUILD_SANDBOX_FAILED is a pod that could not
+// sandbox the build: it retries, then escalates, and never passes. Only
+// sdk-bump's in-process verdict can still carry the regen and sandbox ones:
+// the dod gate's static verdict delegates those checks, and the exec job's
+// failure says nothing about why.
 var envSignatures = map[string]bool{"REGEN_FAILED": true, "REGEN_SETUP_FAILED": true, "CRD_COMPAT_RUN_FAILED": true,
 	"BUILD_SANDBOX_FAILED": true}
+
+// staticEnvSignatures are also environment failures in the dod gate's static
+// verdict: SDK_MODEL_MISSING there is a model fetch that failed (the network
+// or GitHub), since the static job fetches the SDK model as data.
+var staticEnvSignatures = map[string]bool{"SDK_MODEL_MISSING": true}
 
 // prEnv is what the PR steps (gate, trackPRs) share in one tick.
 type prEnv struct {
@@ -78,17 +94,19 @@ type prEnv struct {
 	grace time.Duration
 	now   time.Time
 	ts    string
-	// launched, when set, collects the dod launches.
+	// launched, when set, collects the gate launches (both jobs of each).
 	launched *[]Launch
 }
 
 // gate runs GATING for every item in GATING or RETRY_ENV:
 // it reads the verdict for the PR head (sdk-bump's own, which can only fail
-// the gate or launch a dod job, or an autopilot-dod job's it launches), checks it with dod.VerifyWith against the head through
-// the GitHub API, and moves the item to PR_READY -> HUMAN_REVIEW, RETRY_ENV
-// (which waits out a back-off before the next dod job), back to QUEUED
-// (attempt+1) or ESCALATED. It returns one problem per item it
-// could not read; those items stay as they are.
+// the gate or launch the dod gate, or the signed static verdict of the dod
+// gate it launches), checks it with dod.VerifyWith against the head through
+// the GitHub API and, for the dod gate, reads its exec job's ProwJob state.
+// It moves the item to PR_READY -> HUMAN_REVIEW, RETRY_ENV (which waits out a
+// back-off before the next gate), back to QUEUED (attempt+1) or ESCALATED. It
+// returns one problem per item it could not read; those items stay as they
+// are.
 func gate(ctx context.Context, items map[string]*ledger.WorkItem, e prEnv) []string {
 	var problems []string
 	for _, k := range sortedKeys(items) {
@@ -158,7 +176,7 @@ func gateOne(ctx context.Context, w *ledger.WorkItem, e prEnv) error {
 		return nil
 	}
 	if w.State == ledger.RetryEnv {
-		// The verdict comes from a dod job on the head, once the back-off
+		// The verdict comes from a dod gate on the head, once the back-off
 		// after the environment failure has passed.
 		if !envRetryDue(w, e.now) {
 			return nil
@@ -167,29 +185,36 @@ func gateOne(ctx context.Context, w *ledger.WorkItem, e prEnv) error {
 	}
 	if w.Claim == nil || (w.Claim.Workflow != dodWorkflow && w.Claim.Workflow != "sdk-bump") {
 		// An add-field/add-resource run that just opened its PR: the
-		// verdict comes from a dod job on the head.
+		// verdict comes from a dod gate on the head.
 		return launchGate(ctx, w, pr, e, "")
 	}
 	if w.Claim.Workflow == dodWorkflow {
+		if w.Gate != nil && w.Gate.HeadSHA != "" && w.Gate.HeadSHA != pr.HeadSHA {
+			// The head moved while the gate ran: neither job says anything
+			// about the new head. Both stop, and the new head gates with no
+			// env retry charged.
+			abortClaim(ctx, w, e)
+			return launchGate(ctx, w, pr, e, "GATE_HEAD_MOVED")
+		}
+		if w.Gate == nil || DodIDOfExec(w.Gate.ExecLaunchID) != w.Claim.LaunchID {
+			// A dod job with no exec job of its own can never pass: gate the
+			// head again as a pair.
+			abortClaim(ctx, w, e)
+			return launchGate(ctx, w, pr, e, "GATE_EXEC_MISSING")
+		}
 		st, err := e.l.Status(ctx, w.Claim.LaunchID)
 		if err != nil {
 			return err
 		}
-		if st.Phase == PhaseFinished && w.Gate != nil && w.Gate.HeadSHA != "" && w.Gate.HeadSHA != pr.HeadSHA {
-			// The head moved while the dod job ran: whatever it left (no
-			// verdict, exit 2) says nothing about the new head, which gates
-			// with no env retry charged.
-			return launchGate(ctx, w, pr, e, "GATE_HEAD_MOVED")
-		}
+		// dod exits 3 (pending) when the static checks pass, which Prow
+		// records as failure: a finished job's verdict decides, not its state.
 		switch {
 		case st.Phase == PhaseFinished && (st.Job == JobAborted || st.Job == JobErrored):
 			return envRetry(ctx, w, pr, e, "GATE_JOB_"+strings.ToUpper(string(st.Job)))
 		case st.Phase == PhaseFinished:
 		case overdue(w.Claim, e.grace, e.now):
-			if !e.l.Shadow() {
-				if err := e.l.Abort(ctx, w.Claim.LaunchID); err != nil {
-					return err
-				}
+			if err := abortGate(ctx, w, e); err != nil {
+				return err
 			}
 			return envRetry(ctx, w, pr, e, "GATE_OVERDUE")
 		default:
@@ -204,7 +229,7 @@ func gateOne(ctx context.Context, w *ledger.WorkItem, e prEnv) error {
 		return err
 	}
 	if w.Claim.Workflow == dodWorkflow {
-		// Presubmits running PR code can write the logs
+		// Presubmits and the exec job run PR code and can write the logs
 		// bucket, so a dod verdict counts only with a valid signature from
 		// autopilot-dod-signing-key. sdk-bump's is bound to the trailer.
 		if len(e.dodKey) == 0 {
@@ -271,28 +296,107 @@ func gateOne(ctx context.Context, w *ledger.WorkItem, e prEnv) error {
 		return nil
 	}
 	if w.Claim.Workflow == "sdk-bump" && v.Verdict == dod.StatusPass {
-		// sdk-bump's in-pod verdict is advice: its pod builds
-		// code nobody reviewed for this run, so only the Dispatcher's own
-		// signed dod job on the head may pass the gate. A failing one still
-		// stops the PR here.
+		// sdk-bump's in-pod verdict is advice: its pod builds code nobody
+		// reviewed for this run, so only the Dispatcher's own dod gate on the
+		// head (the signed static verdict and its exec job) may pass. A
+		// failing one still stops the PR here.
 		return launchGate(ctx, w, pr, e, "GATE_SDK_BUMP_ADVISORY")
 	}
+	if w.Claim.Workflow == dodWorkflow && v.Verdict != dod.StatusFail {
+		return gateExec(ctx, w, pr, e, v, want)
+	}
+	// A failed verdict (for the dod gate, the static checks) is the PR's
+	// answer, whatever the exec job does: each way out below stops it.
 	recordGate(w, pr, v, want, e.ts)
 	switch {
 	case v.Verdict == dod.StatusPass:
 		return passGate(ctx, w, pr, e, needsJudgement(v))
 	case v.ReclassifyTo != "":
+		abortClaim(ctx, w, e)
 		reason := "GATE_RECLASSIFY_" + strings.ToUpper(strings.ReplaceAll(v.ReclassifyTo, "-", "_"))
 		finish(w, ledger.Escalated, e.ts, cleanReason(reason, "GATE_RECLASSIFY"), &ledger.Verdict{Outcome: OutcomeNeedsHuman, Reason: cleanReason(reason, "GATE_RECLASSIFY")})
-	case allEnvReasons(v.Reasons):
+	case allEnvReasons(v.Reasons, v.CheckSet == dod.CheckSetStatic):
 		return envRetry(ctx, w, pr, e, "GATE_ENV")
 	case w.Review != nil && w.Review.PinnedHumanMerge:
 		// A person has changed the PR: a new run would overwrite it.
+		abortClaim(ctx, w, e)
 		finish(w, ledger.Escalated, e.ts, "GATE_FAILED_AFTER_REVIEW", &ledger.Verdict{Outcome: OutcomeNeedsHuman, Reason: "GATE_FAILED_AFTER_REVIEW"})
 	default:
+		abortClaim(ctx, w, e)
 		retry(w, "GATE_FAILED", e.ts)
 	}
 	return nil
+}
+
+// gateExec decides the dod gate once its static verdict is signed, verified
+// and not a failure. The gate passes only with a pending static verdict that
+// delegates exactly dod.ExecChecks to this gate's own exec job on this head
+// (delegated_ref <exec launch id>@<head>), and that exec job's ProwJob
+// succeeded. A signed verdict that ran the exec checks itself (pass) or
+// names another exec job never passes: the signing job must not run PR
+// code, and a verdict copied from another gate must not vouch for this one.
+// An exec job that failed is the PR's own failure (it ran the PR's build and
+// regeneration; its result file cannot say why, and nothing reads it); one
+// that was aborted, errored or overran is the environment's.
+func gateExec(ctx context.Context, w *ledger.WorkItem, pr PR, e prEnv, v *dod.Verdict, digest string) error {
+	xid := w.Gate.ExecLaunchID
+	if v.Verdict != dod.StatusPending || v.CheckSet != dod.CheckSetStatic || !slices.Equal(v.Delegated, sortedExecChecks()) {
+		abortClaim(ctx, w, e)
+		finish(w, ledger.Escalated, e.ts, "GATE_VERDICT_NOT_DELEGATED", &ledger.Verdict{Outcome: OutcomeNeedsHuman, Reason: "GATE_VERDICT_NOT_DELEGATED"})
+		return nil
+	}
+	if v.DelegatedRef != xid+"@"+pr.HeadSHA {
+		abortClaim(ctx, w, e)
+		finish(w, ledger.Escalated, e.ts, "GATE_DELEGATED_REF_MISMATCH", &ledger.Verdict{Outcome: OutcomeNeedsHuman, Reason: "GATE_DELEGATED_REF_MISMATCH"})
+		return nil
+	}
+	xs, err := e.l.Status(ctx, xid)
+	if err != nil {
+		return err
+	}
+	switch {
+	case xs.Phase == PhaseFinished && xs.Job == JobSucceeded:
+		recordGate(w, pr, v, digest, e.ts)
+		w.Gate.Verdict, w.Gate.Exec = ledger.GatePass, ledger.GateExecSucceeded
+		return passGate(ctx, w, pr, e, needsJudgement(v))
+	case xs.Phase == PhaseFinished && xs.Job == JobFailed:
+		recordGate(w, pr, v, digest, e.ts)
+		w.Gate.Verdict, w.Gate.Exec = ledger.GateFail, ledger.GateExecFailed
+		w.Gate.Reasons = []string{ReasonExecFailed}
+		if w.Review != nil && w.Review.PinnedHumanMerge {
+			finish(w, ledger.Escalated, e.ts, "GATE_EXEC_FAILED_AFTER_REVIEW", &ledger.Verdict{Outcome: OutcomeNeedsHuman, Reason: "GATE_EXEC_FAILED_AFTER_REVIEW"})
+			return nil
+		}
+		retry(w, "GATE_EXEC_FAILED", e.ts)
+		return nil
+	case xs.Phase == PhaseFinished:
+		// Aborted, errored, or a launcher that cannot say: Prow did not run
+		// the PR's checks to an end.
+		job := cmp.Or(string(xs.Job), "unknown")
+		w.Gate.Exec = map[JobState]string{JobAborted: ledger.GateExecAborted, JobErrored: ledger.GateExecErrored}[xs.Job]
+		return envRetry(ctx, w, pr, e, "GATE_EXEC_JOB_"+strings.ToUpper(job))
+	case overdue(w.Claim, e.grace, e.now):
+		if err := abortGate(ctx, w, e); err != nil {
+			return err
+		}
+		return envRetry(ctx, w, pr, e, "GATE_OVERDUE")
+	default:
+		// Pending, running, or no job yet (unknown): wait, up to the
+		// claim's deadline and grace.
+		return nil
+	}
+}
+
+// ReasonExecFailed is the gate reason a failed exec job records: one of
+// the exec checks (build, regen-clean) failed on the PR's code, or the job
+// gave no result. The exec result in its artifacts says which, for people.
+const ReasonExecFailed = "dod-exec:EXEC_JOB_FAILED"
+
+// sortedExecChecks is dod.ExecChecks in a verdict's delegated order.
+func sortedExecChecks() []string {
+	c := slices.Clone(dod.ExecChecks)
+	slices.Sort(c)
+	return c
 }
 
 // gateStalled reports whether the item has been in GATING or RETRY_ENV for
@@ -314,9 +418,12 @@ func gateStalled(w *ledger.WorkItem, now time.Time) bool {
 	return now.Sub(since) > GateTimeout
 }
 
-// launchGate starts an autopilot-dod job on the PR head and moves the item to
-// GATING holding it. reason, when set, is why the item re-gates. With a
-// shadow launcher nothing changes: the item waits where it is.
+// launchGate starts the dod gate on the PR head, its dod job and its
+// dod-exec job together, and moves the item to GATING holding the dod job.
+// Both ids come from nextDodID (d<n> and x<n>), so a tick whose ledger push
+// was lost asks for the same pair and the launcher adopts it. reason, when
+// set, is why the item re-gates. With a shadow launcher nothing changes: the
+// item waits where it is.
 func launchGate(ctx context.Context, w *ledger.WorkItem, pr PR, e prEnv, reason string) error {
 	if gateHeld(w, e.sw) {
 		return nil // waits, like any launch; gate stops the stall clock
@@ -326,26 +433,50 @@ func launchGate(ctx context.Context, w *ledger.WorkItem, pr PR, e prEnv, reason 
 		finish(w, ledger.Escalated, e.ts, "GATE_RUNS_EXHAUSTED", &ledger.Verdict{Outcome: OutcomeNeedsHuman, Reason: "GATE_RUNS_EXHAUSTED"})
 		return nil
 	}
-	req := LaunchRequest{LaunchID: id, Workflow: dodWorkflow, Timeout: dodTimeout, Args: map[string]string{
+	xid := execID(id)
+	args := map[string]string{
 		"service": w.Service, "pr": strconv.Itoa(pr.Number), "head-sha": pr.HeadSHA, "base-sha": pr.BaseSHA,
 		"pr-author": pr.Author, "work-item": w.KeyHash, "change-class": w.ChangeClass,
-	}}
-	if err := e.l.Launch(ctx, req); errors.Is(err, ErrLaunchIDTaken) {
-		// A job from a tick whose ledger push was lost holds the id, made
-		// for another head: burn the id, so the next tick asks for the next.
-		w.Links.ProwJobs = append(w.Links.ProwJobs, id)
-		return err
-	} else if errors.Is(err, ErrLaunchInvalid) && !e.l.Shadow() {
-		// The same request fails the same way every tick (#1233): a person
-		// looks at the item instead.
-		abortClaim(ctx, w, e)
-		finish(w, ledger.Escalated, e.ts, ReasonInvalidLaunchArgs, &ledger.Verdict{Outcome: OutcomeNeedsHuman, Reason: ReasonInvalidLaunchArgs})
-		return fmt.Errorf("%w; escalated %s", err, ReasonInvalidLaunchArgs)
-	} else if err != nil {
+	}
+	static := maps.Clone(args)
+	static["delegated-ref"] = xid + "@" + pr.HeadSHA
+	reqs := []LaunchRequest{
+		{LaunchID: id, Workflow: dodWorkflow, Timeout: dodTimeout, Args: static},
+		{LaunchID: xid, Workflow: dodExecWorkflow, Timeout: dodTimeout, Args: args},
+	}
+	for i, req := range reqs {
+		err := e.l.Launch(ctx, req)
+		if err == nil {
+			continue
+		}
+		// Another error leaves a dod job this call started running: the
+		// next tick asks for the same pair and adopts it.
+		stopStarted := func() {
+			if i > 0 && !e.l.Shadow() {
+				_ = e.l.Abort(ctx, id)
+			}
+		}
+		if errors.Is(err, ErrLaunchIDTaken) {
+			// A job from a tick whose ledger push was lost holds an id, made
+			// for another head: burn the pair, so the next tick asks for the
+			// next one, and stop the half this call started.
+			stopStarted()
+			w.Links.ProwJobs = append(w.Links.ProwJobs, id, xid)
+			return err
+		} else if errors.Is(err, ErrLaunchInvalid) && !e.l.Shadow() {
+			// The same request fails the same way every tick (#1233): a person
+			// looks at the item instead.
+			stopStarted()
+			abortClaim(ctx, w, e)
+			finish(w, ledger.Escalated, e.ts, ReasonInvalidLaunchArgs, &ledger.Verdict{Outcome: OutcomeNeedsHuman, Reason: ReasonInvalidLaunchArgs})
+			return fmt.Errorf("%w; escalated %s", err, ReasonInvalidLaunchArgs)
+		}
 		return err
 	}
 	if e.launched != nil {
-		*e.launched = append(*e.launched, Launch{Key: w.Key, KeyHash: w.KeyHash, Workflow: dodWorkflow, LaunchID: id, Shadow: e.l.Shadow()})
+		for _, req := range reqs {
+			*e.launched = append(*e.launched, Launch{Key: w.Key, KeyHash: w.KeyHash, Workflow: req.Workflow, LaunchID: req.LaunchID, Shadow: e.l.Shadow()})
+		}
 	}
 	if e.l.Shadow() {
 		return nil
@@ -360,14 +491,14 @@ func launchGate(ctx context.Context, w *ledger.WorkItem, pr PR, e prEnv, reason 
 	if w.State == ledger.RetryEnv && rounds == 0 {
 		retries++
 	}
-	w.Gate = &ledger.Gate{Source: ledger.GateSourceDod, LaunchID: id, HeadSHA: pr.HeadSHA, BaseSHA: pr.BaseSHA,
+	w.Gate = &ledger.Gate{Source: ledger.GateSourceDod, LaunchID: id, ExecLaunchID: xid, HeadSHA: pr.HeadSHA, BaseSHA: pr.BaseSHA,
 		EnvRetries: retries, EnvRounds: rounds, Gates: gates + 1, TS: e.ts}
 	clearReady(w)
 	if w.Attempts == nil {
 		w.Attempts = &ledger.Attempts{Runs: 0, MaxRuns: 1}
 	}
 	w.Claim = &ledger.Claim{LaunchID: id, Workflow: dodWorkflow, TS: e.ts, Deadline: e.now.Add(dodTimeout).UTC().Format(time.RFC3339)}
-	w.Links.ProwJobs = append(w.Links.ProwJobs, id)
+	w.Links.ProwJobs = append(w.Links.ProwJobs, id, xid)
 	if reason == "" {
 		reason = id
 	} else {
@@ -377,18 +508,19 @@ func launchGate(ctx context.Context, w *ledger.WorkItem, pr PR, e prEnv, reason 
 	return nil
 }
 
-// gateEnvBackoff is the wait before each dod job after a head's
+// gateEnvBackoff is the wait before each dod gate after a head's
 // MaxEnvRetries are used up (infraRetry's 1d/3d/7d, applied to the gate
 // only: the agent's work is not in question, so it is not rerun).
 var gateEnvBackoff = []time.Duration{24 * time.Hour, 72 * time.Hour, 168 * time.Hour}
 
 // envRetry is GATING -> RETRY_ENV: no attempt is charged and
-// the agent does not run again; only the dod job is relaunched, after a
-// back-off (envWait). A head gets ledger.MaxEnvRetries short ones (1h, 4h),
+// the agent does not run again; only the gate is relaunched, after a
+// back-off (envWait), and whatever is left of this one is stopped. A head gets ledger.MaxEnvRetries short ones (1h, 4h),
 // then ledger.MaxEnvRounds long ones (1d, 3d, 7d), then it escalates
 // GATE_ENV_EXHAUSTED. A PR a person has changed escalates once the short
 // ones are used up, as before.
 func envRetry(ctx context.Context, w *ledger.WorkItem, pr PR, e prEnv, reason string) error {
+	abortClaim(ctx, w, e)
 	used, rounds := 0, 0
 	if w.Gate != nil && w.Gate.HeadSHA == pr.HeadSHA {
 		used, rounds = w.Gate.EnvRetries, w.Gate.EnvRounds
@@ -544,7 +676,7 @@ func recordGate(w *ledger.WorkItem, pr PR, v *dod.Verdict, digest, ts string) {
 	g := w.Gate
 	if g == nil || g.LaunchID != w.Claim.LaunchID {
 		// sdk-bump's in-process gate, which only ever records a failure (a
-		// pass launches a dod job): the first gate of the PR.
+		// pass launches the dod gate): the first gate of the PR.
 		g = &ledger.Gate{Source: ledger.GateSourceSDKBump, LaunchID: w.Claim.LaunchID, Gates: 1}
 		if w.Gate != nil {
 			g.Gates = w.Gate.Gates + 1
@@ -575,11 +707,31 @@ func readVerdict(ctx context.Context, l Launcher, id string) (verdict, signature
 	return vr.Verdict(ctx, id)
 }
 
-// abortClaim stops the item's gate job, if any; best effort.
+// abortClaim stops the item's gate jobs, if any; best effort.
 func abortClaim(ctx context.Context, w *ledger.WorkItem, e prEnv) {
-	if w.Claim != nil && w.Claim.Workflow == dodWorkflow && !e.l.Shadow() {
-		_ = e.l.Abort(ctx, w.Claim.LaunchID)
+	_ = abortGate(ctx, w, e)
+}
+
+// abortGate stops the item's gate jobs, the dod job its claim holds and that
+// gate's exec job, and returns the first error. Aborting a finished job
+// changes nothing.
+func abortGate(ctx context.Context, w *ledger.WorkItem, e prEnv) error {
+	if w.Claim == nil || w.Claim.Workflow != dodWorkflow || e.l.Shadow() {
+		return nil
 	}
+	err := e.l.Abort(ctx, w.Claim.LaunchID)
+	if x := gateExecID(w); x != "" {
+		err = errors.Join(err, e.l.Abort(ctx, x))
+	}
+	return err
+}
+
+// gateExecID is the exec job of the dod gate w's claim holds, or "".
+func gateExecID(w *ledger.WorkItem) string {
+	if w.Claim == nil || w.Claim.Workflow != dodWorkflow || w.Gate == nil || DodIDOfExec(w.Gate.ExecLaunchID) != w.Claim.LaunchID {
+		return ""
+	}
+	return w.Gate.ExecLaunchID
 }
 
 // judgementSignatures are non-failing findings that leave a person a
@@ -607,13 +759,14 @@ func pinnedRevision(rev string) bool {
 }
 
 // allEnvReasons: every reason ("<check>:<signature>") is an environment one.
-func allEnvReasons(reasons []string) bool {
+// static adds staticEnvSignatures, for the dod gate's static verdict.
+func allEnvReasons(reasons []string, static bool) bool {
 	if len(reasons) == 0 {
 		return false
 	}
 	for _, r := range reasons {
 		_, sig, _ := strings.Cut(r, ":")
-		if !envSignatures[sig] {
+		if !envSignatures[sig] && !(static && staticEnvSignatures[sig]) {
 			return false
 		}
 	}
@@ -621,7 +774,8 @@ func allEnvReasons(reasons []string) bool {
 }
 
 // nextDodID names the item's next dod job: autopilot-<hash>-g<gen>-d<n>,
-// one past the ids links.prowjobs holds (burned ones included).
+// one past the d<n> ids links.prowjobs holds (burned ones included). Its
+// exec job is execID of it.
 func nextDodID(w *ledger.WorkItem) (string, bool) {
 	prefix := fmt.Sprintf("autopilot-%s-g%d-d", strings.TrimPrefix(ledger.KeyHash(w.Key), "sha256:"), w.Generation)
 	n := 1
@@ -635,6 +789,15 @@ func nextDodID(w *ledger.WorkItem) (string, bool) {
 	}
 	return prefix + strconv.Itoa(n), true
 }
+
+// execID is the dod-exec job of dod job id: x<n> for d<n>.
+func execID(id string) string {
+	i := strings.LastIndex(id, "-d")
+	return id[:i] + "-x" + id[i+2:]
+}
+
+// DodIDOfExec is ledger.DodIDOfExec.
+func DodIDOfExec(id string) string { return ledger.DodIDOfExec(id) }
 
 // laneBranch is the head branch the lane's PR for w comes from: sdk-bump's
 // autopilot/<svc>/sdk-bump (sdkbump.Branch), or prow-job.sh's

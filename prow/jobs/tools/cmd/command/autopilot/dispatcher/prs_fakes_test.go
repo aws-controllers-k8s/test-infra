@@ -17,6 +17,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -176,8 +177,22 @@ func openPR(w *ledger.WorkItem, author string) PR {
 // verdictFor is a canonical verdict for w at head1 (tree1), one dod's
 // decide could have written (dod.Consistent): reasons are
 // "<check>:<signature>" failing findings, and reclassify is asked by the
-// first failing check. status must be what the checks give.
+// first failing check. status must be what the checks give. It is an all
+// verdict, as sdk-bump's in-process gate writes.
 func verdictFor(t *testing.T, w *ledger.WorkItem, status dod.Status, reclassify string, reasons ...string) []byte {
+	t.Helper()
+	return buildVerdict(t, w, status, reclassify, "", reasons...)
+}
+
+// staticVerdictFor is verdictFor for the dod gate's static job: ExecChecks
+// delegated to execID at head1, so a verdict whose checks pass is pending.
+func staticVerdictFor(t *testing.T, w *ledger.WorkItem, status dod.Status, execID, reclassify string, reasons ...string) []byte {
+	t.Helper()
+	require.NotEmpty(t, execID)
+	return buildVerdict(t, w, status, reclassify, execID+"@"+head1, reasons...)
+}
+
+func buildVerdict(t *testing.T, w *ledger.WorkItem, status dod.Status, reclassify, delegatedRef string, reasons ...string) []byte {
 	t.Helper()
 	fails := map[string][]string{}
 	for _, r := range reasons {
@@ -187,6 +202,10 @@ func verdictFor(t *testing.T, w *ledger.WorkItem, status dod.Status, reclassify 
 	}
 	var checks []dod.Check
 	for _, id := range dod.CheckOrder {
+		if delegatedRef != "" && slices.Contains(dod.ExecChecks, id) {
+			checks = append(checks, dod.DelegatedCheck(id))
+			continue
+		}
 		var fs []dod.Finding
 		for _, sig := range fails[id] {
 			fs = append(fs, dod.Finding{Signature: sig, Fails: true})
@@ -204,6 +223,7 @@ func verdictFor(t *testing.T, w *ledger.WorkItem, status dod.Status, reclassify 
 	}
 	v := dod.Decide(w.ChangeClass, true, checks)
 	require.Equal(t, status, v.Verdict, "the checks give another verdict")
+	v.DelegatedRef = delegatedRef
 	v.Tool = dod.Tool{Name: dod.ToolName, Revision: "0123456789abcdef0123456789abcdef01234567"}
 	v.Subject = dod.Subject{Repo: w.Repo, Service: w.Service, BaseSHA: base1, HeadSHA: head1, HeadTree: tree1}
 	v.Inputs = dod.Inputs{ChangeClass: w.ChangeClass, WorkItem: w.KeyHash}
@@ -211,6 +231,43 @@ func verdictFor(t *testing.T, w *ledger.WorkItem, status dod.Status, reclassify 
 	b, err := dod.Marshal(&v)
 	require.NoError(t, err)
 	return b
+}
+
+// finishGate ends w's dod gate (the pair its claim and gate name): the dod
+// job finished (dod exits 3 on pending, a Prow failure) with a signed static
+// verdict of status, and the exec job ended as exec ("" leaves it alone).
+func finishGate(t *testing.T, l gateLauncher, w *ledger.WorkItem, status dod.Status, exec JobState, reasons ...string) {
+	t.Helper()
+	require.NotNil(t, w.Claim)
+	require.Equal(t, dodWorkflow, w.Claim.Workflow)
+	require.NotNil(t, w.Gate)
+	d, x := w.Claim.LaunchID, w.Gate.ExecLaunchID
+	require.Equal(t, execID(d), x)
+	l.statuses[d] = Status{Phase: PhaseFinished, Job: JobFailed}
+	l.verdicts[d] = staticVerdictFor(t, w, status, x, "", reasons...)
+	l.sigs[d] = signFor(t, l.verdicts[d])
+	if exec != "" {
+		l.statuses[x] = Status{Phase: PhaseFinished, Job: exec}
+	}
+}
+
+// passGateJobs is finishGate with a pending static verdict and an exec job
+// that succeeded: a gate that passes.
+func passGateJobs(t *testing.T, l gateLauncher, w *ledger.WorkItem) {
+	t.Helper()
+	finishGate(t, l, w, dod.StatusPending, JobSucceeded)
+}
+
+// dodLaunches are the dod jobs among l's launches (each comes with its
+// dod-exec job).
+func dodLaunches(l *fakeLauncher) []LaunchRequest {
+	var out []LaunchRequest
+	for _, r := range l.launched {
+		if r.Workflow == dodWorkflow {
+			out = append(out, r)
+		}
+	}
+	return out
 }
 
 // reVerdict returns verdict b with edit applied, re-marshalled.

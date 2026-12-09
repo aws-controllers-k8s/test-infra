@@ -17,6 +17,7 @@ import (
 	"fmt"
 	"regexp"
 	"slices"
+	"strings"
 )
 
 // Gate sources: where the verdict of a GATING pass came from.
@@ -24,9 +25,19 @@ const (
 	// GateSourceSDKBump: the sdk-bump run's own in-process ack-dod verdict
 	// (its pod runs no LLM).
 	GateSourceSDKBump = "sdk-bump"
-	// GateSourceDod: an autopilot-dod job the Dispatcher launched on the PR
-	// head, in a pod with no secrets (add-field, add-resource, re-gates).
+	// GateSourceDod: the gate pair the Dispatcher launched on the PR head
+	// (add-field, add-resource, re-gates): autopilot-dod's signed static
+	// verdict and the state of its autopilot-dod-exec job.
 	GateSourceDod = "dod"
+)
+
+// Exec job states a dod gate records (Gate.Exec): how its autopilot-dod-exec
+// ProwJob ended, as Prow wrote it.
+const (
+	GateExecSucceeded = "succeeded"
+	GateExecFailed    = "failed"
+	GateExecAborted   = "aborted"
+	GateExecErrored   = "errored"
 )
 
 // Gate verdicts recorded on an item.
@@ -49,7 +60,7 @@ const (
 const MaxEnvRetries = 2
 
 // MaxEnvRounds is how many long back-offs (1d, 3d, 7d) a head's gate gets
-// after its MaxEnvRetries are used up, one dod job after each, before the
+// after its MaxEnvRetries are used up, one dod gate after each, before the
 // item escalates GATE_ENV_EXHAUSTED.
 const MaxEnvRounds = 3
 
@@ -59,9 +70,15 @@ type Gate struct {
 	// LaunchID is the run whose verdict.json was read: the sdk-bump run, or
 	// the autopilot-dod job.
 	LaunchID string `json:"launch_id"`
-	HeadSHA  string `json:"head_sha"`
-	BaseSHA  string `json:"base_sha,omitempty"`
-	// Verdict is pass, fail or none; empty while a dod job runs.
+	// ExecLaunchID is the autopilot-dod-exec job of a dod gate (x<n> for
+	// LaunchID's d<n>), and Exec how it ended once the gate read it.
+	ExecLaunchID string `json:"exec_launch_id,omitempty"`
+	Exec         string `json:"exec,omitempty"`
+	HeadSHA      string `json:"head_sha"`
+	BaseSHA      string `json:"base_sha,omitempty"`
+	// Verdict is pass, fail or none; empty while a dod gate runs. For a dod
+	// gate it is the pair's: pass needs the static verdict pending and the
+	// exec job succeeded.
 	Verdict      string   `json:"verdict,omitempty"`
 	Digest       string   `json:"digest,omitempty"`
 	Reasons      []string `json:"reasons,omitempty"`
@@ -114,7 +131,18 @@ var (
 	shaRE      = regexp.MustCompile(`^[0-9a-f]{40}$`)
 	reviewerRE = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9-]{0,37}[A-Za-z0-9])?(\[bot\])?$`)
 	gateIDRE   = regexp.MustCompile(`^autopilot-[0-9a-f]{16}-g[0-9]{1,4}-(r|d)[1-9][0-9]{0,2}$`)
+	execIDRE   = regexp.MustCompile(`^autopilot-[0-9a-f]{16}-g[0-9]{1,4}-x[1-9][0-9]{0,2}$`)
 )
+
+// DodIDOfExec is the dod job of an exec job's gate: autopilot-<h>-g<g>-d<n>
+// for autopilot-<h>-g<g>-x<n>. Anything else gives "".
+func DodIDOfExec(execID string) string {
+	i := strings.LastIndex(execID, "-x")
+	if i < 0 || !execIDRE.MatchString(execID) {
+		return ""
+	}
+	return execID[:i] + "-d" + execID[i+2:]
+}
 
 // lintReview checks an item's gate and review records.
 func lintReview(w *WorkItem) []string {
@@ -125,6 +153,18 @@ func lintReview(w *WorkItem) []string {
 		}
 		if !gateIDRE.MatchString(g.LaunchID) || !slices.Contains(w.Links.ProwJobs, g.LaunchID) {
 			out = append(out, fmt.Sprintf("gate launch_id %q is not a run or dod launch id in links.prowjobs", g.LaunchID))
+		}
+		if g.ExecLaunchID != "" && (g.Source != GateSourceDod || !execIDRE.MatchString(g.ExecLaunchID) ||
+			!slices.Contains(w.Links.ProwJobs, g.ExecLaunchID) || DodIDOfExec(g.ExecLaunchID) != g.LaunchID) {
+			out = append(out, fmt.Sprintf("gate exec_launch_id %q is not the dod gate's x<n> in links.prowjobs", g.ExecLaunchID))
+		}
+		switch g.Exec {
+		case "", GateExecSucceeded, GateExecFailed, GateExecAborted, GateExecErrored:
+		default:
+			out = append(out, fmt.Sprintf("gate exec %q is not succeeded, failed, aborted or errored", g.Exec))
+		}
+		if g.Exec != "" && g.ExecLaunchID == "" {
+			out = append(out, "a gate exec state needs an exec_launch_id")
 		}
 		if !shaRE.MatchString(g.HeadSHA) || (g.BaseSHA != "" && !shaRE.MatchString(g.BaseSHA)) {
 			out = append(out, "gate head_sha and base_sha must be full commit SHAs")
