@@ -626,6 +626,59 @@ func TestGateStallClockStopsWhileHeld(t *testing.T) {
 	}
 }
 
+// TestGateHoldKeepsTheEnvBackoff: a RETRY_ENV item that a switch holds and
+// then releases keeps the back-off due time of its move into RETRY_ENV; the
+// hold and resume entries stay in its history but do not restart the wait.
+func TestGateHoldKeepsTheEnvBackoff(t *testing.T) {
+	w, gh, l := bumpGating(t, dod.StatusFail, "", "regen-clean:REGEN_FAILED")
+	e := testEnv(gh, l, true)
+	items := ledgerOf(w)
+	gate(context.Background(), items, e)
+	require.Equal(t, ledger.RetryEnv, w.State)
+	entered := e.now
+	const wait = time.Hour // the first env retry
+
+	on := e.sw
+	e.sw.Paused = true
+	e = at(e, entered.Add(10*time.Minute))
+	assert.Empty(t, gate(context.Background(), items, e))
+	assert.Equal(t, ReasonGateHeld, last(w).Reason)
+	assert.Equal(t, ledger.RetryEnv, last(w).To)
+
+	e.sw = on
+	e = at(e, entered.Add(30*time.Minute))
+	assert.Empty(t, gate(context.Background(), items, e))
+	assert.Equal(t, ReasonGateResumed, last(w).Reason)
+	assert.Equal(t, ledger.RetryEnv, w.State)
+	assert.Empty(t, dodLaunches(l.fakeLauncher), "the back-off has not passed")
+
+	e = at(e, entered.Add(wait-time.Minute))
+	assert.Empty(t, gate(context.Background(), items, e))
+	assert.Empty(t, dodLaunches(l.fakeLauncher))
+
+	// Due at entered+wait, not wait after the resume.
+	e = at(e, entered.Add(wait))
+	assert.Empty(t, gate(context.Background(), items, e))
+	require.Len(t, dodLaunches(l.fakeLauncher), 1)
+	assert.Equal(t, ledger.Gating, w.State)
+	var reasons []string
+	for _, h := range w.History {
+		if IsHoldReason(h.Reason) {
+			reasons = append(reasons, h.Reason)
+		}
+	}
+	assert.Equal(t, []string{ReasonGateHeld, ReasonGateResumed}, reasons, "the audit trail keeps both")
+	assertLints(t, items)
+}
+
+func TestIsHoldReason(t *testing.T) {
+	assert.True(t, IsHoldReason("GATE_HELD"))
+	assert.True(t, IsHoldReason("GATE_RESUMED"))
+	for _, r := range []string{"", "GATE_ENV", "GATE_STALLED", "GATE_ENV_BACKOFF"} {
+		assert.False(t, IsHoldReason(r), r)
+	}
+}
+
 // TestGateBurnsATakenDodID: a dod id held by a job made for
 // another head (its ledger push was lost) is burned, and the next tick
 // launches the next id instead of failing on the same one until the gate

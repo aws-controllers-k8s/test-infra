@@ -51,6 +51,21 @@ const dodTimeout = 2 * time.Hour
 // again on the first tick after.
 const GateTimeout = 24 * time.Hour
 
+// ReasonGateHeld and ReasonGateResumed are the history reasons gate records
+// when a switch holds a GATING or RETRY_ENV item and on the first tick after
+// the hold lifts. Both keep the item's state (To is the state it was in), so
+// they are not moves: only the stall clock restarts on a resume.
+const (
+	ReasonGateHeld    = "GATE_HELD"
+	ReasonGateResumed = "GATE_RESUMED"
+)
+
+// IsHoldReason reports whether a history reason records a hold or its
+// resume, not a move into the entry's state.
+func IsHoldReason(reason string) bool {
+	return reason == ReasonGateHeld || reason == ReasonGateResumed
+}
+
 // LabelBlockedServerDefault and ContextServerDefault are sdk-bump's merge
 // block (sdkbump LabelBlockedServerDefault and ContextServerDefault; a test
 // keeps them equal): while the label is on the PR, or the commit status on
@@ -122,12 +137,12 @@ func gate(ctx context.Context, items map[string]*ledger.WorkItem, e prEnv) []str
 		case gateHeld(w, e.sw):
 			// A switch holds the launch, so the stall clock stops (recorded
 			// once per hold).
-			if last != "GATE_HELD" {
-				transition(w, w.State, e.ts, "GATE_HELD")
+			if last != ReasonGateHeld {
+				transition(w, w.State, e.ts, ReasonGateHeld)
 			}
-		case last == "GATE_HELD":
+		case last == ReasonGateHeld:
 			// The first tick after the hold: the clock starts again here.
-			transition(w, w.State, e.ts, "GATE_RESUMED")
+			transition(w, w.State, e.ts, ReasonGateResumed)
 		case gateStalled(w, e.now):
 			// Even if the PR or the verdict cannot be read.
 			abortClaim(ctx, w, e)
@@ -559,14 +574,35 @@ func envWait(w *ledger.WorkItem) time.Duration {
 // envRetryDue reports whether a RETRY_ENV item's back-off (envWait) has
 // passed since its last move into RETRY_ENV. An unreadable time is due.
 func envRetryDue(w *ledger.WorkItem, now time.Time) bool {
-	since, ok := lastMoveInto(w, ledger.RetryEnv)
-	return !ok || !now.Before(since.Add(envWait(w)))
+	due, ok := envRetryAt(w)
+	return !ok || !now.Before(due)
+}
+
+// envRetryAt is when a RETRY_ENV item's back-off ends: envWait after its
+// last move into RETRY_ENV. A hold and its resume are not moves, so a pause
+// does not restart the back-off.
+func envRetryAt(w *ledger.WorkItem) (time.Time, bool) {
+	since, ok := lastMoveIntoSkipping(w, IsHoldReason, ledger.RetryEnv)
+	if !ok {
+		return time.Time{}, false
+	}
+	return since.Add(envWait(w)), true
 }
 
 // lastMoveInto is the time of w's last history entry into one of states.
 func lastMoveInto(w *ledger.WorkItem, states ...ledger.State) (time.Time, bool) {
+	return lastMoveIntoSkipping(w, nil, states...)
+}
+
+// lastMoveIntoSkipping is lastMoveInto, passing over entries whose reason
+// skip reports (nil skips none).
+func lastMoveIntoSkipping(w *ledger.WorkItem, skip func(reason string) bool, states ...ledger.State) (time.Time, bool) {
 	for i := len(w.History) - 1; i >= 0; i-- {
-		if h := w.History[i]; slices.Contains(states, h.To) {
+		h := w.History[i]
+		if skip != nil && skip(h.Reason) {
+			continue
+		}
+		if slices.Contains(states, h.To) {
 			since, err := time.Parse(time.RFC3339, h.TS)
 			return since, err == nil
 		}
