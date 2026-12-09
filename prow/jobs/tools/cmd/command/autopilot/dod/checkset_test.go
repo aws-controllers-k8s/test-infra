@@ -18,7 +18,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -27,11 +30,40 @@ import (
 	"github.com/aws-controllers-k8s/test-infra/prow/jobs/tools/cmd/command/autopilot/dod/dodtest"
 )
 
-// noTools is a Runner a static run must never call: it runs only git.
+// noTools is a Runner a static run without --ack-generate must never call:
+// git runs directly, not through the Runner, and nothing else may run.
 func noTools(t *testing.T) Runner {
 	return func(_ context.Context, _ string, _ []string, name string, args ...string) ([]byte, []byte, error) {
 		t.Errorf("a static run ran %s %v", name, args)
 		return nil, nil, errors.New("no tools")
+	}
+}
+
+// crdCompatOnly is a Runner for a static run with --ack-generate: it answers
+// exactly crd-compat-check (fakeTools checks its arguments and that it runs
+// in the scratch clone), records every call, and fails anything else.
+func crdCompatOnly(t *testing.T, f fixture, doc []byte, calls *[]string) Runner {
+	inner := fakeTools(t, f, doc, 0)
+	return func(ctx context.Context, dir string, env []string, name string, args ...string) ([]byte, []byte, error) {
+		*calls = append(*calls, name+" "+strings.Join(args, " "))
+		if !strings.HasSuffix(name, "/ack-generate") || len(args) == 0 || args[0] != "crd-compat-check" {
+			t.Errorf("a static run ran %s %v", name, args)
+			return nil, nil, errors.New("no tools")
+		}
+		return inner(ctx, dir, env, name, args...)
+	}
+}
+
+// cacheModel writes testdata/widgets.json where fetchModelFile would put the
+// core pin's model, and records the fetch.
+func cacheModel(t *testing.T, calls *[]string) modelFetcher {
+	return func(_ context.Context, cacheDir, core, pkg, model, service string) error {
+		*calls = append(*calls, strings.Join([]string{core, pkg, model, service}, " "))
+		b, err := os.ReadFile("testdata/widgets.json")
+		require.NoError(t, err)
+		dir := filepath.Join(cacheDir, "models", core, "codegen", "sdk-codegen", "aws-models")
+		require.NoError(t, os.MkdirAll(dir, 0o755))
+		return os.WriteFile(filepath.Join(dir, model+".json"), b, 0o644)
 	}
 }
 
@@ -89,6 +121,73 @@ func TestRunStaticDelegatesTheExecChecks(t *testing.T) {
 	require.NoError(t, WriteText(&text, v, Digest(b)))
 	assert.Contains(t, text.String(), "verdict pending")
 	assert.Contains(t, text.String(), "delegated build,regen-clean: not run here")
+}
+
+// A static run may run ack-generate crd-compat-check, which only parses the
+// PR's CRD YAML, and nothing else besides git.
+func TestRunStaticRunsOnlyCRDCompatCheck(t *testing.T) {
+	f := sdkBump(t)
+	o := staticOptions(t, f)
+	var calls []string
+	o.CRDCompatJSON, o.ACKGenerate = nil, "/opt/codegen/bin/ack-generate"
+	o.Run = crdCompatOnly(t, f, compatJSON(t, f.base), &calls)
+	v, err := Run(context.Background(), o)
+	require.NoError(t, err)
+	require.NoError(t, Consistent(v))
+	assert.Equal(t, StatusPending, v.Verdict, "%v", v.Reasons)
+	assert.Equal(t, "ack-generate", v.Inputs.CRDCompatSource)
+	assert.Equal(t, []string{"/opt/codegen/bin/ack-generate crd-compat-check --output json --base-ref " + f.base}, calls)
+}
+
+// A static run fetches the head pin's model into the cache as data, the way
+// regeneration does in an all run; an all run leaves that to regeneration.
+func TestRunStaticFetchesTheSDKModel(t *testing.T) {
+	f := sdkBump(t)
+	o := staticOptions(t, f)
+	var fetches []string
+	o.SDKModelPath, o.CacheDir, o.fetchModel = "", t.TempDir(), cacheModel(t, &fetches)
+	v, err := Run(context.Background(), o)
+	require.NoError(t, err)
+	assert.Equal(t, StatusPending, v.Verdict, "%v", v.Reasons)
+	assert.Equal(t, []string{"v1.48.0 widgets widgets "}, fetches)
+	assert.Equal(t, "v1.48.0 widgets.json", v.Inputs.SDKModel)
+	assert.NotEmpty(t, v.Inputs.SDKModelSHA256)
+
+	// A warm cache is read, not fetched again.
+	fetches = nil
+	_, err = Run(context.Background(), o)
+	require.NoError(t, err)
+	assert.Empty(t, fetches)
+
+	// An all run never fetches: regeneration fills the cache.
+	a := options(t, f)
+	a.SDKModelPath, a.CacheDir, a.fetchModel = "", t.TempDir(), cacheModel(t, &fetches)
+	_, err = Run(context.Background(), a)
+	require.NoError(t, err)
+	assert.Empty(t, fetches)
+}
+
+// The PR controls the pin and the model name; one that is not a plain version
+// or name is not fetched (it would go into the URL and the cache path), and
+// the checks that need the model fail rather than give no verdict.
+func TestRunStaticDoesNotFetchABadPin(t *testing.T) {
+	for name, edit := range map[string]func(f *fixture){
+		"pin":   func(f *fixture) { f.repo.Write(metadataPath, "aws_sdk_go_version: v1.48.0/../../x\n") },
+		"model": func(f *fixture) { f.repo.Write("generator.yaml", "sdk_names:\n  model_name: \"wid gets?\"\n") },
+	} {
+		f := sdkBump(t)
+		edit(&f)
+		f.head = f.repo.CommitAs(dodtest.Bot, "edit"+bumpTrailers)
+		o := staticOptions(t, f)
+		var fetches []string
+		o.SDKModelPath, o.CacheDir, o.fetchModel = "", t.TempDir(), cacheModel(t, &fetches)
+		o.CRDCompatJSON = compatJSON(t, f.base, f.head)
+		v, err := Run(context.Background(), o)
+		require.NoError(t, err, name)
+		assert.Empty(t, fetches, name)
+		assert.Equal(t, StatusFail, v.Verdict, name)
+		assert.Contains(t, v.Reasons, "sensitive-field:SDK_MODEL_MISSING", name)
+	}
 }
 
 // A failing check that ran fails a static verdict: the exec job cannot pass it.
@@ -189,7 +288,7 @@ func TestRunCheckSetRejectsOptions(t *testing.T) {
 		"exec through Run":            {execOptions, func(*Options) {}, false},
 		"all through RunExec":         {options, func(*Options) {}, true},
 		"static through RunExec":      {staticOptions, func(*Options) {}, true},
-		"static with ack-generate":    {staticOptions, func(o *Options) { o.CRDCompatJSON, o.ACKGenerate = nil, "/x/ack-generate" }, false},
+		"static with both documents":  {staticOptions, func(o *Options) { o.ACKGenerate = "/x/ack-generate" }, false},
 		"static with codegen":         {staticOptions, func(o *Options) { o.CodegenDir = f.codegen }, false},
 		"static with runtime":         {staticOptions, func(o *Options) { o.RuntimeDir = f.codegen }, false},
 		"static skips build":          {staticOptions, func(o *Options) { o.Skip = []string{CheckBuild} }, false},
