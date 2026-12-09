@@ -244,3 +244,23 @@ func TestDispatchScriptPassesThePRAuthors(t *testing.T) {
 		})
 	}
 }
+
+// Dispatched (AUTOPILOT_DOD_HEAD_SHA set), the script runs only the
+// Dispatcher's two jobs: static signs with the mounted key, exec holds none.
+func TestDodScriptDispatchedChecks(t *testing.T) {
+	head := "AUTOPILOT_DOD_HEAD_SHA=1111111111111111111111111111111111111111"
+	for name, tc := range map[string]struct {
+		env  []string
+		want string
+	}{
+		"all":                 {nil, "the Dispatcher's jobs run AUTOPILOT_DOD_CHECKS=static or exec, not all"},
+		"static with no key":  {[]string{"AUTOPILOT_DOD_CHECKS=static", "AUTOPILOT_DOD_SIGNING_KEY=/nonexistent/key"}, "no verdict signing key at /nonexistent/key"},
+		"exec with a key":     {[]string{"AUTOPILOT_DOD_CHECKS=exec", "AUTOPILOT_DOD_SIGNING_KEY=/etc/key"}, "the exec job holds no signing key"},
+		"exec delegating out": {[]string{"AUTOPILOT_DOD_CHECKS=exec", "AUTOPILOT_DOD_DELEGATED_REF=x"}, "are for AUTOPILOT_DOD_CHECKS=static"},
+	} {
+		env := append([]string{"SERVICE=s3", "ARTIFACTS=" + t.TempDir(), head}, tc.env...)
+		out, code := runDodScript(t, env...)
+		assert.Equal(t, 2, code, name)
+		assert.Contains(t, out, tc.want, name)
+	}
+}

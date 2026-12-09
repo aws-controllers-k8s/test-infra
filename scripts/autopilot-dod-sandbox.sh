@@ -1,24 +1,25 @@
 #!/usr/bin/env bash
 # Runs one command ("$@") of ack-dod's build check (go build/vet/test/mod
 # tidy on the PR head) as an unprivileged uid, for the Dispatcher's
-# autopilot-dod job (ack-build-tools autopilot dod --build-sandbox).
+# autopilot-dod-exec job (ack-build-tools autopilot dod --checks exec
+# --build-sandbox).
 #
-# sdk-bump runs every build step through it too (autopilot-sdk-bump.sh
-# and ack-build-tools autopilot sdk-bump --build-sandbox), as
+# sdk-bump runs every build step through it too (autopilot-sdk-bump.sh and
+# ack-build-tools autopilot sdk-bump --build-sandbox), as
 # `autopilot-dod-sandbox.sh env <env...> <cmd>`, so that code nobody reviewed
 # for the run cannot read the token. This script only opens $PWD for
 # reading; ack-build-tools (root) opens the directories a step writes to the
 # sandbox's group first (sdkbump prepareDirs), never a repository's top
 # directory or its .git.
 #
-# Why (PR code must not be able to write the verdict): the
-# build check runs the PR's own code (tests, init functions, go:generate'd
-# helpers). In the dod job that is the same pod that then writes
-# $ARTIFACTS/verdict.json. Run as the same uid, a test could leave a detached
-# process that rewrites the verdict after dod writes it. So every build step
-# runs as uid/gid 65532 with no groups, no new privileges and a clean
-# environment, cannot write anything the root-owned dod process owns, and
-# every process of that uid is killed when the step exits.
+# Why: the build check runs the PR's own code (tests, init functions,
+# go:generate'd helpers). In the exec job that is the same pod that then
+# writes $ARTIFACTS/exec-result.json. Nothing trusts that file, and the exec
+# job holds no key or token, but run as the same uid a test could still leave
+# a detached process that rewrites it, or acts as the job's root process. So
+# every build step runs as uid/gid 65532 with no groups, no new privileges and
+# a clean environment, cannot write anything the root-owned dod process owns,
+# and every process of that uid is killed when the step exits.
 #
 # It must run as root, and it fails closed (exit 125, which dod records as
 # BUILD_SANDBOX_FAILED) when it is not root, when setpriv is missing, or when
