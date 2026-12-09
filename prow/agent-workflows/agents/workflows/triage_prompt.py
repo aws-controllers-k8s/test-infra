@@ -73,8 +73,9 @@ def _untrusted(source: str, text: str) -> str:
 
 def user_prompt(pack: EvidencePack) -> str:
     """The user turn: trusted facts, then the untrusted blocks. Every value in
-    the facts is a regex-checked identifier or was computed by code; the
-    untrusted blocks are size-capped by triage_evidence."""
+    the facts is a regex-checked identifier (the item's inputs, and the names
+    triage_evidence.build keeps from the model and the CRD) or a fixed
+    string; the untrusted blocks are size-capped by triage_evidence."""
     it = pack.item
     lines = [
         "TRUSTED FACTS (computed by code from the SDK model and the controller repository)",
