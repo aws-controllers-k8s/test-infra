@@ -79,7 +79,13 @@ func RenderTriage(w *ledger.WorkItem) string {
 		}
 		fmt.Fprintf(&b, "/autopilot triage reject %s %s\n", p.LaunchID, d)
 	}
-	b.WriteString("```\n\nThe first reply that decides wins. `/autopilot wontfix` on this issue still closes the item.\n")
+	b.WriteString("```\n\n")
+	// A maintainer's reject wins over the detector's class (accept keeps the
+	// stricter one); say so where it loosens it.
+	if w.ChangeClass == "hand-written-code" && p.Decision != ledger.DecisionFieldConfig {
+		b.WriteString("`reject ... field-config` overrides the detector's `hand-written-code`: the item then goes to add-field as config-only.\n")
+	}
+	b.WriteString("The first reply that decides wins. `/autopilot wontfix` on this issue still closes the item.\n")
 	return b.String()
 }
 
