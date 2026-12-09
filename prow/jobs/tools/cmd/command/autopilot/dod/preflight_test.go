@@ -52,6 +52,15 @@ func preflight(t *testing.T, r *dodtest.Repo, base, class string, body string) *
 	return res
 }
 
+// Preflight runs no PR code, like the Dispatcher's static gate job: every
+// preflight check is a static one, never one the exec job runs.
+func TestPreflightChecksAreStatic(t *testing.T) {
+	for _, id := range PreflightChecks {
+		assert.Contains(t, StaticChecks, id)
+		assert.NotContains(t, ExecChecks, id)
+	}
+}
+
 func TestPreflightPassesAConfigChange(t *testing.T) {
 	r, base, head := agentRepo(t, map[string]string{
 		"generator.yaml": "ignore:\n  field_paths: []\nresources:\n  Widget: {}\n",
