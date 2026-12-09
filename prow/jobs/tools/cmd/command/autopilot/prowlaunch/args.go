@@ -20,6 +20,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+
+	"github.com/aws-controllers-k8s/test-infra/prow/jobs/tools/cmd/command/autopilot/policy"
 )
 
 // ModeBump and ModeRefresh are sdk-bump's modes (sdkbump.ModeBump,
@@ -49,13 +51,16 @@ var validators = map[string]*regexp.Regexp{
 
 // workflowValidators override validators for one workflow's args. Triage
 // passes the item's detector class and any detector work name,
-// and its finding class; add-field and sdk-bump keep the shapes above.
+// its finding class and the policy's model; add-field and sdk-bump keep the
+// shapes above.
 // dispatcher.triageArgs holds items to the same shapes.
 var workflowValidators = map[string]map[string]*regexp.Regexp{
 	"triage": {
 		"change-class":  regexp.MustCompile(`^(config-only|hand-written-code)$`),
 		"detector-work": regexp.MustCompile(`^[a-z][a-z0-9-]{0,31}$`),
 		"finding-class": regexp.MustCompile(`^(spec-field|status-field|lifecycle-field)$`),
+		// policy/triage.yaml's optional model (policy.TriageModelRE).
+		"model": policy.TriageModelRE,
 	},
 }
 

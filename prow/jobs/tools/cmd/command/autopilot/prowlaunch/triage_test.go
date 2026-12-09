@@ -114,7 +114,7 @@ func TestBuildRefusesBadTriageRequests(t *testing.T) {
 	}{
 		"missing sdk-to":          {withArgs(goldenTriage, func(a map[string]string) { delete(a, "sdk-to") }), `missing required arg "sdk-to"`},
 		"undeclared arg":          {withArgs(goldenTriage, func(a map[string]string) { a["model-response-file"] = "/etc/hostname" }), `"model-response-file" is not in`},
-		"model has no validator":  {withArgs(goldenTriage, func(a map[string]string) { a["model"] = "x" }), `"model" is not one the Dispatcher may pass`},
+		"model not Anthropic":     {withArgs(goldenTriage, func(a map[string]string) { a["model"] = "x" }), `arg "model" has a value of the wrong shape`},
 		"finding class":           {withArgs(goldenTriage, func(a map[string]string) { a["finding-class"] = "class=odd" }), `"finding-class" has a value`},
 		"detector work":           {withArgs(goldenTriage, func(a map[string]string) { a["detector-work"] = "From Sibling" }), `"detector-work" has a value`},
 		"class SDK-bump":          {withArgs(goldenTriage, func(a map[string]string) { a["change-class"] = "SDK-bump" }), `"change-class" has a value`},
@@ -142,6 +142,12 @@ func TestBuildRefusesBadTriageRequests(t *testing.T) {
 	assert.NoError(t, err)
 	_, err = c.Build(testConfig, withArgs(goldenTriage, func(a map[string]string) { a["server-default"] = "true" }))
 	assert.NoError(t, err)
+	// Triage takes the policy's model; add-field still never gets one.
+	pj, err := c.Build(testConfig, withArgs(goldenTriage, func(a map[string]string) { a["model"] = "us.anthropic.claude-opus-5-5" }))
+	require.NoError(t, err)
+	assert.Contains(t, pj.Spec.PodSpec.Containers[0].Args, "us.anthropic.claude-opus-5-5")
+	_, err = c.Build(testConfig, withArgs(goldenAddField, func(a map[string]string) { a["model"] = "us.anthropic.claude-opus-5-5" }))
+	assert.ErrorContains(t, err, `"model" is not one the Dispatcher may pass`)
 	_, err = testCatalog(t).Build(testConfig, goldenTriage)
 	assert.ErrorContains(t, err, "not on the allowlist", "without a triage entry in agent-workflows.yaml, triage cannot start")
 }

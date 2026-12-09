@@ -1473,6 +1473,8 @@ def test_triage_tool_less_call():
     check("text joined", text, '{"decision": "undecided"}')
     check("usage", usage, {"input": 7, "output": 3, "total": 10})
     check("no tools offered", "toolConfig" in c.kwargs, False)
+    # Newer Claude models reject sampling parameters: only the output bound.
+    check("bounded output, no sampling parameters", c.kwargs["inferenceConfig"], {"maxTokens": 1024})
     check("system and one user turn",
           (c.kwargs["system"], [m["role"] for m in c.kwargs["messages"]]), ([{"text": "sys"}], ["user"]))
     tool = Client({"output": {"message": {"content": []}}, "stopReason": "tool_use", "usage": {}})

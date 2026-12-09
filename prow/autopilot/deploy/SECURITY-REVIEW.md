@@ -255,6 +255,17 @@ apart, so the time to stop everything is one tick after the switch merges.
 | sdk-bump refresh | 1 per bump (none while one is in flight); outside the caps | one per change of a bump's dependents, plus at most 2 retries of a failed one | 30 min on 2 CPU / 4 Gi; with `AUTOPILOT_SDK_BUMP_WRITE_ENABLED`, edit the bump PR's body, labels, status and draft state |
 | triage | 1 (max_concurrent_triage_runs) | 10 (max_triage_launches_per_day) | 30-min unprivileged pod on the build cluster as workflow-runner; no GitHub token or secrets volume; reads public GitHub; one tool-less Bedrock Converse call through workflow-runner's Pod Identity (which can do more than that); writes only agent-result.json |
 
+A triage run's model cost is bounded by `max_triage_launches_per_day` times the
+evidence pack's size caps and the call's 1024 output tokens. The call sends
+no temperature (newer Claude models reject sampling parameters), so a retry
+of the same item may answer differently; each answer still goes to a
+maintainer. A
+reclassified item (its detector work or server-default mark changes) gets
+fresh runs, so a detector that keeps flipping an item is bounded only by the
+daily cap. The model is the job's default (Claude Opus) unless
+`policy/triage.yaml` sets `model`, which the policy and the launcher accept only
+as an Anthropic model id.
+
 All PRs stay human-merge (Phases 1-4); the org rulesets make that a control.
 
 ## Going live (all required, in order)
