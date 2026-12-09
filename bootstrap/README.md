@@ -60,10 +60,12 @@ aws secretsmanager create-secret \
 # lookup keeps the shared token. Expires after 90 days: rotate before then (create
 # the new PAT, put-secret-value, revoke the old one). Only autopilot-dispatcher-role
 # can read it, through the autopilot-ledger-token SecretProviderClass
-# (prow/autopilot/deploy/). Never give ack-agent access to ack-private: the LLM
-# pods hold ack-agent's token.
+# (prow/autopilot/deploy/). It is not under ack/prow/: prow-periodic-role,
+# prow-postsubmit-role, prow-deployment-role and the Argo CD capability role
+# read every ack/prow/* secret. Never give ack-agent access to ack-private: the
+# LLM pods hold ack-agent's token.
 aws secretsmanager create-secret \
-  --name "ack/prow/autopilot-ledger-token" \
+  --name "ack-autopilot/ledger-token" \
   --secret-string "<AUTOPILOT_LEDGER_PAT>"
 
 ```
