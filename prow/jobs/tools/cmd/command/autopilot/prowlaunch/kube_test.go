@@ -17,6 +17,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -201,6 +203,30 @@ func TestKubeCreateAndList404AreErrors(t *testing.T) {
 	l, err := New(testCatalog(t), testConfig, k, nil)
 	require.NoError(t, err)
 	assert.ErrorIs(t, l.Launch(ctx, goldenAddField), ErrNotFound)
+}
+
+// TestKubeEveryVerbFailsOn403And500: no verb reads a 403 or 500 as success.
+func TestKubeEveryVerbFailsOn403And500(t *testing.T) {
+	pj, err := testCatalog(t).Build(testConfig, goldenAddField)
+	require.NoError(t, err)
+	ctx := context.Background()
+	for _, code := range []int{403, 500} {
+		api := newFakeAPI("tok")
+		api.status, api.body = code, `{"kind":"Status"}`
+		k, _ := testKube(t, api, "tok")
+		_, getErr := k.Get(ctx, pj.Metadata.Name)
+		_, listErr := k.List(ctx, LabelManagedBy+"="+ManagedBy)
+		for verb, err := range map[string]error{
+			"create": k.Create(ctx, pj),
+			"get":    getErr,
+			"list":   listErr,
+			"patch":  k.Patch(ctx, pj.Metadata.Name, []byte(`{"status":{"state":"aborted"}}`)),
+		} {
+			require.Error(t, err, "%s %d", verb, code)
+			assert.ErrorContains(t, err, fmt.Sprint(code), verb)
+			assert.False(t, errors.Is(err, ErrNotFound) || errors.Is(err, ErrExists) || errors.Is(err, ErrConflict), "%s %d", verb, code)
+		}
+	}
 }
 
 func TestKubeErrorsNeverHoldTheToken(t *testing.T) {
