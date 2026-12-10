@@ -366,3 +366,28 @@ func TestRunToolRevisionDoesNotDecide(t *testing.T) {
 	assert.Equal(t, b.Reasons, a.Reasons)
 	assert.Equal(t, b.Checks, a.Checks)
 }
+
+// The pins and names come from the PR: one that is not a plain version or
+// name is a missing model, and no path is built from it.
+func TestSDKModelRefusesABadPin(t *testing.T) {
+	cache := filepath.Join(t.TempDir(), "a", "b", "cache")
+	outside := filepath.Join(cache, "..", "..", "x", "codegen", "sdk-codegen", "aws-models", "widgets.json")
+	require.NoError(t, os.MkdirAll(filepath.Dir(outside), 0o755))
+	require.NoError(t, os.WriteFile(outside, []byte(`{"shapes":{}}`), 0o644))
+	o := Options{Service: "widgets", CacheDir: cache}
+	var dotdot generatorConfig
+	dotdot.SDKNames.ModelName = ".."
+	for name, c := range map[string]struct {
+		pins sdkPins
+		gen  generatorConfig
+	}{
+		"service pin": {pins: sdkPins{Core: "v1.48.0", Service: "../../x"}},
+		"core pin":    {pins: sdkPins{Core: "../../../x"}},
+		"model name":  {pins: sdkPins{Core: "v1.48.0"}, gen: dotdot},
+	} {
+		b, label, err := sdkModel(o, c.pins, c.gen)
+		require.NoError(t, err, name)
+		assert.Nil(t, b, name)
+		assert.Empty(t, label, name)
+	}
+}
