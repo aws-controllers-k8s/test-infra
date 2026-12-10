@@ -22,6 +22,7 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"runtime"
@@ -260,29 +261,132 @@ func runCRDCompat(ctx context.Context, o Options, dir, base string) []byte {
 	return nil
 }
 
-// errCRDHead is a CRD document file that is not for this run's head.
-type errCRDHead struct{ sig, detail string }
+// errCRDDoc is a CRD document that must not be used for this run: a file
+// that is not for its head, or CRD paths crd-compat-check must not read.
+type errCRDDoc struct{ sig, file, detail string }
 
-func (e errCRDHead) Error() string { return e.detail }
+func (e errCRDDoc) Error() string { return e.detail }
+
+// crdPaths are the directories crd-compat-check reads CRD files from, with
+// os.ReadFile on the checkout (its default --crd-paths).
+var crdPaths = []string{"config/crd/bases", "helm/crds"}
+
+// ReasonCRDPathNotRegular: a path crd-compat-check would read, or a
+// directory on the way to one, is not a regular file (or directory) in the
+// head tree. A committed symlink there would make the tool read what it
+// points at (a key, a token file, /dev/zero) in the job that runs it, so the
+// tool does not run and crd-diff fails.
+const ReasonCRDPathNotRegular = "CRD_PATH_NOT_REGULAR_FILE"
+
+// crdPathProblem returns the first head-tree entry that crd-compat-check
+// could read and that is not a regular blob (100644 or 100755): a symlink, a
+// submodule, or a non-directory where a CRD directory or one of its parents
+// is. It reads git objects only; "" when there is none.
+func crdPathProblem(ctx context.Context, src gitRepo, head string) (string, error) {
+	dirs := map[string]bool{}
+	var roots []string
+	for _, p := range crdPaths {
+		for d := p; d != "."; d = path.Dir(d) {
+			dirs[d] = true
+		}
+		if r, _, _ := strings.Cut(p, "/"); !slices.Contains(roots, r) {
+			roots = append(roots, r)
+		}
+	}
+	out, err := src.run(ctx, append([]string{"ls-tree", "-r", "-t", "-z", "--full-tree", head, "--"}, roots...)...)
+	if err != nil {
+		return "", err
+	}
+	for _, rec := range strings.Split(string(out), "\x00") {
+		meta, p, ok := strings.Cut(rec, "\t")
+		if !ok {
+			continue
+		}
+		mode, _, _ := strings.Cut(meta, " ")
+		switch {
+		case dirs[p]:
+			if mode != "040000" {
+				return p, nil
+			}
+		case underCRDPath(p):
+			if mode != "100644" && mode != "100755" && mode != "040000" {
+				return p, nil
+			}
+		}
+	}
+	return "", nil
+}
+
+func underCRDPath(p string) bool {
+	for _, d := range crdPaths {
+		if strings.HasPrefix(p, d+"/") {
+			return true
+		}
+	}
+	return false
+}
+
+// crdDiskProblem is crdPathProblem on the scratch checkout itself, right
+// before crd-compat-check runs there: every CRD directory and its parents
+// are absent or real directories, and everything under them is a directory
+// or a regular file. WalkDir never follows a symlink.
+func crdDiskProblem(dir string) string {
+	for _, p := range crdPaths {
+		parts := strings.Split(p, "/")
+		present := true
+		for i := range parts {
+			rel := strings.Join(parts[:i+1], "/")
+			fi, err := os.Lstat(filepath.Join(dir, filepath.FromSlash(rel)))
+			if errors.Is(err, fs.ErrNotExist) {
+				present = false
+				break
+			}
+			if err != nil || !fi.IsDir() {
+				return rel
+			}
+		}
+		if !present {
+			continue
+		}
+		bad := ""
+		root := filepath.Join(dir, filepath.FromSlash(p))
+		_ = filepath.WalkDir(root, func(full string, d fs.DirEntry, err error) error {
+			rel, _ := filepath.Rel(dir, full)
+			switch {
+			case err != nil:
+				bad = filepath.ToSlash(rel)
+			case d.IsDir() || d.Type().IsRegular():
+				return nil
+			default:
+				bad = filepath.ToSlash(rel)
+			}
+			return fs.SkipAll
+		})
+		if bad != "" {
+			return bad
+		}
+	}
+	return ""
+}
 
 // crdFileHead checks a file document's head_ref: it must resolve to a commit
 // whose tree is the head tree (the verdict binds the tree).
 func crdFileHead(ctx context.Context, src gitRepo, d *crdCompat, headTree string) error {
 	if strings.TrimSpace(d.HeadRef) == "" {
-		return errCRDHead{"CRD_COMPAT_HEAD_MISSING", "the crd-compat document has no head_ref"}
+		return errCRDDoc{sig: "CRD_COMPAT_HEAD_MISSING", detail: "the crd-compat document has no head_ref"}
 	}
 	if t, err := src.treeSHA(ctx, d.HeadRef); err != nil || t != headTree {
-		return errCRDHead{"CRD_COMPAT_HEAD_MISMATCH", "document head_ref " + d.HeadRef}
+		return errCRDDoc{sig: "CRD_COMPAT_HEAD_MISMATCH", detail: "document head_ref " + d.HeadRef}
 	}
 	return nil
 }
 
 // crdDocProblem is the check to report when the CRD document is unusable.
 func crdDocProblem(id string, d *crdCompat, err error, runFailed bool) (Check, bool) {
-	var head errCRDHead
+	var doc errCRDDoc
 	switch {
-	case errors.As(err, &head):
-		return newCheck(id, []Finding{{Signature: head.sig, Detail: head.detail, Fails: true}}), true
+	case errors.As(err, &doc):
+		return newCheck(id, []Finding{{Signature: doc.sig, File: doc.file, Detail: doc.detail, Fails: true}}), true
 	case runFailed:
 		return newCheck(id, []Finding{{Signature: "CRD_COMPAT_RUN_FAILED", Fails: true}}), true
 	case err != nil:
@@ -443,19 +547,40 @@ func runChecks(ctx context.Context, o Options) (*ran, error) {
 	}
 
 	// The CRD document comes before regen-clean touches the scratch tree.
+	// crd-compat-check reads the CRD files from the checkout, so it runs only
+	// when every path it reads is a regular file, in the head tree and on
+	// disk; otherwise crd-diff fails and no document is used.
 	raw, runFailed := o.CRDCompatJSON, false
+	var compatErr error
+	if o.ACKGenerate != "" || raw != nil {
+		bad, err := crdPathProblem(ctx, src, head)
+		if err != nil {
+			return nil, err
+		}
+		if bad != "" {
+			compatErr = errCRDDoc{sig: ReasonCRDPathNotRegular, file: bad, detail: "not a regular file in the head tree"}
+		}
+	}
 	switch {
 	case o.ACKGenerate != "":
 		in.CRDCompatSource = "ack-generate"
-		raw = runCRDCompat(ctx, o, scratch.dir, mb)
-		runFailed = raw == nil
+		if compatErr == nil {
+			if bad := crdDiskProblem(scratch.dir); bad != "" {
+				compatErr = errCRDDoc{sig: ReasonCRDPathNotRegular, file: bad, detail: "not a regular file in the checkout"}
+			}
+		}
+		if compatErr == nil {
+			raw = runCRDCompat(ctx, o, scratch.dir, mb)
+			runFailed = raw == nil
+		}
 	case raw != nil:
 		in.CRDCompatSource = "file"
 	}
 	var compat *crdCompat
-	var compatErr error
 	if raw != nil {
 		in.CRDCompatSHA256 = Digest(raw)
+	}
+	if raw != nil && compatErr == nil {
 		compat, compatErr = parseCRDCompat(raw)
 		if compatErr == nil && in.CRDCompatSource == "file" {
 			compatErr = crdFileHead(ctx, src, compat, tree)
