@@ -5,7 +5,9 @@
 # $ARTIFACTS/verdict.sig; or, with AUTOPILOT_DOD_CHECKS=exec,
 # $ARTIFACTS/exec-result.json) and exits with dod's code: 0 pass, 1 fail, 2 no
 # verdict, 3 pending (static: the checks that ran passed; build and regen-clean
-# are delegated and must pass in their own job).
+# are delegated and must pass in their own job). Dispatched, a static run
+# exits 0 for a pending verdict once it has checked the signed verdict it
+# wrote: pending is all the signing job can say, so its job succeeds.
 #
 # The Dispatcher's autopilot-dod-exec and autopilot-dod jobs run it in
 # dispatched mode (below); the default (AUTOPILOT_DOD_CHECKS=all) is for
@@ -95,7 +97,10 @@
 #                              verdict.sig; the Dispatcher trusts a dod verdict
 #                              only with a valid signature, because presubmits
 #                              can write the logs bucket. No key, no verdict
-#                              (exit 2).
+#                              (exit 2). A pending verdict exits 0 once
+#                              verify-verdict finds it consistent and pending
+#                              for this head and the signature is there (dod
+#                              checks the signature it writes).
 #     Its AUTOPILOT_DOD_DELEGATED_REF names the exec job's launch and the
 #     head (<launch id>@<head sha>), so the verdict says which job ran build
 #     and regen-clean.
@@ -317,6 +322,23 @@ if [ "$OUT_DIR" != "$ARTIFACTS" ]; then
       copy_out "$OUT_DIR/$f" "$ARTIFACTS" "$f"
     fi
   done
+fi
+if [ -n "${AUTOPILOT_DOD_HEAD_SHA:-}" ] && [ "$CHECKS" = static ] && [ "$code" = 3 ]; then
+  # Pending is the most a static verdict can say, so it is this job's
+  # success, once the signed verdict it wrote is checked: dod checked the
+  # signature it wrote; here the files are there and the verdict is
+  # consistent and pending for this head. The gate reads the verdict
+  # whatever this job's state.
+  [ -s "$OUT_DIR/verdict.sig" ] || die "no verdict signature in $OUT_DIR"
+  gate_verdict="$(sed -n 's/^Gate-Verdict: //p' "$OUT_DIR/gate-verdict.txt")"
+  set +e
+  /tmp/ack-build-tools autopilot verify-verdict --file "$OUT_DIR/verdict.json" \
+    --gate-verdict "$gate_verdict" --repo-dir "$TARGET_DIR" --commit "$PULL_PULL_SHA"
+  verified=$?
+  set -e
+  [ "$verified" = 3 ] || die "the pending verdict does not verify as pending (verify-verdict exit $verified)"
+  echo "a pending static verdict, signed and verified: exit 0"
+  code=0
 fi
 exit "$code"
 }
