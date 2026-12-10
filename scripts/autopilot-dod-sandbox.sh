@@ -34,6 +34,14 @@
 #   GOFLAGS                    appended to -buildvcs=false
 #   GOPROXY, GONOSUMDB, GOPRIVATE  passed only if set
 #   CGO_ENABLED                passed (default 0)
+#   AUTOPILOT_DOD_SANDBOX_PROTECT
+#                              colon-separated absolute paths the sandbox uid
+#                              must not be able to write (the exec job's
+#                              logs volume, $ARTIFACTS, the code it runs
+#                              from). Before the command runs, a shell as
+#                              the sandbox uid tests each with test -w; one it
+#                              can write, or a probe that does not answer,
+#                              fails closed (125).
 set -uo pipefail
 
 SANDBOX_UID=65532
@@ -88,6 +96,19 @@ envs+=("GOFLAGS=-buildvcs=false${GOFLAGS:+ $GOFLAGS}")
 for v in GOPROXY GONOSUMDB GOPRIVATE; do
   if [ -n "${!v+x}" ]; then envs+=("$v=${!v}"); fi
 done
+
+# The paths the caller protects, as the sandbox uid sees them. The probe
+# must print ok last, so a probe that does not run is a failure too.
+if [ -n "${AUTOPILOT_DOD_SANDBOX_PROTECT:-}" ]; then
+  IFS=: read -r -a protect <<<"$AUTOPILOT_DOD_SANDBOX_PROTECT"
+  for p in "${protect[@]}"; do
+    case "$p" in /*) ;; *) fail "AUTOPILOT_DOD_SANDBOX_PROTECT has a relative path: $p" ;; esac
+  done
+  probe="$(setpriv --reuid=65532 --regid=65532 --clear-groups --no-new-privs \
+    env -i /bin/sh -c 'for p; do if [ -w "$p" ]; then echo "writable $p"; fi; done; echo ok' sh "${protect[@]}")" \
+    || fail "could not probe the protected paths as uid $SANDBOX_UID"
+  [ "$probe" = ok ] || fail "uid $SANDBOX_UID can write a protected path: ${probe%ok}"
+fi
 
 setpriv --reuid=65532 --regid=65532 --clear-groups --no-new-privs \
   env -i "${envs[@]}" "$@"
