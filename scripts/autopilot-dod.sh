@@ -6,8 +6,8 @@
 # code: 0 pass, 1 fail, 2 no verdict, 3 pending (static: the checks that ran
 # passed; build and regen-clean are delegated and must pass in their own job).
 #
-# Rendered only for services in jobs_config.yaml autopilot_dod_services (empty
-# in Phase 1), as an optional job started by hand: /test <service>-autopilot-dod.
+# No Prow job runs this script yet; the default (AUTOPILOT_DOD_CHECKS=all) is
+# for running every check by hand on a checkout.
 #
 # Environment:
 #   SERVICE                    service alias (required)
@@ -34,8 +34,8 @@
 #   AUTOPILOT_DOD_PR_BODY_FILE the PR description to scan for leaks (default:
 #                              fetched anonymously from the GitHub API; not
 #                              read with AUTOPILOT_DOD_CHECKS=exec)
-#   AUTOPILOT_DOD_CHECKS       dod --checks (default all, which the presubmit
-#                              uses): all runs every check here; static runs
+#   AUTOPILOT_DOD_CHECKS       dod --checks (default all): all runs every
+#                              check here; static runs
 #                              no PR code (no regeneration, no go over the
 #                              PR; besides git only crd-compat-check, and the
 #                              SDK model fetched as data) and delegates build
@@ -54,13 +54,11 @@
 #                              static only: where the delegated checks run,
 #                              recorded in the verdict (dod --delegated-ref)
 #
-# dod itself needs no credentials and the job mounts no secrets, but with all
-# (the presubmit) or exec the build check runs the PR's code (go build/vet/test)
-# as the job's ServiceAccount (pre-submit-service-account in the presubmit,
-# which can write the Prow logs bucket), in the same container that writes the
-# verdict or exec result. The presubmit's verdict is therefore advisory:
-# nothing may trust it until the build is sandboxed and the verdict signed. An
-# exec result is never trusted, whoever runs it.
+# dod itself needs no credentials, but with all or exec the build check runs
+# the PR's code (go build/vet/test) with whatever the caller's environment
+# holds, in the same container that writes the verdict or exec result. An
+# unsigned verdict from all is therefore advisory, and an exec result is never
+# trusted, whoever runs it.
 set -euo pipefail
 
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
