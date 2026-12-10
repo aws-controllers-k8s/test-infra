@@ -149,8 +149,9 @@ func (o *Options) normalize() error {
 }
 
 // sdkModel returns the head pin's model and a label with no machine path. A
-// model that is not in the cache is (nil, label, nil): the checks then skip,
-// and a skipped binding check fails the verdict.
+// model that is not in the cache, or a pin or name that is not a plain
+// version or name (sdkVersionRE, sdkNameRE), is (nil, label, nil): the checks
+// then skip, and a skipped binding check fails the verdict.
 func sdkModel(o Options, pins sdkPins, gen generatorConfig) ([]byte, string, error) {
 	if o.SDKModelPath != "" {
 		b, err := os.ReadFile(o.SDKModelPath)
@@ -158,13 +159,23 @@ func sdkModel(o Options, pins sdkPins, gen generatorConfig) ([]byte, string, err
 	}
 	model := modelName(o.Service, gen)
 	pkg := filepath.Base(cmp.Or(gen.SDKNames.PackageName, o.Service))
+	// The pins and names come from the PR and go into the cache path: one
+	// that is not a plain version or name is a missing model, never a path.
+	for _, v := range []string{pins.Core, pins.Service} {
+		if v != "" && !sdkVersionRE.MatchString(v) {
+			return nil, "", nil
+		}
+	}
+	if !sdkNameRE.MatchString(model) || !sdkNameRE.MatchString(pkg) {
+		return nil, "", nil
+	}
 	var rel, label string
 	switch {
 	case pins.Service != "":
 		v := "v" + strings.TrimLeft(pins.Service, "v")
 		rel, label = filepath.Join("models", "service", pkg, v), "service/"+pkg+"/"+v
 	case pins.Core != "":
-		rel, label = filepath.Join("models", filepath.Base(pins.Core)), pins.Core
+		rel, label = filepath.Join("models", pins.Core), pins.Core
 	default:
 		return nil, "", nil
 	}
