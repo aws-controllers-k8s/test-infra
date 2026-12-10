@@ -72,10 +72,20 @@
 # AUTOPILOT_DOD_HEAD_SHA: the head moved, and the Dispatcher gates the new one.
 # Dispatched, AUTOPILOT_DOD_CHECKS must be static or exec:
 #   - exec (autopilot-dod-exec, build cluster) runs the PR's code. Every build
-#     step runs as an unprivileged uid (autopilot-dod-sandbox.sh), $ARTIFACTS
-#     must be owned by this (root) uid and is made 0755, and exec-result.json
-#     is written to a private directory first and copied into $ARTIFACTS after
-#     dod exits. It holds no key: the Dispatcher reads only its ProwJob's state.
+#     step runs as an unprivileged uid (autopilot-dod-sandbox.sh). The
+#     Dispatcher reads only this job's ProwJob state, which Prow derives from
+#     the pod's containers, so before the first sandbox step the script, as
+#     root, makes the pod's shared volumes unwritable for that uid: $ARTIFACTS
+#     must be owned by this (root) uid, and it, Prow's logs volume (/logs,
+#     where the sidecar reads the job's exit code from marker-file.txt) and
+#     the code volume this script runs from (/home/prow/go, with every
+#     directory down to this script) are made 0755 and owned by root. Every
+#     sandbox step first checks, as the sandbox uid, that it cannot write any
+#     of them (AUTOPILOT_DOD_SANDBOX_PROTECT); one it can write fails the
+#     build check (BUILD_SANDBOX_FAILED). A marker file that exists before
+#     this script ends was not written by Prow: the job then fails.
+#     exec-result.json is written to a private directory first and copied
+#     into $ARTIFACTS, by exclusive create, after dod exits. It holds no key.
 #   - static (autopilot-dod, default cluster) runs no PR code and signs its
 #     verdict with:
 #   AUTOPILOT_DOD_SIGNING_KEY  the verdict signing key (default
@@ -99,15 +109,60 @@
 # roles can only write logs/autopilot-dod/* and logs/autopilot-dod-exec/*; no
 # API token). Only autopilot-dod mounts a secret, the signing key, and it runs
 # no PR code.
+#
+# Everything runs in main, called on the script's last line: bash has read the
+# whole file before the first command runs, so a rewrite of the file while it
+# runs changes nothing.
 set -euo pipefail
 
+# Prow's decoration: the logs volume (the marker file the sidecar reads the
+# job's exit code from, the process log, $ARTIFACTS), the code volume the
+# repositories are cloned into, and the tools volume. All are emptyDirs.
+PROW_LOGS_DIR=/logs
+PROW_CODE_DIR=/home/prow/go
+PROW_TOOLS_DIR=/tools
+
+# No verdict (exit 2) when an input is missing.
+die() { echo "autopilot-dod: $*" >&2; exit 2; }
+
+# lock_down makes each directory 0755, after checking that it is a directory
+# (not a symlink) owned by this uid: the sandbox uid can then neither write
+# into it nor rename what is in it.
+lock_down() {
+  local d
+  for d in "$@"; do
+    [ -d "$d" ] && [ ! -L "$d" ] || die "$d is not a directory"
+    [ "$(stat -c %u "$d")" = "$(id -u)" ] || die "$d is not owned by uid $(id -u)"
+    chmod 0755 "$d" || die "could not chmod $d"
+  done
+}
+
+# refuse_marker dies if Prow's marker file is already there: only the
+# entrypoint writes it, after this script exits.
+refuse_marker() {
+  local m="$1/marker-file.txt"
+  if [ -e "$m" ] || [ -L "$m" ]; then
+    die "$m exists before this job ended; it was not written by Prow"
+  fi
+}
+
+# copy_out copies $1 to $2/$3 by exclusive create: a target that already
+# exists, as a file or a symlink, is never written (or written through).
+copy_out() {
+  local dst="$2/$3"
+  [ -d "$2" ] && [ ! -L "$2" ] || die "$2 is not a directory"
+  if [ -e "$dst" ] || [ -L "$dst" ]; then
+    die "$dst already exists"
+  fi
+  (set -C; cat "$1" > "$dst") || die "could not copy $3 into $2"
+}
+
+main() {
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 TEST_INFRA_DIR="$(cd "$DIR/.." && pwd)"
 WORKSPACE_DIR="$(cd "$TEST_INFRA_DIR/.." && pwd)"
 CODEGEN_DIR="$WORKSPACE_DIR/code-generator"
 RUNTIME_DIR="$WORKSPACE_DIR/runtime"
-# No verdict (exit 2) when an input is missing.
-die() { echo "autopilot-dod: $*" >&2; exit 2; }
 CHECKS="${AUTOPILOT_DOD_CHECKS:-all}"
 case "$CHECKS" in
   all|static|exec) ;;
@@ -141,9 +196,24 @@ if [ -n "${AUTOPILOT_DOD_HEAD_SHA:-}" ]; then
       ;;
     exec)
       [ -z "${AUTOPILOT_DOD_SIGNING_KEY:-}" ] || die "the exec job holds no signing key"
-      # The sandboxed build must not be able to write here.
-      [ "$(stat -c %u "$ARTIFACTS")" = "$(id -u)" ] || die "$ARTIFACTS is not owned by uid $(id -u)"
-      chmod 0755 "$ARTIFACTS" || die "could not chmod $ARTIFACTS"
+      # The sandboxed build must not be able to write $ARTIFACTS, Prow's
+      # logs volume (the marker file the job's state comes from) or the code
+      # this script and the sandbox script run from.
+      case "$DIR/" in "$PROW_CODE_DIR"/*) ;; *) die "$DIR is not in Prow's code volume $PROW_CODE_DIR" ;; esac
+      code_dirs=("$PROW_CODE_DIR")
+      d="$DIR"
+      while [ "$d" != "$PROW_CODE_DIR" ]; do
+        code_dirs+=("$d")
+        d="$(dirname "$d")"
+      done
+      lock_down "$ARTIFACTS" "$PROW_LOGS_DIR" "${code_dirs[@]}"
+      if [ -e "$PROW_TOOLS_DIR" ] || [ -L "$PROW_TOOLS_DIR" ]; then lock_down "$PROW_TOOLS_DIR"; fi
+      refuse_marker "$PROW_LOGS_DIR"
+      protect=("$PROW_LOGS_DIR" "$ARTIFACTS" "${code_dirs[@]}" "$DIR/autopilot-dod.sh"
+        "$DIR/autopilot-dod-sandbox.sh" "$CODEGEN_DIR" "$RUNTIME_DIR" /tmp/ack-build-tools)
+      [ ! -e "$PROW_TOOLS_DIR" ] || protect+=("$PROW_TOOLS_DIR")
+      AUTOPILOT_DOD_SANDBOX_PROTECT="$(IFS=:; echo "${protect[*]}")"
+      export AUTOPILOT_DOD_SANDBOX_PROTECT
       OUT_DIR="$(mktemp -d)" || die "could not create a private result directory"
       chmod 0700 "$OUT_DIR"
       sandbox_args=(--build-sandbox "$DIR/autopilot-dod-sandbox.sh")
@@ -237,12 +307,19 @@ set +e
 /tmp/ack-build-tools "${args[@]}"
 code=$?
 set -e
+echo "ack-dod --checks $CHECKS exit code $code (0 pass, 1 fail, 2 no verdict, 3 pending)"
 if [ "$OUT_DIR" != "$ARTIFACTS" ]; then
+  # The build ran as the sandbox uid: no success if Prow's marker file is
+  # already there.
+  refuse_marker "$PROW_LOGS_DIR"
   for f in exec-result.json; do
     if [ -f "$OUT_DIR/$f" ]; then
-      cp "$OUT_DIR/$f" "$ARTIFACTS/$f" || die "could not copy $f into $ARTIFACTS"
+      copy_out "$OUT_DIR/$f" "$ARTIFACTS" "$f"
     fi
   done
 fi
-echo "ack-dod --checks $CHECKS exit code $code (0 pass, 1 fail, 2 no verdict, 3 pending)"
 exit "$code"
+}
+
+# Sourced (by the script tests), only the functions above are defined.
+if [ "${BASH_SOURCE[0]}" != "$0" ]; then return 0; fi; main "$@"; exit $?

@@ -223,12 +223,30 @@ too); it never writes.
     65532 (`setpriv --clear-groups --no-new-privs`), with a clean environment
     and its own HOME, Go caches and TMPDIR, and every process of that uid is
     killed (by real uid from `/proc/<pid>/status`; the image has no procps)
-    after each step; a survivor fails the step. `exec-result.json` is written
-    by root into a private `mktemp -d` directory and copied into
-    `$ARTIFACTS` (root-owned, made 0755). That file is unsigned and for
-    people only: the gate never reads it. regen-clean's `make
-    build-controller` runs as root, outside the sandbox, with `CGO_ENABLED=0`
-    and `GOTOOLCHAIN=local`.
+    after each step; a survivor fails the step. The gate trusts this job's
+    ProwJob state, which Prow derives from the pod's containers: the test
+    container exits with the script's code, and the sidecar reports the
+    exit code it reads from `/logs/marker-file.txt`. Prow's `/logs` (marker
+    file, process log, `$ARTIFACTS`) and `/home/prow/go` (the code volume
+    the script and the sandbox script run from) are 0777 emptyDirs, so
+    before the first sandbox step the script, as root, makes `$ARTIFACTS`,
+    `/logs`, `/tools`, `/home/prow/go` and every directory from there down
+    to `scripts/` root-owned 0755 (a symlink or another owner fails the
+    job). The sandbox uid can then neither write a marker file nor rename
+    `/logs/artifacts` or the checkout away. Every sandbox step, the build
+    check's probe first, checks as uid 65532 that it cannot write any of
+    them, the two scripts, `/tmp/ack-build-tools` or the code-generator and
+    runtime checkouts (`AUTOPILOT_DOD_SANDBOX_PROTECT`); one it can write
+    fails the build check with `BUILD_SANDBOX_FAILED`. A
+    `/logs/marker-file.txt` that exists before the script ends was not
+    written by Prow's entrypoint, and the job fails. `exec-result.json` is
+    written by root into a private `mktemp -d` directory and copied into
+    `$ARTIFACTS` by exclusive create (an existing file or symlink there is
+    never written through). That file is unsigned and for people only: the
+    gate never reads it. The script's body is one function called on its
+    last line, so a rewrite of the file during the run has no effect.
+    regen-clean's `make build-controller` runs as root, outside the
+    sandbox, with `CGO_ENABLED=0` and `GOTOOLCHAIN=local`.
   - `autopilot-dod` (default cluster, trusted) runs `dod --checks static`:
     only the checks that read git objects (path-allowlist, provenance,
     crd-diff, sensitive-field, code-scan, leak-inventory, sdk-pin,
@@ -257,9 +275,8 @@ too); it never writes.
     (`GATE_VERDICT_NOT_DELEGATED`) or names another exec job or head
     (`GATE_DELEGATED_REF_MISMATCH`) escalates. A head move stops both jobs
     and gates the new head.
-  - The presubmit `<service>-autopilot-dod` (opt-in, no services listed)
-    still runs every check in one job: it is unsigned, advisory, and runs on
-    the PR's code anyway.
+  - No other job runs dod: there is no dod presubmit. `--checks all`
+    remains the CLI default, for sdk-bump's in-process gate and hand runs.
 - **Why the dod verdict is signed** (owner decision 2026-11-18): the Prow
   logs bucket is writable by presubmits and by the exec job. In staging
   `pre-submit-service-account` has Pod Identity with `s3:Put*` and
@@ -523,6 +540,7 @@ All PRs stay human-merge (Phases 1-4); the org rulesets make that a control.
 - [ ] Before any lane gates for real: in staging, `kubectl exec` into a running `autopilot-dod` pod shows only the `autopilot-dod-role` Pod Identity variables and token file, the signing key and no other credential, and its log shows no `go build`, `make build-controller` or sandbox step (it runs no PR code). Optional (infra): a NetworkPolicy so test-pods on `default` cannot reach in-cluster services.
 - [ ] Before any lane gates for real: in staging, `kubectl exec` into a running `autopilot-dod-exec` pod on the build cluster shows only the `autopilot-dod-exec-role` Pod Identity variables and token file, no `/etc/autopilot-dod-signing`, no `GITHUB_TOKEN` and no other secret mount or credential; its role can `PutObject` under `logs/autopilot-dod-exec/` and is denied a `GetObject`, a `DeleteObject` and a `PutObject` under `logs/autopilot-dod/`; from the sandbox uid, `curl -m 5 http://169.254.169.254/latest/meta-data/` fails (IMDS blocked, or hop limit 1) and the Pod Identity endpoint returns only `autopilot-dod-exec-role`.
 - [ ] Before any lane gates for real: one staging gate runs both jobs on the same head: `autopilot-dod-exec` shows the `build` check passing under the sandbox (its log has no `build sandbox probe` failure and `exec-result.json` has no `build:BUILD_SANDBOX_FAILED`), so the pod can `setpriv` to uid 65532, and `autopilot-dod`'s verdict is `pending` with `delegated_ref` naming that exec job and head, and the gate passes.
+- [ ] Before any lane gates for real: staging probe of the exec job's pod. A sandboxed step (run through `scripts/autopilot-dod-sandbox.sh` in a running `autopilot-dod-exec` pod, after the script's lock-down) that runs `printf 0 > /logs/marker-file.txt` and one that runs `mv /logs/artifacts /logs/x` must both fail, as must writing under `/home/prow/go`. Then the sidecar and initupload must still upload that job's logs and artifacts with the root-owned 0755 `/logs` and `$ARTIFACTS`: `build-log.txt`, `finished.json` and `exec-result.json` are in the bucket, the ProwJob state matches the script's exit code, and the sidecar logs no `Failed to censor data` (censoring rewrites files in `/logs` and `$ARTIFACTS` in place, which needs write access there if the sidecar does not run as root). If they cannot, the gate needs an exec result the PR's code cannot write, not the ProwJob state.
 - [ ] Before any lane gates for real: `AUTOPILOT_AGENT_AUTHOR` and `AUTOPILOT_SDK_BUMP_AUTHOR` in `autopilot-dispatch.tpl` are the logins of the deployment's tokens (`gh api user --jq .login` with `agent-github-pat-token` and with sdk-bump's token; staging's agent token is `ack-test-agent`), and in staging the first gated PR's author matches (no `PR_AUTHOR_MISMATCH`).
 - [ ] To mark drafts ready: a test-infra PR adds `AUTOPILOT_PR_GITHUB_TOKEN` (a controller-repo token with Pull requests: write; ack-bot's PAT in Phase 1) to `autopilot-dispatch.tpl` and sets `AUTOPILOT_PR_WRITE: "true"`. Until then every gated draft stays draft and a person marks it ready.
 - [ ] Before `policy/new-resource.yaml` says `enabled: true` (infra): narrow `prow-build-workflow-runner-role`'s bucket-wide `s3:Get*`/`List*`/`Put*`/`DeleteObject` on the logs bucket to `s3:PutObject` on the prefixes agent jobs upload to (`logs/agent-workflow-*/*` and agent-plugin's `pr-logs/...`), so an agent cannot overwrite other runs' results or delete logs. The new-resource lane stays off until then.
