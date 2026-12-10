@@ -69,8 +69,8 @@ sdk-pin, ignore-effective) on --base-ref (its merge base with --head-ref) ..
 --change-class picks the binding checks. Prints the ack.autopilot.verdict/v2
 document (--output json) or a summary (text), and writes the exact bytes to
 --verdict-out and "Gate-Verdict: sha256:<hex>" to --trailer-out.
---checks picks what runs. all (the default, and what the presubmit runs) runs
-every check here. static runs everything but build and regen-clean, none of
+--checks picks what runs. all (the default) runs every check here, as
+sdk-bump does in-process. static runs everything but build and regen-clean, none of
 which executes PR code: besides git it runs only --ack-generate's
 crd-compat-check (or reads --crd-compat-json), and it fetches the head pin's
 SDK model JSON into --cache-dir as data when it is not there. It takes no
