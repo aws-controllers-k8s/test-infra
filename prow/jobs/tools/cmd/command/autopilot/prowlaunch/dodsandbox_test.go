@@ -80,6 +80,9 @@ func TestDodBuildSandboxScript(t *testing.T) {
 		`lock_down "$ARTIFACTS" "$PROW_LOGS_DIR" "${code_dirs[@]}"`,
 		`refuse_marker "$PROW_LOGS_DIR"`, "export AUTOPILOT_DOD_SANDBOX_PROTECT",
 		`copy_out "$OUT_DIR/$f" "$ARTIFACTS" "$f"`, "(set -C; cat",
+		// A pending static verdict is the signing job's success, once
+		// checked.
+		`[ "$verified" = 3 ] || die`, "code=0",
 		// The static verdict is signed with the mounted key.
 		"${AUTOPILOT_DOD_SIGNING_KEY:-/etc/autopilot-dod-signing/key}",
 		`--sign-key "$SIGN_KEY"`, `--signature-out "$OUT_DIR/verdict.sig"`,
