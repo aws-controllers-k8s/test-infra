@@ -266,3 +266,38 @@ func TestTickTreatsTheGatePairAsOneClaim(t *testing.T) {
 type gateInventory struct{ gateLauncher }
 
 func (g gateInventory) Active(context.Context) ([]ActiveJob, error) { return g.active, g.activeErr }
+
+// A signed verdict that ran every check itself (pass, check_set all) never
+// passes a Dispatcher gate, whatever the exec job did: the gate escalates,
+// records no pass and marks nothing ready. gateFailed, which decides
+// failures, escalates one too if it is ever handed one.
+func TestGateNeverPassesAnUndelegatedVerdict(t *testing.T) {
+	for _, exec := range []JobState{JobSucceeded, JobFailed} {
+		w, gh, l, e := pairGating(t)
+		finishGate(t, l, w, dod.StatusPending, exec)
+		d := w.Claim.LaunchID
+		l.verdicts[d] = verdictFor(t, w, dod.StatusPass, "")
+		l.sigs[d] = signFor(t, l.verdicts[d])
+		items := ledgerOf(w)
+		assert.Empty(t, gate(context.Background(), items, e), exec)
+		assert.Equal(t, ledger.Escalated, w.State, exec)
+		assert.Equal(t, "GATE_VERDICT_NOT_DELEGATED", last(w).Reason, exec)
+		assert.NotEqual(t, ledger.GatePass, w.Gate.Verdict, exec)
+		assert.Empty(t, gh.ready, exec)
+		assertLints(t, items)
+	}
+
+	for _, wf := range []string{dodWorkflow, "sdk-bump"} {
+		w, gh, _, e := pairGating(t)
+		w.Claim.Workflow = wf
+		v, err := dod.ParseVerdict(verdictFor(t, w, dod.StatusPass, ""))
+		require.NoError(t, err)
+		pr := gh.prs[7]
+		require.NoError(t, gateFailed(context.Background(), w, pr, e, v, dod.Digest([]byte("x"))), wf)
+		assert.Equal(t, ledger.Escalated, w.State, wf)
+		assert.Equal(t, "GATE_VERDICT_NOT_DELEGATED", last(w).Reason, wf)
+		assert.NotEqual(t, ledger.GatePass, w.Gate.Verdict, wf)
+		assert.Empty(t, gh.ready, wf)
+		assert.Nil(t, w.Claim, wf)
+	}
+}
