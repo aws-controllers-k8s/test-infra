@@ -178,13 +178,14 @@ func checkRegen(ctx context.Context, scratch gitRepo, head string, o regenOption
 	}
 	// make build-controller builds bin/ack-generate first; the release step
 	// would otherwise look for it and the templates at a GOPATH-relative path.
-	// It runs as root, outside the build sandbox, in the pod that holds the
-	// signing key. ack-generate executes the PR's generator.yaml and hook
-	// templates (text/template, no exec), and controller-gen loads the PR's
-	// packages through go list, honouring its go.mod. With cgo off and only
-	// the image's toolchain, that compiles and runs none of the PR's code: no
-	// C compiler or pkg-config with the PR's #cgo flags, and no toolchain
-	// download a go.mod directive asks for.
+	// It runs as root, outside the build sandbox. The Dispatcher runs it
+	// only in the exec job, which holds no signing key, and sdk-bump's
+	// in-process gate holds no dod key either. ack-generate executes the
+	// PR's generator.yaml and hook templates (text/template, no exec), and
+	// controller-gen loads the PR's packages through go list, honouring its
+	// go.mod. With cgo off and only the image's toolchain, that compiles and
+	// runs none of the PR's code: no C compiler or pkg-config with the PR's
+	// #cgo flags, and no toolchain download a go.mod directive asks for.
 	env := []string{"CGO_ENABLED=0", "GOTOOLCHAIN=local",
 		"SERVICE=" + o.Service, "SERVICE_CONTROLLER_SOURCE_PATH=" + scratch.dir,
 		"ACK_GENERATE_BIN_PATH=" + filepath.Join(o.CodegenDir, "bin", "ack-generate"),
