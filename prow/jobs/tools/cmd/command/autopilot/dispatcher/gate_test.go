@@ -301,7 +301,7 @@ func TestGateAddFieldLaunchesDodThenPasses(t *testing.T) {
 	gate(context.Background(), items, e)
 	assert.Equal(t, ledger.Gating, w.State)
 
-	// The static job is done (exit 3, a Prow failure), the exec job not yet.
+	// The static job is done (pending, a Prow success), the exec job not yet.
 	finishGate(t, l, w, dod.StatusPending, "")
 	assert.Empty(t, gate(context.Background(), items, e))
 	assert.Equal(t, ledger.Gating, w.State)

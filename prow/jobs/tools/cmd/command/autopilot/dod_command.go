@@ -257,6 +257,15 @@ func runDod(ctx context.Context, f dodFlags, stdin io.Reader, out, errw io.Write
 		if err := os.WriteFile(f.signatureOut, dod.Sign(signKey, b), 0o644); err != nil {
 			return noVerdict(err)
 		}
+		// What the gate will check, read back: a signature that does not
+		// verify is no verdict.
+		sig, err := os.ReadFile(f.signatureOut)
+		if err == nil {
+			err = dod.VerifySignature(signKey.Public().(ed25519.PublicKey), b, sig)
+		}
+		if err != nil {
+			return noVerdict(fmt.Errorf("the signature written to %s does not verify: %w", f.signatureOut, err))
+		}
 	}
 	if f.trailerOut != "" {
 		if err := os.WriteFile(f.trailerOut, []byte(dod.Trailer(b)+"\n"), 0o644); err != nil {

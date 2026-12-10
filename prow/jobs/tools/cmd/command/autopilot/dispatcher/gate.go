@@ -221,8 +221,9 @@ func gateOne(ctx context.Context, w *ledger.WorkItem, e prEnv) error {
 		if err != nil {
 			return err
 		}
-		// dod exits 3 (pending) when the static checks pass, which Prow
-		// records as failure: a finished job's verdict decides, not its state.
+		// A finished job's verdict decides, not its state: the static job
+		// succeeds on a pending verdict and fails on a failing one, and
+		// either way its signed verdict is read.
 		switch {
 		case st.Phase == PhaseFinished && (st.Job == JobAborted || st.Job == JobErrored):
 			return envRetry(ctx, w, pr, e, "GATE_JOB_"+strings.ToUpper(string(st.Job)))

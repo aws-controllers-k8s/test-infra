@@ -267,6 +267,23 @@ type gateInventory struct{ gateLauncher }
 
 func (g gateInventory) Active(context.Context) ([]ActiveJob, error) { return g.active, g.activeErr }
 
+// The static job's state does not decide: its signed verdict is read
+// whether Prow recorded the job as a success (a pending verdict, exit 0) or
+// a failure (any other exit), and only that verdict and the exec job pass.
+func TestGatePairReadsTheVerdictWhateverTheStaticJobState(t *testing.T) {
+	for _, job := range []JobState{JobSucceeded, JobFailed} {
+		w, gh, l, e := pairGating(t)
+		passGateJobs(t, l, w)
+		l.statuses[w.Claim.LaunchID] = Status{Phase: PhaseFinished, Job: job}
+		items := ledgerOf(w)
+		assert.Empty(t, gate(context.Background(), items, e), job)
+		assert.Equal(t, ledger.HumanReview, w.State, job)
+		assert.Equal(t, ledger.GatePass, w.Gate.Verdict, job)
+		assert.Equal(t, []int{7}, gh.ready, job)
+		assertLints(t, items)
+	}
+}
+
 // A signed verdict that ran every check itself (pass, check_set all) never
 // passes a Dispatcher gate, whatever the exec job did: the gate escalates,
 // records no pass and marks nothing ready. gateFailed, which decides

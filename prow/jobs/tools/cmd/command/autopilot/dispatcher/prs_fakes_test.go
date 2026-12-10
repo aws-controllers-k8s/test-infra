@@ -234,8 +234,9 @@ func buildVerdict(t *testing.T, w *ledger.WorkItem, status dod.Status, reclassif
 }
 
 // finishGate ends w's dod gate (the pair its claim and gate name): the dod
-// job finished (dod exits 3 on pending, a Prow failure) with a signed static
-// verdict of status, and the exec job ended as exec ("" leaves it alone).
+// job finished with a signed static verdict of status (the script exits 0
+// on a pending verdict, a Prow success, and 1 on a failure), and the exec
+// job ended as exec ("" leaves it alone).
 func finishGate(t *testing.T, l gateLauncher, w *ledger.WorkItem, status dod.Status, exec JobState, reasons ...string) {
 	t.Helper()
 	require.NotNil(t, w.Claim)
@@ -243,7 +244,10 @@ func finishGate(t *testing.T, l gateLauncher, w *ledger.WorkItem, status dod.Sta
 	require.NotNil(t, w.Gate)
 	d, x := w.Claim.LaunchID, w.Gate.ExecLaunchID
 	require.Equal(t, execID(d), x)
-	l.statuses[d] = Status{Phase: PhaseFinished, Job: JobFailed}
+	l.statuses[d] = Status{Phase: PhaseFinished, Job: JobSucceeded}
+	if status == dod.StatusFail {
+		l.statuses[d] = Status{Phase: PhaseFinished, Job: JobFailed}
+	}
 	l.verdicts[d] = staticVerdictFor(t, w, status, x, "", reasons...)
 	l.sigs[d] = signFor(t, l.verdicts[d])
 	if exec != "" {

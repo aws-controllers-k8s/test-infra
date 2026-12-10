@@ -258,8 +258,13 @@ too); it never writes.
     no sandbox (`dod` refuses `--build-sandbox` with `--checks static`, and
     `--sign-key` with `--checks exec`). Its verdict lists `build` and
     `regen-clean` as delegated (`check_set: static`, `delegated_ref:
-    <exec launch id>@<head>`), so it is `pending` at best (exit 3, which Prow
-    records as a failed job: the gate reads the verdict, not the state).
+    <exec launch id>@<head>`), so it is `pending` at best. `dod` exits 3
+    for pending; the script, dispatched, turns that into 0 once the
+    signature is written (`dod` reads it back and checks it) and
+    `verify-verdict` finds the verdict consistent and pending for the head,
+    so a gate that passes leaves a green `autopilot-dod` job. The gate reads
+    the verdict of any finished static job, success or failure, never its
+    state alone.
   - The gate passes only when the signed verdict is valid, `pending`,
     `check_set: static`, delegates exactly `build` and `regen-clean`, its
     `delegated_ref` names this gate's exec launch and the gated head, and
