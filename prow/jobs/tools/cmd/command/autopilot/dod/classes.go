@@ -72,8 +72,8 @@ var CheckOrder = []string{
 
 // Check sets: what one dod run does (Options.CheckSet, --checks).
 const (
-	// CheckSetAll runs every check in one process; the presubmit and
-	// sdk-bump's in-process gate use it.
+	// CheckSetAll runs every check in one process; sdk-bump's in-process
+	// gate uses it.
 	CheckSetAll = "all"
 	// CheckSetStatic runs StaticChecks and writes a verdict that lists
 	// ExecChecks as delegated: they were not run here and the verdict does not

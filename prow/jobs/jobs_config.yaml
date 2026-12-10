@@ -120,13 +120,6 @@ ignore_field_drift_test_services:
 chainsaw_test_services:
 - ec2
 
-# ACK Autopilot ack-dod: services that get the optional <service>-autopilot-dod
-# presubmit, started only by hand with /test. It runs ack-dod and uploads its
-# verdict. It mounts no secrets, but runs PR code as pre-submit-service-account,
-# so the verdict is advisory (unsandboxed, unsigned). Keep this empty until the
-# dod build is sandboxed and its verdict signed.
-autopilot_dod_services: []
-
 # List of AWS services onboarded for soak testing, executing in their Prow
 # cluster on every release
 soak_test_on_release_service_names: []
