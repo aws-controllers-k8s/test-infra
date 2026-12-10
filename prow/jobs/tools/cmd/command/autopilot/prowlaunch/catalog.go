@@ -347,7 +347,7 @@ func dodArgEnv(extra map[string]string) map[string]string {
 
 // DOD is the signing half of the Dispatcher's gate: scripts/autopilot-dod.sh
 // with AUTOPILOT_DOD_CHECKS=static on one PR head, in the
-// auto-generate-controllers image like the <service>-autopilot-dod presubmit.
+// auto-generate-controllers image.
 // It runs no PR code: only the checks that read git objects, ack-generate
 // crd-compat-check (built from code-generator main) over the PR's CRD YAML,
 // and the SDK model fetched as data. build and regen-clean are delegated to
@@ -395,8 +395,11 @@ func DOD(image, org string) Workflow {
 // on the build cluster with the other jobs that run PR code. It runs build
 // and regen-clean, the PR's code, with every build step as the sandbox uid
 // (autopilot-dod-sandbox.sh), and writes an unsigned exec-result.json for
-// people; the gate reads only its ProwJob's state, which Prow writes, not the
-// pod. It holds nothing: no signing key, no GitHub token, no secret volume
+// people; the gate reads only its ProwJob's state, which Prow derives from the
+// pod's containers. Before the first sandbox step the script makes Prow's logs
+// volume (the marker file), $ARTIFACTS and the code volume it runs from
+// unwritable for the sandbox uid, and every sandbox step checks that they
+// are. It holds nothing: no signing key, no GitHub token, no secret volume
 // and no Kubernetes API token. It runs as its own ServiceAccount,
 // autopilot-dod-exec, whose Pod Identity can only write
 // logs/autopilot-dod-exec/*.

@@ -52,6 +52,10 @@ func TestDodBuildSandboxScript(t *testing.T) {
 		// Staging e2e: VCS stamping fails for uid 65532 in the root-owned
 		// checkout (exit 128), and is irrelevant to the checks.
 		"-buildvcs=false",
+		// The exec job's protected paths are probed as the sandbox uid
+		// before every command; a probe that does not answer ok fails.
+		`IFS=: read -r -a protect <<<"$AUTOPILOT_DOD_SANDBOX_PROTECT"`,
+		`if [ -w "$p" ]; then echo "writable $p"; fi`, `[ "$probe" = ok ] || fail`,
 	} {
 		assert.True(t, strings.Contains(string(b), want), "the sandbox script has %q", want)
 	}
@@ -68,7 +72,14 @@ func TestDodBuildSandboxScript(t *testing.T) {
 	d, err := os.ReadFile(filepath.Join(scriptsDir, "autopilot-dod.sh"))
 	require.NoError(t, err)
 	for _, want := range []string{
-		`--build-sandbox "$DIR/autopilot-dod-sandbox.sh"`, `chmod 0755 "$ARTIFACTS"`, "mktemp -d",
+		`--build-sandbox "$DIR/autopilot-dod-sandbox.sh"`, "mktemp -d",
+		// Before the first sandbox step, as root: $ARTIFACTS, Prow's logs
+		// volume and the code volume down to this script are 0755 and
+		// root's, and the sandbox probes that it cannot write them.
+		`chmod 0755 "$d"`, "PROW_LOGS_DIR=/logs", "PROW_CODE_DIR=/home/prow/go",
+		`lock_down "$ARTIFACTS" "$PROW_LOGS_DIR" "${code_dirs[@]}"`,
+		`refuse_marker "$PROW_LOGS_DIR"`, "export AUTOPILOT_DOD_SANDBOX_PROTECT",
+		`copy_out "$OUT_DIR/$f" "$ARTIFACTS" "$f"`, "(set -C; cat",
 		// The static verdict is signed with the mounted key.
 		"${AUTOPILOT_DOD_SIGNING_KEY:-/etc/autopilot-dod-signing/key}",
 		`--sign-key "$SIGN_KEY"`, `--signature-out "$OUT_DIR/verdict.sig"`,
@@ -90,6 +101,16 @@ func TestDodBuildSandboxScript(t *testing.T) {
 	assert.Contains(t, ds[exec:end], "sandbox_args=(")
 	assert.NotContains(t, ds[exec:end], "sign_args=(")
 	assert.False(t, strings.Contains(string(d), `origin "pull/`), "no fetch from origin: clonerefs adds no remote")
+	// The lock-down, the marker check and the protected paths belong to
+	// exec, and come before dod runs any sandbox step.
+	assert.Contains(t, ds[exec:end], `lock_down "$ARTIFACTS"`)
+	assert.Contains(t, ds[exec:end], `refuse_marker "$PROW_LOGS_DIR"`)
+	assert.NotContains(t, ds[static:exec], "lock_down")
+	run := strings.Index(ds, `/tmp/ack-build-tools "${args[@]}"`)
+	require.Greater(t, run, end)
+	after := ds[run:]
+	assert.Less(t, strings.Index(after, `refuse_marker "$PROW_LOGS_DIR"`), strings.Index(after, "copy_out"), "the marker is checked again before the result is copied")
+	assert.NotContains(t, ds, `cp "$OUT_DIR/$f"`, "no copy that writes through a planted file")
 }
 
 // TestSDKBumpScriptSandboxesItsBuilds: the sdk-bump job runs its own
