@@ -19,6 +19,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -337,4 +338,137 @@ func TestRunDefaultCheckSetIsAll(t *testing.T) {
 	assert.Equal(t, CheckSetAll, a.CheckSet)
 	assert.Empty(t, a.Delegated)
 	assert.Empty(t, a.DelegatedRef)
+}
+
+// nonRegularCRDs are heads whose CRD paths crd-compat-check must not read:
+// a symlinked CRD file, a symlinked CRD directory, a symlinked parent. Each
+// returns the path dod reports.
+var nonRegularCRDs = map[string]func(t *testing.T, f *fixture, target string) string{
+	"file symlink": func(t *testing.T, f *fixture, target string) string {
+		p := "config/crd/bases/widgets.yaml"
+		f.repo.Remove(p)
+		require.NoError(t, os.Symlink(target, filepath.Join(f.repo.Dir, p)))
+		return p
+	},
+	"directory symlink": func(t *testing.T, f *fixture, target string) string {
+		require.NoError(t, os.MkdirAll(filepath.Join(f.repo.Dir, "helm"), 0o755))
+		require.NoError(t, os.Symlink(filepath.Dir(target), filepath.Join(f.repo.Dir, "helm", "crds")))
+		return "helm/crds"
+	},
+	"parent symlink": func(t *testing.T, f *fixture, target string) string {
+		require.NoError(t, os.RemoveAll(filepath.Join(f.repo.Dir, "config")))
+		require.NoError(t, os.Symlink(filepath.Dir(target), filepath.Join(f.repo.Dir, "config")))
+		return "config"
+	},
+}
+
+// A head whose CRD paths hold anything but regular files fails crd-diff
+// (binding) with CRD_PATH_NOT_REGULAR_FILE, and crd-compat-check, which
+// reads them with os.ReadFile in the job that holds the signing key, never
+// runs.
+func TestRunRefusesNonRegularCRDPaths(t *testing.T) {
+	for name, edit := range nonRegularCRDs {
+		f := sdkBump(t)
+		secret := filepath.Join(t.TempDir(), "key")
+		require.NoError(t, os.WriteFile(secret, []byte("signing key"), 0o600))
+		bad := edit(t, &f, secret)
+		f.head = f.repo.CommitAs(dodtest.Bot, "edit"+bumpTrailers)
+
+		o := staticOptions(t, f)
+		var calls []string
+		o.CRDCompatJSON, o.ACKGenerate = nil, "/opt/codegen/bin/ack-generate"
+		o.Run = crdCompatOnly(t, f, compatJSON(t, f.base), &calls)
+		v, err := Run(context.Background(), o)
+		require.NoError(t, err, name)
+		assert.Empty(t, calls, "%s: crd-compat-check must not run", name)
+		assert.Equal(t, StatusFail, v.Verdict, name)
+		assert.Contains(t, v.Reasons, "crd-diff:"+ReasonCRDPathNotRegular, name)
+		c, ok := checkByID(v.Checks, CheckCRDDiff)
+		require.True(t, ok, name)
+		assert.True(t, c.Binding, name)
+		require.NotEmpty(t, c.Findings, name)
+		assert.Equal(t, bad, c.Findings[0].File, name)
+		require.NoError(t, Consistent(v), name)
+
+		// A document given as a file is refused for the same head.
+		o = staticOptions(t, f)
+		o.CRDCompatJSON = compatJSON(t, f.base, f.head)
+		v, err = Run(context.Background(), o)
+		require.NoError(t, err, name)
+		assert.Contains(t, v.Reasons, "crd-diff:"+ReasonCRDPathNotRegular, name)
+	}
+}
+
+// The same holds for an all run, which also runs crd-compat-check.
+func TestRunAllRefusesASymlinkedCRD(t *testing.T) {
+	f := sdkBump(t)
+	secret := filepath.Join(t.TempDir(), "key")
+	require.NoError(t, os.WriteFile(secret, []byte("signing key"), 0o600))
+	nonRegularCRDs["file symlink"](t, &f, secret)
+	f.head = f.repo.CommitAs(dodtest.Bot, "edit"+bumpTrailers)
+	delete(f.regen, "config/crd/bases/widgets.yaml")
+	o := options(t, f)
+	o.CRDCompatJSON, o.ACKGenerate = nil, "/opt/codegen/bin/ack-generate"
+	inner := fakeTools(t, f, compatJSON(t, f.base), 0)
+	o.Run = func(ctx context.Context, dir string, env []string, name string, args ...string) ([]byte, []byte, error) {
+		if strings.HasSuffix(name, "ack-generate") {
+			t.Errorf("crd-compat-check ran: %v", args)
+		}
+		return inner(ctx, dir, env, name, args...)
+	}
+	v, err := Run(context.Background(), o)
+	require.NoError(t, err)
+	assert.Equal(t, StatusFail, v.Verdict)
+	assert.Contains(t, v.Reasons, "crd-diff:"+ReasonCRDPathNotRegular)
+	b, err := os.ReadFile(secret)
+	require.NoError(t, err)
+	assert.Equal(t, "signing key", string(b))
+}
+
+// Regular CRD files, executable or not, are what crd-compat-check reads.
+func TestCRDPathProblemAllowsRegularFiles(t *testing.T) {
+	f := sdkBump(t)
+	f.repo.Write("helm/crds/widgets.yaml", crdFixture)
+	require.NoError(t, os.Chmod(filepath.Join(f.repo.Dir, "helm/crds/widgets.yaml"), 0o755))
+	f.repo.Write("helm/crds/sub/README.md", "x\n")
+	f.repo.Write("config/rbac/role.yaml", "x\n")
+	head := f.repo.CommitAs(dodtest.Bot, "edit"+bumpTrailers)
+	bad, err := crdPathProblem(context.Background(), gitRepo{dir: f.repo.Dir}, head)
+	require.NoError(t, err)
+	assert.Empty(t, bad)
+	assert.Empty(t, crdDiskProblem(f.repo.Dir))
+}
+
+// crdDiskProblem checks the checkout itself before the tool runs there.
+func TestCRDDiskProblem(t *testing.T) {
+	dir := t.TempDir()
+	assert.Empty(t, crdDiskProblem(dir), "no CRD directories")
+	require.NoError(t, os.MkdirAll(filepath.Join(dir, "config/crd/bases"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "config/crd/bases/a.yaml"), nil, 0o644))
+	assert.Empty(t, crdDiskProblem(dir))
+	require.NoError(t, os.Symlink("/dev/zero", filepath.Join(dir, "config/crd/bases/b.yaml")))
+	assert.Equal(t, "config/crd/bases/b.yaml", crdDiskProblem(dir))
+
+	dir = t.TempDir()
+	require.NoError(t, os.MkdirAll(filepath.Join(dir, "helm"), 0o755))
+	require.NoError(t, os.Symlink("/etc", filepath.Join(dir, "helm/crds")))
+	assert.Equal(t, "helm/crds", crdDiskProblem(dir))
+}
+
+// A submodule under a CRD path is not a regular file either. (A head that
+// adds one gives no verdict before this, since the diff cannot read it, so
+// this asks crdPathProblem directly.)
+func TestCRDPathProblemRefusesASubmodule(t *testing.T) {
+	f := sdkBump(t)
+	p := "config/crd/bases/vendored.yaml"
+	sub := filepath.Join(f.repo.Dir, filepath.FromSlash(p))
+	require.NoError(t, os.MkdirAll(sub, 0o755))
+	for _, args := range [][]string{{"init", "--quiet"}, {"-c", "user.email=x@example.com", "-c", "user.name=x", "commit", "--quiet", "--allow-empty", "-m", "sub"}} {
+		out, err := exec.Command("git", append([]string{"-C", sub}, args...)...).CombinedOutput()
+		require.NoError(t, err, string(out))
+	}
+	head := f.repo.CommitAs(dodtest.Bot, "edit"+bumpTrailers)
+	bad, err := crdPathProblem(context.Background(), gitRepo{dir: f.repo.Dir}, head)
+	require.NoError(t, err)
+	assert.Equal(t, p, bad)
 }
