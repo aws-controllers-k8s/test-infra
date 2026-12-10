@@ -320,12 +320,23 @@ func gateOne(ctx context.Context, w *ledger.WorkItem, e prEnv) error {
 	if w.Claim.Workflow == dodWorkflow && v.Verdict != dod.StatusFail {
 		return gateExec(ctx, w, pr, e, v, want)
 	}
-	// A failed verdict (for the dod gate, the static checks) is the PR's
-	// answer, whatever the exec job does: each way out below stops it.
+	return gateFailed(ctx, w, pr, e, v, want)
+}
+
+// gateFailed decides a gate on a failed verdict (for the dod gate, the
+// static checks), which is the PR's answer whatever the exec job does: each
+// way out below stops it. Only a failure gets here: a dod verdict that is
+// not one goes to gateExec, and an sdk-bump pass to a dod gate. Anything
+// else escalates and is never recorded, so no path through here passes a
+// gate without its exec job.
+func gateFailed(ctx context.Context, w *ledger.WorkItem, pr PR, e prEnv, v *dod.Verdict, want string) error {
+	if v.Verdict != dod.StatusFail {
+		abortClaim(ctx, w, e)
+		finish(w, ledger.Escalated, e.ts, "GATE_VERDICT_NOT_DELEGATED", &ledger.Verdict{Outcome: OutcomeNeedsHuman, Reason: "GATE_VERDICT_NOT_DELEGATED"})
+		return nil
+	}
 	recordGate(w, pr, v, want, e.ts)
 	switch {
-	case v.Verdict == dod.StatusPass:
-		return passGate(ctx, w, pr, e, needsJudgement(v))
 	case v.ReclassifyTo != "":
 		abortClaim(ctx, w, e)
 		reason := "GATE_RECLASSIFY_" + strings.ToUpper(strings.ReplaceAll(v.ReclassifyTo, "-", "_"))
