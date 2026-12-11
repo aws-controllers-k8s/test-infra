@@ -165,3 +165,46 @@ func TestDispatchScriptDoesNotRetryOtherPushFailures(t *testing.T) {
 	assert.Contains(t, out, "[remote rejected]")
 	assert.Equal(t, 1, calls)
 }
+
+// dodScript is scripts/autopilot-dod.sh, relative to this package.
+const dodScript = "../../../../../../scripts/autopilot-dod.sh"
+
+// runDodScript runs the dod script with only env set (bash: ACK_TEST_BASH, or
+// bash on PATH) and returns its output and exit code.
+func runDodScript(t *testing.T, env ...string) (string, int) {
+	t.Helper()
+	bash := os.Getenv("ACK_TEST_BASH")
+	if bash == "" {
+		var err error
+		if bash, err = exec.LookPath("bash"); err != nil {
+			t.Skip("no bash")
+		}
+	}
+	cmd := exec.Command(bash, dodScript)
+	cmd.Env = append([]string{"PATH=" + os.Getenv("PATH"), "HOME=" + t.TempDir()}, env...)
+	out, err := cmd.CombinedOutput()
+	var ee *exec.ExitError
+	require.ErrorAs(t, err, &ee, string(out))
+	return string(out), ee.ExitCode()
+}
+
+// The check-set selector is checked before anything is read or built.
+func TestDodScriptChecksSelector(t *testing.T) {
+	for name, tc := range map[string]struct {
+		env  []string
+		want string
+	}{
+		"unknown set":            {[]string{"AUTOPILOT_DOD_CHECKS=most"}, "AUTOPILOT_DOD_CHECKS must be all, static or exec"},
+		"crd document with all":  {[]string{"AUTOPILOT_DOD_CRD_COMPAT_JSON=/x.json"}, "are for AUTOPILOT_DOD_CHECKS=static"},
+		"delegated ref for exec": {[]string{"AUTOPILOT_DOD_CHECKS=exec", "AUTOPILOT_DOD_DELEGATED_REF=x"}, "are for AUTOPILOT_DOD_CHECKS=static"},
+		"ack-generate with all":  {[]string{"AUTOPILOT_DOD_ACK_GENERATE=/x"}, "are for AUTOPILOT_DOD_CHECKS=static"},
+		"both crd sources":       {[]string{"AUTOPILOT_DOD_CHECKS=static", "AUTOPILOT_DOD_ACK_GENERATE=/x", "AUTOPILOT_DOD_CRD_COMPAT_JSON=/y"}, "not both"},
+		// A valid set gets as far as the next required input.
+		"static is accepted": {[]string{"AUTOPILOT_DOD_CHECKS=static", "AUTOPILOT_DOD_DELEGATED_REF=x"}, "SERVICE must be set"},
+		"default is all":     {nil, "SERVICE must be set"},
+	} {
+		out, code := runDodScript(t, tc.env...)
+		assert.Equal(t, 2, code, name)
+		assert.Contains(t, out, tc.want, name)
+	}
+}
