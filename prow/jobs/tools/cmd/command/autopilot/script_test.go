@@ -14,6 +14,7 @@
 package autopilot
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -23,14 +24,14 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// ingestScript is scripts/autopilot-ingest.sh, relative to this package.
-const ingestScript = "../../../../../../scripts/autopilot-ingest.sh"
+// dispatchScript is scripts/autopilot-dispatch.sh, relative to this package.
+const dispatchScript = "../../../../../../scripts/autopilot-dispatch.sh"
 
-// runIngestScript runs the ingest script with a fake git that, on clone,
+// runDispatchScript runs the dispatch script with a fake git that, on clone,
 // records what the askpass helper hands it and then fails, so nothing is
 // fetched. It returns the script's output and the recorded password, or ""
 // when git never ran a clone.
-func runIngestScript(t *testing.T, env ...string) (string, string) {
+func runDispatchScript(t *testing.T, env ...string) (string, string) {
 	t.Helper()
 	if _, err := exec.LookPath("sh"); err != nil {
 		t.Skip("no sh")
@@ -42,7 +43,7 @@ func runIngestScript(t *testing.T, env ...string) (string, string) {
 	bin := filepath.Join(dir, "ack-build-tools")
 	require.NoError(t, os.WriteFile(bin, []byte("#!/bin/sh\nexit 0\n"), 0o755))
 
-	cmd := exec.Command("sh", ingestScript, "aws-controllers-k8s")
+	cmd := exec.Command("sh", dispatchScript, "aws-controllers-k8s")
 	cmd.Env = append([]string{
 		"PATH=" + dir + ":" + os.Getenv("PATH"),
 		"HOME=" + dir,
@@ -60,26 +61,107 @@ func runIngestScript(t *testing.T, env ...string) (string, string) {
 	return string(out), string(got)
 }
 
-func TestIngestScriptWriteModeNeedsLedgerToken(t *testing.T) {
-	out, pass := runIngestScript(t, "AUTOPILOT_LEDGER_WRITE=true")
+func TestDispatchScriptWriteModeNeedsLedgerToken(t *testing.T) {
+	out, pass := runDispatchScript(t, "AUTOPILOT_LEDGER_WRITE=true")
 	assert.Contains(t, out, "needs AUTOPILOT_LEDGER_TOKEN")
 	assert.Empty(t, pass, "must fail before cloning")
 }
 
-func TestIngestScriptWriteModeRefusesSharedToken(t *testing.T) {
-	out, pass := runIngestScript(t, "AUTOPILOT_LEDGER_WRITE=true", "AUTOPILOT_LEDGER_TOKEN=shared-pat")
+func TestDispatchScriptWriteModeRefusesSharedToken(t *testing.T) {
+	out, pass := runDispatchScript(t, "AUTOPILOT_LEDGER_WRITE=true", "AUTOPILOT_LEDGER_TOKEN=shared-pat")
 	assert.Contains(t, out, "must not be the shared GITHUB_TOKEN")
 	assert.Empty(t, pass, "must fail before cloning")
 }
 
-func TestIngestScriptWriteModeUsesLedgerToken(t *testing.T) {
-	out, pass := runIngestScript(t, "AUTOPILOT_LEDGER_WRITE=true", "AUTOPILOT_LEDGER_TOKEN=ledger-token")
+func TestDispatchScriptWriteModeUsesLedgerToken(t *testing.T) {
+	out, pass := runDispatchScript(t, "AUTOPILOT_LEDGER_WRITE=true", "AUTOPILOT_LEDGER_TOKEN=ledger-token")
 	assert.Contains(t, out, "could not clone")
 	assert.Equal(t, "ledger-token\n", pass)
 }
 
-func TestIngestScriptDryRunUsesGitHubToken(t *testing.T) {
-	out, pass := runIngestScript(t, "AUTOPILOT_LEDGER_TOKEN=ledger-token")
+func TestDispatchScriptDryRunUsesGitHubToken(t *testing.T) {
+	out, pass := runDispatchScript(t, "AUTOPILOT_LEDGER_TOKEN=ledger-token")
 	assert.Contains(t, out, "could not clone")
 	assert.Equal(t, "shared-pat\n", pass)
+}
+
+func TestDispatchScriptCommentNeedsLedgerWrite(t *testing.T) {
+	out, pass := runDispatchScript(t, "AUTOPILOT_COMMENT=true", "AUTOPILOT_LEDGER_TOKEN=ledger-token")
+	assert.Contains(t, out, "AUTOPILOT_COMMENT=true needs AUTOPILOT_LEDGER_WRITE=true")
+	assert.Empty(t, pass, "must fail before cloning")
+}
+
+// pushHarness runs the dispatch script in write mode against a local bare
+// repo (through url.insteadOf) with a fake ack-build-tools whose dispatch
+// writes one ledger file per call. With race set, the first call also pushes
+// a commit to main from elsewhere, so the script's first push loses the race.
+// It returns the script's output, how often dispatch ran, and its error.
+func pushHarness(t *testing.T, race bool, hook string) (string, int, error) {
+	t.Helper()
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("no git")
+	}
+	dir := t.TempDir()
+	bare := filepath.Join(dir, "remote", "aws-controllers-k8s", "ack-private.git")
+	other := filepath.Join(dir, "other")
+	gitEnv := []string{"HOME=" + dir, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=" + filepath.Join(dir, "gitconfig"),
+		"GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@x", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@x"}
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "gitconfig"), []byte(
+		"[url \"file://"+filepath.Join(dir, "remote", "aws-controllers-k8s")+"/\"]\n\tinsteadOf = https://x-access-token@github.com/aws-controllers-k8s/\n"), 0o644))
+	run := func(wd string, args ...string) {
+		t.Helper()
+		c := exec.Command("git", args...)
+		c.Dir, c.Env = wd, append(os.Environ(), gitEnv...)
+		out, err := c.CombinedOutput()
+		require.NoError(t, err, string(out))
+	}
+	require.NoError(t, os.MkdirAll(bare, 0o755))
+	run(bare, "init", "-q", "--bare", "-b", "main")
+	run(dir, "clone", "-q", bare, other)
+	require.NoError(t, os.MkdirAll(filepath.Join(other, "autopilot", "workitems"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(other, "autopilot", "workitems", "README"), []byte("x\n"), 0o644))
+	run(other, "add", "-A")
+	run(other, "commit", "-q", "-m", "bootstrap")
+	run(other, "push", "-q", "origin", "HEAD:refs/heads/main")
+	if hook != "" {
+		require.NoError(t, os.WriteFile(filepath.Join(bare, "hooks", "pre-receive"), []byte(hook), 0o755))
+	}
+
+	ledger := filepath.Join(dir, "ack-private")
+	calls := filepath.Join(dir, "calls")
+	raceCmd := ""
+	if race {
+		raceCmd = "  [ \"$n\" = 1 ] && (cd " + other + " && echo race > autopilot/race && git add -A && git commit -q -m race && git push -q origin HEAD:refs/heads/main)\n"
+	}
+	bin := filepath.Join(dir, "ack-build-tools")
+	require.NoError(t, os.WriteFile(bin, []byte("#!/bin/sh\n[ \"$2\" = dispatch ] || exit 0\n"+
+		"n=$(( $(cat "+calls+" 2>/dev/null || echo 0) + 1 )); echo $n > "+calls+"\n"+
+		"echo tick$n > "+ledger+"/autopilot/workitems/tick\n"+raceCmd+"exit 0\n"), 0o755))
+
+	cmd := exec.Command("sh", dispatchScript, "aws-controllers-k8s")
+	cmd.Env = append(append(os.Environ(), gitEnv...),
+		"AUTOPILOT_BIN="+bin, "AUTOPILOT_LEDGER_REPO="+ledger,
+		"GITHUB_TOKEN=shared-pat", "AUTOPILOT_LEDGER_WRITE=true", "AUTOPILOT_LEDGER_TOKEN=ledger-token")
+	out, err := cmd.CombinedOutput()
+	b, rerr := os.ReadFile(calls)
+	require.NoError(t, rerr)
+	var n int
+	_, _ = fmt.Sscan(string(b), &n)
+	return string(out), n, err
+}
+
+func TestDispatchScriptRetriesALostPushRace(t *testing.T) {
+	out, calls, err := pushHarness(t, true, "")
+	require.NoError(t, err, out)
+	assert.Contains(t, out, "push rejected (attempt 1): main moved; retrying")
+	assert.Contains(t, out, "ledger pushed")
+	assert.Equal(t, 2, calls)
+}
+
+func TestDispatchScriptDoesNotRetryOtherPushFailures(t *testing.T) {
+	out, calls, err := pushHarness(t, false, "#!/bin/sh\necho protected >&2\nexit 1\n")
+	require.Error(t, err)
+	assert.Contains(t, out, "push failed and was not a lost race; not retrying")
+	assert.Contains(t, out, "[remote rejected]")
+	assert.Equal(t, 1, calls)
 }
