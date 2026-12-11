@@ -157,11 +157,7 @@ default:
 
     # AWS API change detector labels
     - color: 0e8a16
-      description: >-
-        Marks an issue as filed and owned by the AWS API change detector. Applied
-        only by the detector; the daily job finds its own issues by this label, so
-        removing or hand-applying it will make the job lose track or overwrite the
-        issue.
+      description: Filed by the AWS API change detector; do not add or remove by hand.
       name: ack/api-change-detected
       target: issues
       addedBy: robots
