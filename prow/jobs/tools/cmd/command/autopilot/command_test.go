@@ -766,7 +766,7 @@ func TestPostStatusCapsCreates(t *testing.T) {
 	so := statusOptions{Owner: "o", Repo: "ack-private", CommentLogin: "ack-bot", BotLogin: "ack-bot", LedgerDir: dir}
 	var out strings.Builder
 	err := postStatus(context.Background(), client, so, &out)
-	assert.ErrorContains(t, err, "2 status comment(s) not created: more than 10 new comments in one run")
+	assert.ErrorContains(t, err, "2 comment(s) not created: more than 10 new comments in one run")
 	assert.Len(t, *writes, maxStatusCreates)
 	assert.Contains(t, out.String(), "status #11 create skipped: cap of 10 new comments per run reached\n")
 	assert.Contains(t, out.String(), "status #12 create skipped")
@@ -863,6 +863,57 @@ func TestPostStatus(t *testing.T) {
 	assert.Equal(t, "status #27 create\n", out.String())
 	require.Len(t, posted, 1)
 	assert.Contains(t, posted[0], `"body":"<!-- ack-autopilot-status v1 -->`)
+}
+
+func TestPostStatusContinuesPastAFailedIssue(t *testing.T) {
+	dir := t.TempDir()
+	copyPolicy(t, dir)
+	require.NoError(t, dispatch(context.Background(), fakeGitHub(t), opts(dir), tickTime, io.Discard))
+	// Move one item to #28 so both issues get a status comment.
+	items, err := ledger.Load(dir)
+	require.NoError(t, err)
+	items[bumpKey].Links.ViewIssue = "https://x/28"
+	require.NoError(t, ledger.Save(dir, items))
+
+	body, _ := json.Marshal(issueBody(t))
+	var writes []string
+	mux := http.NewServeMux()
+	mux.HandleFunc("/repos/o/ack-private/issues", func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprintf(w, `[{"number":28,"html_url":"https://x/28","state":"open","user":{"login":"ack-bot"},
+		  "labels":[{"name":"ack/api-change-detected"}],"body":%s},
+		  {"number":27,"html_url":"https://x/27","state":"open","user":{"login":"ack-bot"},
+		  "labels":[{"name":"ack/api-change-detected"}],"body":%s}]`, body, body)
+	})
+	mux.HandleFunc("/user", func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, `{"login":"ack-bot"}`) })
+	// #27 is locked: editing its status comment answers 403.
+	mux.HandleFunc("/repos/o/ack-private/issues/27/comments", func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `[{"id":7,"user":{"login":"ack-bot"},"body":"<!-- ack-autopilot-status v1 -->\nstale"}]`)
+	})
+	mux.HandleFunc("/repos/o/ack-private/issues/comments/7", func(w http.ResponseWriter, r *http.Request) {
+		writes = append(writes, r.Method+" "+r.URL.Path)
+		w.WriteHeader(http.StatusForbidden)
+		fmt.Fprint(w, `{"message":"issue is locked"}`)
+	})
+	mux.HandleFunc("/repos/o/ack-private/issues/28/comments", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			writes = append(writes, r.Method+" "+r.URL.Path)
+			fmt.Fprint(w, `{"id":1}`)
+			return
+		}
+		fmt.Fprint(w, `[]`)
+	})
+	so := statusOptions{Owner: "o", Repo: "ack-private", CommentLogin: "ack-bot", BotLogin: "ack-bot", LedgerDir: dir}
+	var out strings.Builder
+	err = postStatus(context.Background(), newClient(t, mux), so, &out)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "status #27:")
+	assert.Contains(t, err.Error(), "403")
+	assert.Equal(t, []string{
+		"PATCH /repos/o/ack-private/issues/comments/7",
+		"POST /repos/o/ack-private/issues/28/comments",
+	}, writes, "#28 still gets its comment after #27 fails")
+	assert.Contains(t, out.String(), "status #27 update\nstatus #27: ")
+	assert.Contains(t, out.String(), "status #28 create\n")
 }
 
 func TestPostStatusReportsDuplicatesWithoutDeleting(t *testing.T) {

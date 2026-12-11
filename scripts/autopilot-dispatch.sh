@@ -44,10 +44,11 @@
 #
 # POSIX sh only: the job image (golang alpine) has no bash.
 #
-# post-status runs after the push. If it fails, the job exits non-zero, but the
-# ledger is already pushed and consistent; the next tick retries the comments. A
-# token without Issues: write, or one that is not AUTOPILOT_COMMENT_LOGIN,
-# therefore turns every tick red.
+# post-status runs after the push. If a comment write fails, it still writes the
+# other issues' comments, then the job exits non-zero; the ledger is already
+# pushed and consistent, and the next tick retries the comments. A token without
+# Issues: write, or one that is not AUTOPILOT_COMMENT_LOGIN, therefore turns
+# every tick red.
 # In a dry run, post-status reads the ledger on main, not this tick's result, so
 # its plan lags one tick.
 # Push retries can exceed the job timeout. A kill at any point is safe: either

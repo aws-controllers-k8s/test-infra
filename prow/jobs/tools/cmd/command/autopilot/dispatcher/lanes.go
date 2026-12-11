@@ -45,11 +45,11 @@ var lanes = map[string]lane{
 			"work-item": w.KeyHash, "change-class": w.ChangeClass,
 		}
 	}},
-	// add-field's required_args, plus the provenance and detector-work
-	// optional_args in prow/agent-workflows/templates/add-field.tpl. At most
-	// two run at once (owner decision 2026-11-16). Not reachable yet:
-	// config-only items wait in DETECTED until the triage workflow (#1234)
-	// moves them to TRIAGED. Only TestLaneArgs covers it.
+	// add-field's required_args, plus the provenance, detector-work and
+	// server-default optional_args in
+	// prow/agent-workflows/templates/add-field.tpl. At most two run at once
+	// (owner decision 2026-11-16). config-only items reach it once a
+	// maintainer accepts a field-config triage decision.
 	"config-only": {Workflow: "add-field", LLM: true, MaxRunning: 2, args: func(w *ledger.WorkItem) map[string]string {
 		args := map[string]string{
 			"service": w.Service, "resource": w.Resource, "field": w.FieldPath,
@@ -60,11 +60,17 @@ var lanes = map[string]lane{
 		if detectorWorkArg[w.DetectorWork] {
 			args["detector-work"] = w.DetectorWork
 		}
+		// The mark goes with any work (create-only, custom-update, ...):
+		// the server-default decision is part of the job either way.
+		if w.ServerDefault {
+			args["server-default"] = "true"
+		}
 		return args
 	}},
 }
 
 // skipsTriage holds the change classes that go from DETECTED straight to
-// TRIAGED. Every other class waits in DETECTED for the triage workflow,
-// which is not built yet.
+// TRIAGED. Every other class waits in DETECTED for triage:
+// needs-config items for the mode-api triage lane (triageHold), other
+// classes as awaiting-triage.
 var skipsTriage = map[string]bool{"SDK-bump": true}

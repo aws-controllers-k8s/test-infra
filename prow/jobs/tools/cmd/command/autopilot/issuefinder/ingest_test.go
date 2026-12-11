@@ -518,6 +518,33 @@ func TestIngestRevivesFindingThatCameBack(t *testing.T) {
 	}
 }
 
+// A revived item is triaged again from scratch: a proposal (and a review of
+// it) made before the finding went away no longer applies. The record keeps
+// its launch count, so no triage launch id repeats, and its log.
+func TestIngestReviveRestartsTheTriageRecord(t *testing.T) {
+	later := cfg
+	later.Now = "2026-11-12T08:30:00Z"
+	items := map[string]*ledger.WorkItem{}
+	Ingest(cfg, []Issue{issueWith(t, 27, true, s3Header, regenABAC, modeField)}, items)
+	w := items[modeKey]
+	id := ledger.TriageLaunchID(w, 1)
+	w.Triage = &ledger.Triage{Mode: ledger.TriageModeAPI, Input: ledger.TriageInput(w), Runs: 1, Launches: 1,
+		Proposal: &ledger.TriageProposal{LaunchID: id, Decision: ledger.DecisionFieldConfig, Class: "config-only", TS: cfg.Now},
+		Log:      []ledger.TriageEvent{{TS: cfg.Now, Event: ledger.TriageProposed, LaunchID: id, Decision: ledger.DecisionFieldConfig}}}
+	Ingest(cfg, []Issue{issueWith(t, 27, true, s3Header, regenABAC)}, items)
+	require.Equal(t, ledger.Superseded, w.State)
+
+	Ingest(later, []Issue{issueWith(t, 27, true, s3Header, regenABAC, modeField)}, items)
+	require.Equal(t, ledger.Detected, w.State)
+	assert.Nil(t, w.Triage.Proposal)
+	assert.Nil(t, w.Triage.Review)
+	assert.Zero(t, w.Triage.Runs)
+	assert.Equal(t, 1, w.Triage.Launches, "launch ids keep counting")
+	assert.Equal(t, ledger.TriageInput(w), w.Triage.Input)
+	require.Len(t, w.Triage.Log, 2)
+	assert.Equal(t, ledger.TriageEvent{TS: later.Now, Event: ledger.TriageStale}, w.Triage.Log[1])
+}
+
 func TestIngestDoesNotReviveOtherTerminalItems(t *testing.T) {
 	for _, tc := range []struct {
 		name string

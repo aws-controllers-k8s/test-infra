@@ -23,6 +23,10 @@ add-resource and add-field, when started by ACK Autopilot's Dispatcher:
   --detector-work:     add-field only: what the API change detector found the
                        field needs (create-only, not-generated, server-default).
                        Shown to every role as ACK_DETECTOR_WORK.
+  --server-default:    add-field only: "true" when the detector also found that
+                       a read returns a value for the field the user did not
+                       set, whatever --detector-work says. Shown to every role
+                       as ACK_SERVER_DEFAULT.
 
 Every run writes agent-result.json (workflows/result.py) to \$ARTIFACTS.
 
@@ -49,6 +53,7 @@ AWS_SDK_VERSION=""
 WORK_ITEM=""
 CHANGE_CLASS=""
 DETECTOR_WORK=""
+SERVER_DEFAULT=""
 SCRIPT_NAME="prow-job.sh"
 
 
@@ -99,6 +104,10 @@ while [[ $# -gt 0 ]]; do
       ;;
     --detector-work)
       DETECTOR_WORK="$2"
+      shift 2
+      ;;
+    --server-default)
+      SERVER_DEFAULT="$2"
       shift 2
       ;;
     *)
@@ -153,6 +162,7 @@ VALIDATION_ARGS=(--service "$SERVICE" --resource "$RESOURCE")
 [ -n "$WORK_ITEM" ] && VALIDATION_ARGS+=(--work-item "$WORK_ITEM")
 [ -n "$CHANGE_CLASS" ] && VALIDATION_ARGS+=(--change-class "$CHANGE_CLASS")
 [ -n "$DETECTOR_WORK" ] && VALIDATION_ARGS+=(--detector-work "$DETECTOR_WORK")
+[ -n "$SERVER_DEFAULT" ] && VALIDATION_ARGS+=(--server-default "$SERVER_DEFAULT")
 case "${WORKFLOW_NAME:-}" in
   add-resource)
     if [ -n "$FIELD" ]; then
@@ -223,6 +233,9 @@ fi
 # optional_context_env); it was validated above.
 if [ -n "$DETECTOR_WORK" ]; then
   export ACK_DETECTOR_WORK="$DETECTOR_WORK"
+fi
+if [ -n "$SERVER_DEFAULT" ]; then
+  export ACK_SERVER_DEFAULT="$SERVER_DEFAULT"
 fi
 
 # Provenance trailers for runs ACK Autopilot started. They go on

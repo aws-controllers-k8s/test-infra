@@ -9,7 +9,7 @@ workflows:
         image: ${PROW_IMAGES_REPO_URI}:add-resource-0.0.30
         command: ["/app/prow-job.sh"]
         required_args: ["service", "resource", "field"]
-        optional_args: ["model", "aws-sdk-version", "work-item", "change-class", "detector-work"]
+        optional_args: ["model", "aws-sdk-version", "work-item", "change-class", "detector-work", "server-default"]
         environment:
             GITHUB_ORG: ${TEST_INFRA_ORG}
             GITHUB_EMAIL_PREFIX: "327606448"
@@ -121,3 +121,20 @@ workflows:
               repo: test-infra
               base_ref: main
               env: TEST_INFRA_DIR
+    triage:
+        description: "ACK Autopilot triage, mode api: one needs-config work item to one closed-enum decision (no tools, no GitHub token)"
+        # Started only by the ACK Autopilot Dispatcher. agent-plugin
+        # refuses `/agent triage` (dispatcher_only): its pods get the
+        # agent-secrets volume and workflow-runner's role, and would skip the
+        # Dispatcher's triage caps.
+        image: ${PROW_IMAGES_REPO_URI}:add-resource-0.0.30
+        command: ["/app/triage-job.sh"]
+        required_args: ["service", "resource", "field", "finding-class", "detector-work", "change-class", "sdk-to", "work-item"]
+        optional_args: ["model", "server-default"]
+        environment:
+            GITHUB_ORG: ${TEST_INFRA_ORG}
+        dispatcher_only: true
+        timeout: "30m"
+        resources:
+            cpu: "1"
+            memory: "2Gi"

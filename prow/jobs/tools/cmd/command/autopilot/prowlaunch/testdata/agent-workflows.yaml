@@ -5,10 +5,10 @@
 workflows:
     add-field:
         description: "ACK field addition workflow"
-        image: registry.example/prow:add-resource-0.0.33
+        image: registry.example/prow:add-resource-0.0.34
         command: ["/app/prow-job.sh"]
         required_args: ["service", "resource", "field"]
-        optional_args: ["model", "aws-sdk-version", "work-item", "change-class", "detector-work"]
+        optional_args: ["model", "aws-sdk-version", "work-item", "change-class", "detector-work", "server-default"]
         environment:
             GITHUB_ORG: aws-controllers-k8s
             GITHUB_EMAIL_PREFIX: "327606448"

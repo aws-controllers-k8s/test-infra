@@ -81,6 +81,11 @@ var infraReasons = map[string]bool{
 	"GATE_ERROR":          true,
 	"GATE_ENV":            true,
 	"REGEN_ENV_FAILED":    true,
+	// triage: the public clone, the SDK model download, or the
+	// Bedrock call. reconcileTriage backs these off too (triageFailed).
+	"CONTROLLER_CLONE_FAILED": true,
+	"SDK_MODEL_FETCH_FAILED":  true,
+	"MODEL_CALL_FAILED":       true,
 }
 
 // InfraReason reports whether reason, from a run whose outcome is "failed",
@@ -109,6 +114,8 @@ type resultFile struct {
 		Status   string `json:"status"`
 		Attempts int    `json:"attempts"`
 	} `json:"e2e"`
+	// Triage is kept raw; ParseTriage checks it strictly.
+	Triage json.RawMessage `json:"triage"`
 }
 
 // ErrResultSchema is returned for a file whose schema is not ResultSchema.
@@ -198,5 +205,6 @@ func (f resultFile) runResult() RunResult {
 		Outcome: f.Outcome, Reason: f.Reason, PR: f.PR, Workflow: f.Workflow, ProwJobID: f.ProwJobID,
 		Tokens:  max(f.Tokens.Total, f.Tokens.Input+f.Tokens.Output),
 		E2ERuns: f.E2E.Attempts,
+		Triage:  f.Triage,
 	}
 }
