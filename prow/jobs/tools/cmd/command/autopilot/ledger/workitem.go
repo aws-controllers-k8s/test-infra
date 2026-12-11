@@ -168,6 +168,17 @@ type Attempts struct {
 	MaxRuns int `json:"max_runs"`
 }
 
+// Usage is what the item's runs have spent so far, summed from their
+// agent-result.json files (tokens_used and aws_e2e_runs_used are
+// ledger fields from day 1). Budgets are not enforced yet, and must not be
+// enforced from these numbers: the run reports them and can edit them, and a
+// run with no readable result adds nothing. Enforcement needs a figure the
+// pod cannot write (Bedrock usage per job, or a signed result).
+type Usage struct {
+	Tokens  int64 `json:"tokens"`
+	E2ERuns int   `json:"e2e_runs"`
+}
+
 // Claim is the workflow run working on the item now. The Dispatcher sets it
 // when it launches a run and clears it when it reconciles the run's result.
 // Only an item in an ActiveRun state holds one.
@@ -212,6 +223,7 @@ type WorkItem struct {
 	Evidence     Evidence  `json:"evidence"`
 	DependsOn    []string  `json:"depends_on,omitempty"`
 	Attempts     *Attempts `json:"attempts,omitempty"`
+	Usage        *Usage    `json:"usage,omitempty"`
 	State        State     `json:"state"`
 	// NotBefore (RFC 3339 UTC) is the earliest time the Dispatcher may launch
 	// the item: the back-off after an infrastructure failure. Only a QUEUED
