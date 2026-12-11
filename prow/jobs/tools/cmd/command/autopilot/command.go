@@ -20,8 +20,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"time"
@@ -166,6 +168,12 @@ func init() {
 	Command.AddCommand(ingestCmd, lintCmd)
 
 	bindIngestFlags(dispatchCmd.Flags(), &dispatchOpts, "report the tick without writing the ledger or starting any run")
+	dispatchCmd.Flags().StringVar(&dispatchMetrics.Namespace, "metrics-namespace", "",
+		"CloudWatch namespace for the tick's metrics (ACK/Autopilot); empty publishes nothing")
+	dispatchCmd.Flags().StringVar(&dispatchMetrics.Region, "metrics-region", "",
+		"AWS region for the tick's metrics; required with --metrics-namespace")
+	dispatchCmd.Flags().StringVar(&dispatchMetricsOut, "metrics-out", "",
+		"save the tick's metrics to this file instead of publishing them (publish-metrics publishes it)")
 	for _, name := range []string{"bot-login", "team-slug", "ledger-dir"} {
 		_ = dispatchCmd.MarkFlagRequired(name)
 	}
@@ -314,9 +322,27 @@ func (o statusOptions) validate() error {
 }
 
 var (
-	dispatchOpts ingestOptions
-	statusOpts   statusOptions
+	dispatchOpts       ingestOptions
+	dispatchMetrics    metricsOptions
+	dispatchMetricsOut string
+	statusOpts         statusOptions
 )
+
+// teamClientFor is the client that lists the team whose members' commands
+// count. The ledger token is a separate classic PAT (scope repo) of ack-bot for
+// now, later of ack-autopilot, an outside collaborator on ack-private that
+// cannot see the org's teams, so in write mode autopilot-dispatch.sh passes
+// the shared token here as AUTOPILOT_TEAM_GITHUB_TOKEN; it is only used for
+// that read. Unset, the tick's own client is used.
+func teamClientFor(getenv func(string) string, client *github.Client) *github.Client {
+	token := getenv("AUTOPILOT_TEAM_GITHUB_TOKEN")
+	if token == "" {
+		return client
+	}
+	c := github.NewClient(&http.Client{Timeout: requestTimeout}).WithAuthToken(token)
+	c.BaseURL = client.BaseURL
+	return c
+}
 
 func githubClient() (*github.Client, error) {
 	token := os.Getenv("GITHUB_TOKEN")
@@ -347,15 +373,38 @@ AUTOPILOT_PR_WRITE=true, with AUTOPILOT_PR_GITHUB_TOKEN. Saves and lints the
 ledger unless --dry-run. Like ingest-issues, it fails when issues were read but
 none came from --bot-login, and a dry run fails if a second ingest would change
 anything. Tick problems (unreadable run status, launch errors) are printed and
-counted but do not fail the command. The GitHub token is read from GITHUB_TOKEN.`,
+counted but do not fail the command; a dry run fails when the ledger has a
+policy/ directory but the policy or its launcher cannot be used (a missing one,
+before the bootstrap, is a problem only). The GitHub token is read from
+GITHUB_TOKEN. It always prints the tick's metrics on a "metrics" line
+(RunSucceeded, WorkItemsReapedToday, GateFirstPass, GateFirstFail,
+RunsCompleted, RunsFailed, ItemsEscalated, RunsFailedInfra,
+ItemsEscalatedInfra, TickProblems, RunsStarted in total and by Lane,
+TokensSpent, E2ERuns, RunsOverdue). With --metrics-out it saves them for
+publish-metrics; with --metrics-namespace and --metrics-region it publishes
+them to CloudWatch itself. A dry run publishes only RunSucceeded,
+WorkItemsReapedToday and TickProblems: its counts were never saved.`,
 	RunE: func(cmd *cobra.Command, _ []string) error {
 		client, err := githubClient()
 		if err != nil {
 			return err
 		}
+		if err := dispatchMetrics.validate(); err != nil {
+			return err
+		}
+		if dispatchMetricsOut != "" && dispatchMetrics.Namespace != "" {
+			return errors.New("--metrics-out and --metrics-namespace are exclusive")
+		}
 		ctx, cancel := context.WithTimeout(cmd.Context(), githubTimeout)
 		defer cancel()
-		return dispatch(ctx, client, dispatchOpts, time.Now().UTC(), cmd.OutOrStdout())
+		now := time.Now().UTC()
+		res, err := runDispatch(ctx, client, dispatchOpts, now, cmd.OutOrStdout())
+		if dispatchMetricsOut != "" {
+			saveTickMetrics(dispatchMetricsOut, res, err, dispatchOpts.DryRun, cmd.OutOrStdout())
+		} else {
+			publishTickMetrics(dispatchMetrics, res, err, dispatchOpts.DryRun, now, cmd.OutOrStdout(), newMetricPutter)
+		}
+		return err
 	},
 }
 
@@ -387,38 +436,47 @@ prints the planned edits. The GitHub token is read from GITHUB_TOKEN.`,
 // does when no issue is trusted or, in a dry run, when a second ingest would
 // change anything), Tick, then (unless o.DryRun) save and lint the ledger and
 // its policy. Tick problems are printed and counted, never an error: they are
-// retried next tick, and a dry run before the bootstrap always has one.
+// retried next tick, and a dry run before the bootstrap always has one (no
+// policy). A policy that is there but unusable, or a launcher that cannot be
+// built, is an error in a dry run too, as in write mode.
 func dispatch(ctx context.Context, client *github.Client, o ingestOptions, now time.Time, out io.Writer) error {
+	_, err := runDispatch(ctx, client, o, now, out)
+	return err
+}
+
+// runDispatch is dispatch, also returning the tick's result once Tick ran
+// (nil before), for the metrics.
+func runDispatch(ctx context.Context, client *github.Client, o ingestOptions, now time.Time, out io.Writer) (*dispatcher.Result, error) {
 	if err := o.validate(); err != nil {
-		return err
+		return nil, err
 	}
 	if err := prOpts.validate(); err != nil {
-		return err
+		return nil, err
 	}
 	if !o.DryRun {
 		if err := requireDir(o.LedgerDir); err != nil {
-			return err
+			return nil, err
 		}
 	}
 	pw, err := prWriterFor(getenv)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	dodKey, err := dodPublicKeyFor(getenv)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	team, err := issuefinder.FetchTeam(ctx, client, o.teamOwner(), o.TeamSlug)
+	team, err := issuefinder.FetchTeam(ctx, teamClientFor(getenv, client), o.teamOwner(), o.TeamSlug)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	issues, err := issuefinder.FetchIssues(ctx, client, o.Owner, o.Repo)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	items, err := ledger.Load(o.LedgerDir)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	cfg := dispatcher.Config{Now: now, DryRun: o.DryRun, GitHub: prReader(client), PRWriter: pw, Team: team,
 		PRAuthors: prOpts.prAuthors(), BotLogins: prOpts.bots(), DodPublicKey: dodKey}
@@ -432,7 +490,7 @@ func dispatch(ctx context.Context, client *github.Client, o ingestOptions, now t
 
 	before, err := snapshot(items)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	icfg := issuefinder.Config{BotLogin: o.BotLogin, Team: team, Now: now.UTC().Format(time.RFC3339)}
 	ing := ingestFunc(icfg, issues, items)
@@ -446,16 +504,17 @@ func dispatch(ctx context.Context, client *github.Client, o ingestOptions, now t
 	}
 	// Before Tick, which changes items further: the checks are about Ingest.
 	if err := checkIngest(icfg, issues, items, ing, o); err != nil {
-		return err
+		return nil, err
 	}
 	tick := dispatcher.Tick(ctx, cfg, items)
+	res := &tick
 	for _, s := range tick.Skipped {
 		fmt.Fprintf(out, "skipped %s\n", s)
 	}
 	skipped = append(skipped, tick.Skipped...)
 	changed, err := changedKeys(before, items)
 	if err != nil {
-		return err
+		return res, err
 	}
 	for _, k := range changed {
 		kind := "new"
@@ -504,7 +563,9 @@ func dispatch(ctx context.Context, client *github.Client, o ingestOptions, now t
 	if tick.TriageOff {
 		fmt.Fprintln(out, "triage off: no policy/triage.yaml, or it lists no mode")
 	}
-	// The TriageAcceptRate inputs, for the metrics to publish.
+	// The TriageAcceptRate inputs, printed and not published:
+	// the ledger's triage log is the record (the health report's triage
+	// table), and auto-accept, a later phase, reads it there.
 	for _, s := range tick.TriageStats {
 		fmt.Fprintf(out, "triage-stat %s %s %s proposed=%d invalid=%d accepted=%d rejected=%d overridden=%d\n",
 			s.Mode, s.Work, s.Decision, s.Proposed, s.Invalid, s.Accepted, s.Rejected, s.Overridden)
@@ -513,18 +574,28 @@ func dispatch(ctx context.Context, client *github.Client, o ingestOptions, now t
 		len(issues), len(skipped), len(changed), len(tick.Launched), len(tick.Waiting), held, len(tick.Problems))
 	if o.DryRun {
 		fmt.Fprintln(out, "dry run: ledger not written")
-		return nil
+		if cfg.PolicyErr != nil && !policyMissing(o.LedgerDir) {
+			return res, fmt.Errorf("policy: %w (dry run; seed copies: %s)", cfg.PolicyErr, policySeeds)
+		}
+		return res, nil
 	}
 	if cfg.PolicyErr != nil {
-		return fmt.Errorf("policy: %w; ledger not written (seed copies: %s)", cfg.PolicyErr, policySeeds)
+		return res, fmt.Errorf("policy: %w; ledger not written (seed copies: %s)", cfg.PolicyErr, policySeeds)
 	}
 	if err := ledger.Save(o.LedgerDir, items); err != nil {
-		return err
+		return res, err
 	}
 	if errs := append(ledger.Lint(o.LedgerDir), policy.Lint(o.LedgerDir)...); len(errs) > 0 {
-		return fmt.Errorf("ledger written but does not lint clean: %w", errors.Join(errs...))
+		return res, fmt.Errorf("ledger written but does not lint clean: %w", errors.Join(errs...))
 	}
-	return nil
+	return res, nil
+}
+
+// policyMissing reports whether the ledger has no policy/ directory: before
+// the bootstrap, when a dry run's missing policy is a problem, not an error.
+func policyMissing(ledgerDir string) bool {
+	_, err := os.Lstat(filepath.Join(ledgerDir, "policy"))
+	return errors.Is(err, fs.ErrNotExist)
 }
 
 // policySeeds holds the policy files to bootstrap a ledger with.

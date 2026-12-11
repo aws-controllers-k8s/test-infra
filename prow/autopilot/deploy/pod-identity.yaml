@@ -2,7 +2,10 @@
 # ServiceAccount (EKS Pod Identity, through ACK, as in
 # flux/ack/charts/ack-pod-identity-roles and ack-pod-identities). It can:
 #   - read the ack-bot token the prow-secrets SecretProviderClass mounts for
-#     preset-github-secrets (the ledger and issue reads; the ack-autopilot App replaces it);
+#     preset-github-secrets (the issue and PR reads of a dry run);
+#   - read the ledger token (ack-autopilot/ledger-token, for now a
+#     separate ack-bot PAT) that the autopilot-ledger-token SecretProviderClass
+#     (secret-provider.yaml) mounts for ledger writes; no other role can;
 #   - read one file per run: agent-result.json of the four agent and sdk-bump
 #     jobs, verdict.json of sdk-bump and autopilot-dod (GATING), and
 #     autopilot-dod's verdict.sig; and list those jobs' log prefixes, so that
@@ -10,7 +13,10 @@
 #     always means this role is wrong. Nothing of autopilot-dod-exec, whose
 #     pod runs the PR's code: the gate reads only that job's ProwJob state;
 #   - write its own Prow logs (Prow's initupload and sidecar use the pod's
-#     credentials).
+#     credentials);
+#   - publish its tick metrics to CloudWatch namespace ACK/Autopilot only
+#     (PutMetricData has no resource-level permissions, so the
+#     cloudwatch:namespace condition is what scopes it).
 # Nothing else: no other secret, no other bucket prefix, no AWS test account.
 #
 # Below it, three job roles. Prow's initupload and sidecar upload a job's
@@ -65,6 +71,17 @@ spec:
           }
         ]
       }
+    LedgerToken: |
+      {
+        "Version": "2012-10-17",
+        "Statement": [
+          {
+            "Effect": "Allow",
+            "Action": ["secretsmanager:GetSecretValue", "secretsmanager:DescribeSecret"],
+            "Resource": "arn:aws:secretsmanager:${REGION}:${ACCOUNT_ID}:secret:ack-autopilot/ledger-token-*"
+          }
+        ]
+      }
     RunResults: |
       {
         "Version": "2012-10-17",
@@ -108,6 +125,20 @@ spec:
             "Effect": "Allow",
             "Action": ["s3:PutObject", "s3:GetObject"],
             "Resource": "arn:aws:s3:::${STACK_NAME}-prow-logs-${ACCOUNT_ID}/logs/autopilot-dispatch/*"
+          }
+        ]
+      }
+    Metrics: |
+      {
+        "Version": "2012-10-17",
+        "Statement": [
+          {
+            "Effect": "Allow",
+            "Action": ["cloudwatch:PutMetricData"],
+            "Resource": "*",
+            "Condition": {
+              "StringEquals": {"cloudwatch:namespace": "ACK/Autopilot"}
+            }
           }
         ]
       }
