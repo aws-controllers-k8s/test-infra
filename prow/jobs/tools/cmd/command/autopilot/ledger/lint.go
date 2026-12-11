@@ -114,6 +114,12 @@ func Lint(root string) []error {
 				fail("state %s must not have not_before; only QUEUED does", w.State)
 			}
 		}
+		if w.ServerDefault && w.GapClass != "needs-config" {
+			fail("server_default on a %q item; only needs-config items have it", w.GapClass)
+		}
+		if w.GapClass == "needs-config" && w.DetectorWork == "server-default" && !w.ServerDefault {
+			fail(`detector_work "server-default" needs server_default`)
+		}
 		if a := w.Attempts; a != nil && (a.MaxRuns < 1 || a.Runs < 0 || a.Runs > a.MaxRuns) {
 			fail("attempts runs=%d max_runs=%d out of range", a.Runs, a.MaxRuns)
 		}

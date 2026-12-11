@@ -13,16 +13,20 @@ var hdr = Header{Service: "s3", From: "v1.41.5", To: "service/s3/v1.97.3"}
 func TestFormatParseRoundTrip(t *testing.T) {
 	lines := []Line{
 		{Class: "spec-field", Kind: "Bucket", Subject: "ABAC", Bucket: BucketRegen},
-		{Class: "spec-field", Kind: "Bucket", Subject: "Mode", Bucket: BucketNeedsConfig, Work: "create-only"},
+		{Class: "spec-field", Kind: "Bucket", Subject: "Mode", Bucket: BucketNeedsConfig, Work: "create-only",
+			ServerDefault: true},
+		{Class: "spec-field", Kind: "Bucket", Subject: "Tier", Bucket: BucketNeedsConfig, Work: "server-default",
+			ServerDefault: true},
 		{Class: "new-resource", Kind: "Table", Subject: "Table", Bucket: BucketNewResource},
 	}
 	out, omitted := Format(hdr, lines, 1<<16)
 	assert.Equal(t, 0, omitted)
 	assert.Equal(t,
-		`<!-- ack-api-change-findings v1 service="s3" from="v1.41.5" to="service/s3/v1.97.3" count=3 omitted=0`+"\n"+
-			`"new-resource"|"Table"|"Table"|"new-resource"|""`+"\n"+
-			`"spec-field"|"Bucket"|"Mode"|"needs-config"|"create-only"`+"\n"+
-			`"spec-field"|"Bucket"|"ABAC"|"regen"|""`+"\n"+
+		`<!-- ack-api-change-findings v1 service="s3" from="v1.41.5" to="service/s3/v1.97.3" count=4 omitted=0`+"\n"+
+			`"new-resource"|"Table"|"Table"|"new-resource"|""|""`+"\n"+
+			`"spec-field"|"Bucket"|"Mode"|"needs-config"|"create-only"|"server-default"`+"\n"+
+			`"spec-field"|"Bucket"|"Tier"|"needs-config"|"server-default"|"server-default"`+"\n"+
+			`"spec-field"|"Bucket"|"ABAC"|"regen"|""|""`+"\n"+
 			"-->\n",
 		out)
 
@@ -30,9 +34,9 @@ func TestFormatParseRoundTrip(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, found)
 	assert.Equal(t, hdr, b.Header)
-	assert.Equal(t, 3, b.Count)
+	assert.Equal(t, 4, b.Count)
 	assert.Equal(t, 0, b.Omitted)
-	assert.Equal(t, []Line{lines[2], lines[1], lines[0]}, b.Lines)
+	assert.Equal(t, []Line{lines[3], lines[1], lines[2], lines[0]}, b.Lines)
 }
 
 func TestFormatNeverClosesTheCommentEarly(t *testing.T) {
@@ -102,6 +106,9 @@ func TestParseRejects(t *testing.T) {
 		"huge omitted":    strings.Replace(good, "omitted=0", "omitted=99999999999999999999999", 1),
 		"huge count":      strings.Replace(good, "count=1", "count=99999999999999999999999", 1),
 		"unknown bucket":  strings.Replace(good, `"regen"|""`, `"bogus"|""`, 1),
+		"five columns":    strings.Replace(good, `"regen"|""|""`, `"regen"|""`, 1),
+		"unknown mark":    strings.Replace(good, `"regen"|""|""`, `"regen"|""|"bogus"`, 1),
+		"mark on regen":   strings.Replace(good, `"regen"|""|""`, `"regen"|""|"server-default"`, 1),
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, found, err := Parse(body)

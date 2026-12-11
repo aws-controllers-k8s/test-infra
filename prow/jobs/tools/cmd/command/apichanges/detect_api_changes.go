@@ -411,7 +411,9 @@ func reconcileServices(
 		}
 		// A stale issue gets its own log line from the switch below.
 		if eligible {
-			log.Printf("%s: %d findings (%s -> %s)", service, reported, baselineVersion, latestVersion)
+			marked, spec := serverDefaultShare(findings)
+			log.Printf("%s: %d findings, %d of %d new Spec fields server-default (%s -> %s)",
+				service, reported, marked, spec, baselineVersion, latestVersion)
 		}
 
 		// Re-read the issue just before merging into it: the listed copy can be
@@ -598,8 +600,17 @@ func analyzeService(
 	if err != nil {
 		return nil, baselineVersion, latestVersion, err
 	}
-	findings := reconcileWithCodegen(latest, collectFindings(latest, baselineModel, in), in, view)
-	return findings, baselineVersion, latestVersion, nil
+	return findingsWithCodegen(latest, baselineModel, in, view), baselineVersion, latestVersion, nil
+}
+
+// findingsWithCodegen collects the findings over one pair of models and
+// reconciles them with code-generator's view. markServerDefaults runs last: it
+// must not pre-empt reconcileWithCodegen's workNotGenerated, and it needs the
+// roles of the fields only code-generator reports.
+func findingsWithCodegen(latest, baseline *SmithyModel, in *ControllerInputs, view *codegenView) []Finding {
+	findings := reconcileWithCodegen(latest, collectFindings(latest, baseline, in), in, view)
+	findings = splitCodegenRoles(latest, in, view, findings)
+	return markServerDefaults(in, view, findings)
 }
 
 // collectFindings runs every producer over one pair of models.
