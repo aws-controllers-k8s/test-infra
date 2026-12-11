@@ -30,6 +30,7 @@ import (
 // a PR for the next state.
 const (
 	OutcomePROpened   = "pr_opened"
+	OutcomePRUpdated  = "pr_updated" // address-feedback's; reconcile does not apply it
 	OutcomeNoChange   = "completed_no_change"
 	OutcomeNeedsHuman = "needs_human"
 	OutcomeFailed     = "failed"
@@ -41,6 +42,14 @@ var (
 	reasonRE       = regexp.MustCompile(`^[A-Z][A-Z0-9_]{0,63}$`)
 	outcomeRE      = regexp.MustCompile(`^[a-z][a-z0-9_:]{0,47}$`)
 )
+
+// runFileProblems are the Status problems about the content of a file the run
+// wrote. They are retried at once, as a "failed" run's own work is; every
+// other problem is the job's environment and backs off.
+var runFileProblems = map[string]bool{
+	ProblemResultTooLarge: true, ProblemResultInvalid: true,
+	ProblemResultForOtherJob: true, ProblemResultForOtherWorkflow: true,
+}
 
 // statusUnreadableGrace is how much longer than the reaper grace a run whose
 // status cannot be read keeps its claim before it is escalated.
@@ -69,14 +78,43 @@ func reconcile(ctx context.Context, items map[string]*ledger.WorkItem, l Launche
 			continue
 		}
 		switch {
+		case st.Phase == PhaseFinished && st.Job == JobAborted:
+			// Someone stopped the job (Deck, a newer run): a person decides
+			// what happens next, so it is not retried.
+			finish(w, ledger.Escalated, ts, "RUN_ABORTED", &ledger.Verdict{Outcome: OutcomeNeedsHuman, Reason: "RUN_ABORTED"})
+		case st.Phase == PhaseFinished && st.Job == JobErrored:
+			// Prow could not run the job (the pod never started, a bad spec).
+			infraRetry(w, "INFRA_JOB_ERROR", b, now)
+		case st.Phase == PhaseFinished && st.Result != nil && !consistent(st.Job, st.Result.Outcome) && llmDecision(w, st.Result.Outcome):
+			// An LLM run asking for a human, or to close its finding, goes to
+			// one even when the exit code disagrees: that is the safe side.
+			// Nothing else in the file is used.
+			escalateDecision(w, RunResult{Outcome: st.Result.Outcome, Reason: st.Result.Reason}, ts)
+		case st.Phase == PhaseFinished && st.Result != nil && !consistent(st.Job, st.Result.Outcome):
+			// The file and the exit code disagree: an agent may have written
+			// the file. Nothing it reports reaches the ledger.
+			retry(w, "RESULT_STATE_MISMATCH", ts)
 		case st.Phase == PhaseFinished && st.Result != nil:
 			apply(w, *st.Result, b, now)
+		case st.Phase == PhaseFinished && st.Problem == ProblemResultSchema:
+			// Retrying cannot help until the Dispatcher can read the schema.
+			finish(w, ledger.Escalated, ts, ProblemResultSchema, &ledger.Verdict{Outcome: OutcomeNeedsHuman, Reason: ProblemResultSchema})
+		case st.Phase == PhaseFinished && runFileProblems[st.Problem]:
+			// The run wrote a file reconcile cannot use: its own failure.
+			retry(w, st.Problem, ts)
 		case st.Phase == PhaseFinished:
-			// The job ended without a verdict: it errored.
-			infraRetry(w, "INFRA_NO_VERDICT", b, now)
+			// The job ended without a verdict: it errored, or its pod died.
+			infraRetry(w, cleanReason(st.Problem, "INFRA_NO_VERDICT"), b, now)
 		case overdue(w.Claim, b.ReaperGrace(), now) && (st.Phase == PhasePending || st.Phase == PhaseRunning):
-			// The run is still live and Launcher has no Abort. Requeueing
-			// could open a second PR while the first run is going.
+			// Requeueing a live run could open a second PR while the first
+			// is going, so stop it first, then escalate. A shadow (or
+			// dry-run) launcher stops nothing.
+			if !l.Shadow() {
+				if err := l.Abort(ctx, w.Claim.LaunchID); err != nil {
+					problems = append(problems, fmt.Sprintf("abort overdue %s for %s: %v", w.Claim.LaunchID, w.Key, err))
+					continue
+				}
+			}
 			finish(w, ledger.Escalated, ts, "RUN_OVERDUE", &ledger.Verdict{Outcome: OutcomeNeedsHuman, Reason: "RUN_OVERDUE"})
 		case overdue(w.Claim, b.ReaperGrace(), now):
 			// Timed out, or the launcher lost it.
@@ -89,10 +127,10 @@ func reconcile(ctx context.Context, items map[string]*ledger.WorkItem, l Launche
 func apply(w *ledger.WorkItem, r RunResult, b policy.Budgets, now time.Time) {
 	ts := now.UTC().Format(time.RFC3339)
 	addUsage(w, r)
-	// A terminal outcome with no reason records the outcome itself as the
-	// token, e.g. COMPLETED_NO_CHANGE or WONT_FIX_NOT_REAL.
-	outcomeToken := strings.ToUpper(strings.ReplaceAll(r.Outcome, ":", "_"))
+	token := outcomeToken(r.Outcome)
 	switch {
+	case llmDecision(w, r.Outcome):
+		escalateDecision(w, r, ts)
 	case r.Outcome == OutcomePROpened:
 		if !ledger.PRInRepo(w.Repo, r.PR) {
 			finish(w, ledger.Escalated, ts, "INVALID_PR_LINK", &ledger.Verdict{Outcome: OutcomeNeedsHuman, Reason: "INVALID_PR_LINK"})
@@ -102,13 +140,14 @@ func apply(w *ledger.WorkItem, r RunResult, b policy.Budgets, now time.Time) {
 		w.Verdict = nil
 		finish(w, ledger.HumanReview, ts, "PR_OPENED", nil)
 	case r.Outcome == OutcomeNoChange:
-		reason := cleanReason(r.Reason, outcomeToken)
+		// sdk-bump's no-change reasons are deterministic: the item is done.
+		reason := cleanReason(r.Reason, token)
 		finish(w, ledger.Done, ts, reason, &ledger.Verdict{Outcome: r.Outcome, Reason: reason})
 	case r.Outcome == OutcomeNeedsHuman:
-		reason := cleanReason(r.Reason, outcomeToken)
+		reason := cleanReason(r.Reason, token)
 		finish(w, ledger.Escalated, ts, reason, &ledger.Verdict{Outcome: r.Outcome, Reason: reason})
 	case strings.HasPrefix(r.Outcome, wontFixPrefix) && wontFixReasons[strings.TrimPrefix(r.Outcome, wontFixPrefix)]:
-		reason := cleanReason(r.Reason, outcomeToken)
+		reason := cleanReason(r.Reason, token)
 		finish(w, ledger.WontFix, ts, reason, &ledger.Verdict{Outcome: r.Outcome, Reason: reason})
 	case r.Outcome == OutcomeFailed && InfraReason(r.Reason):
 		infraRetry(w, r.Reason, b, now)
@@ -122,6 +161,55 @@ func apply(w *ledger.WorkItem, r RunResult, b policy.Budgets, now time.Time) {
 		}
 		finish(w, ledger.Escalated, ts, "UNKNOWN_VERDICT", &ledger.Verdict{Outcome: OutcomeNeedsHuman, Reason: reason})
 	}
+}
+
+// humanDecides holds the workflows whose runs may not end a finding on their
+// own word (owner decision 2026-12-04): an LLM agent's "nothing to do", "won't
+// fix" or "needs a human" goes to a person as ESCALATED, never to DONE or
+// WONT_FIX, and is not retried. sdk-bump's no-change reasons are
+// deterministic and stay DONE; the human path to WONT_FIX is
+// /autopilot wontfix.
+var humanDecides = map[string]bool{"add-field": true, "add-resource": true}
+
+// llmDecision reports whether outcome, from w's claimed run, is one a person
+// must decide: completed_no_change (older images; newer ones report
+// needs_human NO_CODE_CHANGE), needs_human, or a known wont_fix:*.
+func llmDecision(w *ledger.WorkItem, outcome string) bool {
+	if w.Claim == nil || !humanDecides[w.Claim.Workflow] {
+		return false
+	}
+	return outcome == OutcomeNoChange || outcome == OutcomeNeedsHuman ||
+		strings.HasPrefix(outcome, wontFixPrefix) && wontFixReasons[strings.TrimPrefix(outcome, wontFixPrefix)]
+}
+
+// escalateDecision sends an llmDecision outcome to a person. The verdict
+// keeps what the run said, so the status line and metrics show it.
+func escalateDecision(w *ledger.WorkItem, r RunResult, ts string) {
+	reason := cleanReason(r.Reason, outcomeToken(r.Outcome))
+	finish(w, ledger.Escalated, ts, reason, &ledger.Verdict{Outcome: r.Outcome, Reason: reason})
+}
+
+// outcomeToken is the token a terminal outcome with no reason records, e.g.
+// COMPLETED_NO_CHANGE or WONT_FIX_NOT_REAL.
+func outcomeToken(outcome string) string {
+	return strings.ToUpper(strings.ReplaceAll(outcome, ":", "_"))
+}
+
+// consistent reports whether a run's reported outcome fits how its job ended
+// (its exit code). prow-job.sh and sdk-bump exit 0 exactly when they
+// record pr_opened, pr_updated or completed_no_change, and non-zero for failed
+// and needs_human. An empty JobState (a launcher that cannot tell) skips the
+// check.
+func consistent(job JobState, outcome string) bool {
+	switch job {
+	case "":
+		return true
+	case JobSucceeded:
+		return outcome == OutcomePROpened || outcome == OutcomePRUpdated || outcome == OutcomeNoChange
+	case JobFailed:
+		return outcome == OutcomeFailed || outcome == OutcomeNeedsHuman
+	}
+	return false
 }
 
 // retry requeues a run whose work failed (the run reported "failed" with a
