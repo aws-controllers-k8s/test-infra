@@ -37,6 +37,7 @@ type sdkBumpFlags struct {
 	fromLedger, write                                                         bool
 	controllerDir, codegenRepo, runtimeRepo, ackGenerate, cacheDir, ledgerDir string
 	attributionGen, crdCompatRef, crdCompatRev                                string
+	buildSandbox                                                              string
 	org, remote, botName, botEmail, botLogin                                  string
 	artifactsDir, resultFile, resolveTo, tokenFile                            string
 	timeout                                                                   time.Duration
@@ -85,6 +86,7 @@ func init() {
 	f.StringVar(&sdkBumpOpts.crdCompatRef, "crd-compat-ref", "", "code-generator ref --ack-generate was built from (shown on the card)")
 	f.StringVar(&sdkBumpOpts.crdCompatRev, "crd-compat-rev", "", "code-generator commit --ack-generate was built from (shown on the card)")
 	f.StringVar(&sdkBumpOpts.attributionGen, "attribution-gen", "", "attribution-gen binary that regenerates ATTRIBUTION.md (a bump without it records needs_human)")
+	f.StringVar(&sdkBumpOpts.buildSandbox, "build-sandbox", "", "run every build step as <path> env <env> <cmd> (scripts/autopilot-dod-sandbox.sh); a bump with --write needs it")
 	f.StringVar(&sdkBumpOpts.cacheDir, "cache-dir", "", "ack-generate model cache (ACK_GENERATE_CACHE_DIR)")
 	f.StringVar(&sdkBumpOpts.ledgerDir, "ledger-dir", "", "ack-private autopilot/ checkout, read only; without it the merge stays blocked (and --from-ledger records LEDGER_UNAVAILABLE)")
 	f.StringVar(&sdkBumpOpts.org, "org", "aws-controllers-k8s", "GitHub organization of the controller repo")
@@ -222,7 +224,8 @@ func runSDKBump(ctx context.Context, f sdkBumpFlags, getenv func(string) string,
 		Inputs: in, Mode: f.mode, Org: f.org,
 		ControllerDir: f.controllerDir, CodegenRepo: f.codegenRepo, RuntimeRepo: f.runtimeRepo,
 		ACKGenerate: f.ackGenerate, CRDCompatRef: f.crdCompatRef, CRDCompatRev: f.crdCompatRev, AttributionGen: f.attributionGen, CacheDir: f.cacheDir, LedgerDir: f.ledgerDir,
-		BotName: f.botName, BotEmail: f.botEmail, BotLogin: f.botLogin,
+		BuildSandbox: sandboxPrefix(f.buildSandbox),
+		BotName:      f.botName, BotEmail: f.botEmail, BotLogin: f.botLogin,
 		Remote: f.remote, Write: f.write, PushToken: pushToken, ArtifactsDir: f.artifactsDir,
 		JobURL: getenv("AUTOPILOT_JOB_URL"),
 		Forge:  forge, Run: dod.ExecRunner, Gate: dod.Run, Log: out,
@@ -282,4 +285,12 @@ func newSDKBumpForge(write bool, token string) (sdkbump.Forge, error) {
 		return nil, errors.New("--write needs GITHUB_TOKEN")
 	}
 	return real, nil
+}
+
+// sandboxPrefix is --build-sandbox as a command prefix ("" = none).
+func sandboxPrefix(path string) []string {
+	if path == "" {
+		return nil
+	}
+	return []string{path}
 }

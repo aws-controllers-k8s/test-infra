@@ -80,18 +80,23 @@ type CensoringOptions struct {
 }
 
 type JobStatus struct {
-	StartTime   string `json:"startTime,omitempty"`
-	State       string `json:"state,omitempty"`
-	Description string `json:"description,omitempty"`
-	URL         string `json:"url,omitempty"`
-	BuildID     string `json:"build_id,omitempty"`
+	StartTime string `json:"startTime,omitempty"`
+	// CompletionTime is set by Prow when the job finishes (read only).
+	CompletionTime string `json:"completionTime,omitempty"`
+	State          string `json:"state,omitempty"`
+	Description    string `json:"description,omitempty"`
+	URL            string `json:"url,omitempty"`
+	BuildID        string `json:"build_id,omitempty"`
 }
 
 type PodSpec struct {
 	Containers         []Container `json:"containers"`
 	RestartPolicy      string      `json:"restartPolicy,omitempty"`
 	ServiceAccountName string      `json:"serviceAccountName,omitempty"`
-	Volumes            []Volume    `json:"volumes,omitempty"`
+	// AutomountServiceAccountToken false keeps the ServiceAccount token out
+	// of the pod (the dod job).
+	AutomountServiceAccountToken *bool    `json:"automountServiceAccountToken,omitempty"`
+	Volumes                      []Volume `json:"volumes,omitempty"`
 }
 
 type Container struct {

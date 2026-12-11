@@ -23,12 +23,10 @@ import (
 
 // Hold reasons: why route left an item where it is.
 const (
-	HoldObserve              = "observe"
-	HoldAwaitingTriage       = "awaiting-triage"
-	HoldAwaitingPlanWorkflow = "awaiting-plan-workflow"
-	HoldAwaitingPlanApproval = "awaiting-plan-approval"
-	HoldAwaitingWorkflow     = "awaiting-workflow"
-	HoldBlockedOther         = "blocked-other"
+	HoldObserve          = "observe"
+	HoldAwaitingTriage   = "awaiting-triage"
+	HoldAwaitingWorkflow = "awaiting-workflow"
+	HoldBlockedOther     = "blocked-other"
 	// HoldBlockedMissingDependency: a depends_on key is not in the ledger.
 	HoldBlockedMissingDependency = "blocked-missing-dependency"
 )
@@ -40,7 +38,14 @@ const (
 // is dead, and routes them again once no dependency is dead. It returns how many items it held, by reason. It writes a history entry only
 // when an item's state changes.
 func route(items map[string]*ledger.WorkItem, ts string) map[string]int {
+	held, _ := routeAll(items, ts)
+	return held
+}
+
+// routeAll is route that also returns dedupeNewResources' supersede lines.
+func routeAll(items map[string]*ledger.WorkItem, ts string) (map[string]int, []string) {
 	held := map[string]int{}
+	superseded := dedupeNewResources(items, ts)
 	for _, k := range sortedKeys(items) {
 		w := items[k]
 		if w.State == ledger.Escalated && escalatedForDeadDependency(w) {
@@ -60,8 +65,9 @@ func route(items map[string]*ledger.WorkItem, ts string) map[string]int {
 			held[HoldObserve]++
 			continue
 		case w.State == ledger.PlanPending:
-			held[HoldAwaitingPlanApproval]++
-			continue
+			// No plan gate since 2026-11-17 (option A); an item an older
+			// Dispatcher left here goes on as triaged.
+			transition(w, ledger.Triaged, ts, "PLAN_GATE_REMOVED")
 		case isTriageItem(w):
 			// Mode-api triage: held until a maintainer's reply
 			// decides; a decided item moves on below.
@@ -69,9 +75,6 @@ func route(items map[string]*ledger.WorkItem, ts string) map[string]int {
 				held[hold]++
 				continue
 			}
-		case w.State == ledger.Detected && w.ChangeClass == "new-resource":
-			held[HoldAwaitingPlanWorkflow]++
-			continue
 		case w.State == ledger.Detected && !skipsTriage[w.ChangeClass]:
 			held[HoldAwaitingTriage]++
 			continue
@@ -114,7 +117,7 @@ func route(items map[string]*ledger.WorkItem, ts string) map[string]int {
 			transition(w, ledger.Queued, ts, "READY")
 		}
 	}
-	return held
+	return held, superseded
 }
 
 // escalatedForDeadDependency reports whether route's DEPENDENCY_DEAD is the
@@ -155,6 +158,53 @@ func unmetDependency(w *ledger.WorkItem, items map[string]*ledger.WorkItem) (why
 		}
 	}
 	return "", false, false
+}
+
+// dedupeNewResources keeps one new-resource item per (service, resource): one
+// a workflow has picked up or that has a PR (an open one first: an ESCALATED
+// item whose PR was closed or merged ranks below the others), else the
+// detector's own (key api-change|<svc>|<Kind>|new-resource), else the first
+// by key. Every other pre-dispatch new-resource item for the same Kind, such
+// as a triage "resource" decision, is SUPERSEDED by it, so one Kind never
+// gets two add-resource runs. It returns one line per item it superseded,
+// for the tick output.
+func dedupeNewResources(items map[string]*ledger.WorkItem, ts string) []string {
+	keep := map[string]*ledger.WorkItem{}
+	rank := func(w *ledger.WorkItem) int {
+		switch {
+		case (w.EverDispatched() || w.Links.PR != "") && !(w.State == ledger.Escalated && prClosed(w)):
+			// An item with a PR (say requeued after a
+			// retry) is kept, never superseded.
+			return 0
+		case w.EverDispatched() || w.Links.PR != "":
+			return 1
+		case w.Key == "api-change|"+w.Service+"|"+w.Resource+"|new-resource":
+			return 2
+		}
+		return 3
+	}
+	for _, k := range sortedKeys(items) {
+		w := items[k]
+		if w.ChangeClass != "new-resource" || w.Resource == "" || w.State == ledger.Superseded || w.State == ledger.WontFix {
+			continue
+		}
+		id := w.Service + "|" + w.Resource
+		if cur, ok := keep[id]; !ok || rank(w) < rank(cur) {
+			keep[id] = w
+		}
+	}
+	var lines []string
+	for _, k := range sortedKeys(items) {
+		w := items[k]
+		if w.ChangeClass != "new-resource" || !w.State.PreDispatch() || w.State == ledger.Superseded || w.Links.PR != "" {
+			continue
+		}
+		if kept := keep[w.Service+"|"+w.Resource]; kept != nil && kept != w {
+			transition(w, ledger.Superseded, ts, "DUPLICATE_OF "+kept.KeyHash)
+			lines = append(lines, fmt.Sprintf("superseded %s DUPLICATE_OF %s (%s)", w.KeyHash, kept.KeyHash, kept.State))
+		}
+	}
+	return lines
 }
 
 // transition moves w and clears any not-before time: only infraRetry sets

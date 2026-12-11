@@ -147,6 +147,7 @@ func TestRegenPassesTheEnvironment(t *testing.T) {
 	checkRegen(context.Background(), s, head, regenOptions{Service: "widget", CodegenDir: codegen,
 		RuntimeDir: "/rt", CacheDir: "/cache", Run: run, Log: &bytes.Buffer{}})
 	assert.ElementsMatch(t, []string{
+		"CGO_ENABLED=0", "GOTOOLCHAIN=local",
 		"SERVICE=widget", "SERVICE_CONTROLLER_SOURCE_PATH=" + s.dir,
 		"ACK_GENERATE_BIN_PATH=" + filepath.Join(codegen, "bin", "ack-generate"),
 		"TEMPLATES_DIR=" + filepath.Join(codegen, "templates"),

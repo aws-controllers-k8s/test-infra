@@ -38,7 +38,7 @@ func triageCatalog(t *testing.T) *Catalog {
 	aw["triage"] = tr["triage"]
 	image, err := LoadImage("testdata/images_config.yaml", SDKBumpImageKey, testVars)
 	require.NoError(t, err)
-	c, err := NewCatalog(aw, SDKBump(image, testVars.TestInfraOrg, testVars.SDKBumpWrite))
+	c, err := NewCatalog(aw, SDKBump(image, testVars.TestInfraOrg, testVars.SDKBumpWrite), DOD(image, testVars.TestInfraOrg), DODExec(image, testVars.TestInfraOrg))
 	require.NoError(t, err)
 	return c
 }
@@ -83,7 +83,9 @@ func TestTriageJobHasNoSecretAndNoPrivilege(t *testing.T) {
 	assert.Empty(t, pj.Spec.ExtraRefs)
 	assert.Equal(t, "30m0s", pj.Spec.DecorationConfig.Timeout)
 	pod := pj.Spec.PodSpec
-	assert.Equal(t, "workflow-runner", pod.ServiceAccountName)
+	assert.Equal(t, "autopilot-triage", pod.ServiceAccountName)
+	require.NotNil(t, pod.AutomountServiceAccountToken)
+	assert.False(t, *pod.AutomountServiceAccountToken, "no Kubernetes API token")
 	assert.Empty(t, pod.Volumes, "no agent-secrets volume without environmentFromSecrets")
 	require.Len(t, pod.Containers, 1)
 	ctr := pod.Containers[0]
@@ -167,7 +169,7 @@ func TestNewCatalogRefusesATriageWithSecretsE2EOrRefs(t *testing.T) {
 		w := tr["triage"]
 		edit(&w)
 		aw["triage"] = w
-		_, err := NewCatalog(aw, SDKBump("r:t", "o", false))
+		_, err := NewCatalog(aw, SDKBump("r:t", "o", false), DOD("r:t", "o"), DODExec("r:t", "o"))
 		assert.ErrorContains(t, err, "workflow triage must have no", name)
 	}
 
@@ -175,14 +177,21 @@ func TestNewCatalogRefusesATriageWithSecretsE2EOrRefs(t *testing.T) {
 	w := tr["triage"]
 	w.DispatcherOnly = false
 	aw["triage"] = w
-	_, err = NewCatalog(aw, SDKBump("r:t", "o", false))
+	_, err = NewCatalog(aw, SDKBump("r:t", "o", false), DOD("r:t", "o"), DODExec("r:t", "o"))
 	assert.ErrorContains(t, err, "workflow triage must be dispatcher_only")
 	aw["triage"] = tr["triage"]
 	af := aw["add-field"]
 	af.DispatcherOnly = true
 	aw["add-field"] = af
-	_, err = NewCatalog(aw, SDKBump("r:t", "o", false))
+	_, err = NewCatalog(aw, SDKBump("r:t", "o", false), DOD("r:t", "o"), DODExec("r:t", "o"))
 	assert.ErrorContains(t, err, "add-field must not be dispatcher_only")
+	af.DispatcherOnly = false
+	aw["add-field"] = af
+	ar := aw["add-resource"]
+	ar.DispatcherOnly = true
+	aw["add-resource"] = ar
+	_, err = NewCatalog(aw, SDKBump("r:t", "o", false), DOD("r:t", "o"), DODExec("r:t", "o"))
+	assert.ErrorContains(t, err, "add-resource must not be dispatcher_only")
 }
 
 // TestTheRealAgentWorkflowsHaveTriage reads the generated file this repo
