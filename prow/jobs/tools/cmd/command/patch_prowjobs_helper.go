@@ -15,12 +15,15 @@ package command
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"os/exec"
 	"regexp"
+	"runtime"
 	"sort"
 	"strings"
+	"sync"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/config"
@@ -208,101 +211,89 @@ func buildAndPushImages(
 	return
 }
 
-func buildImages(tagsToBuild map[string]string, buildArgs *BuildConfig, imagesDir string) error {
-	// BuildImage("my-app", "my-app-0.0.9")
-	app := "buildah"
-
-	sortedTagKeys := make([]string, 0, len(tagsToBuild))
-	for key := range tagsToBuild {
-		sortedTagKeys = append(sortedTagKeys, key)
+func buildContextForImage(postfix string) string {
+	switch postfix {
+	// These Dockerfiles build ./prow/jobs/tools/cmd and need the root go.mod.
+	case "build-prow-images", "upgrade-go-version", "scan-controllers-cve", "detect-api-changes":
+		return "."
+	case "agent-plugin":
+		return "./prow/plugins/agent-plugin"
+	case "add-resource":
+		return "./prow/agent-workflows/agents"
+	default:
+		return "./prow/jobs/images"
 	}
-	sort.Strings(sortedTagKeys)
+}
+
+// forEachParallel runs fn on each key, at most GOMAXPROCS at a time.
+func forEachParallel(keys []string, fn func(key string) error) error {
+	sem := make(chan struct{}, runtime.GOMAXPROCS(0))
+	errs := make([]error, len(keys))
+	var wg sync.WaitGroup
+	for i, key := range keys {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			errs[i] = fn(key)
+		}()
+	}
+	wg.Wait()
+	return errors.Join(errs...)
+}
+
+func sortedKeys(m map[string]string) []string {
+	keys := make([]string, 0, len(m))
+	for key := range m {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	return keys
+}
+
+func buildImages(tagsToBuild map[string]string, buildArgs *BuildConfig, imagesDir string) error {
 	goVersion := buildArgs.GoVersion
 	eksDistroVersion := fmt.Sprintf("public.ecr.aws/eks-distro-build-tooling/eks-distro-minimal-base-nonroot:%s", buildArgs.EksDistroVersion)
 
-	for _, postfix := range sortedTagKeys {
-
-		tag := fmt.Sprintf("prow/%s", postfix)
-		context := "./prow/jobs/images"
-		// in the future, we would want to
-		// store the context in the images_config.yaml
-		// and unmarshall it in a struct
-		if postfix == "build-prow-images" ||
-			postfix == "upgrade-go-version" ||
-			postfix == "scan-controllers-cve" ||
-			// Like the three above, Dockerfile.detect-api-changes (#1136) builds
-			// ./prow/jobs/tools/cmd and needs the repo root's go.mod.
-			postfix == "detect-api-changes" {
-			context = "."
-		}
-
-		if postfix == "agent-plugin" {
-			context = "./prow/plugins/agent-plugin"
-		}
-
-		if postfix == "add-resource" {
-			context = "./prow/agent-workflows/agents"
-		}
-
+	return forEachParallel(sortedKeys(tagsToBuild), func(postfix string) error {
 		args := []string{
 			"build",
 			"-f",
 			fmt.Sprintf("%s/Dockerfile.%s", imagesDir, postfix),
 			"-t",
-			tag,
+			fmt.Sprintf("prow/%s", postfix),
 			"--arch",
 			"amd64",
 			"--build-arg",
 			fmt.Sprintf("GO_VERSION=%s", goVersion),
 			"--build-arg",
 			fmt.Sprintf("BASE_IMAGE=%s", eksDistroVersion),
-			context,
+			buildContextForImage(postfix),
 		}
-		cmd := exec.Command(app, args...)
-		stdout, err := cmd.CombinedOutput()
+		stdout, err := exec.Command("buildah", args...).CombinedOutput()
 		if err != nil {
 			return fmt.Errorf("unable to build images for %s. stdout: %s\n: %v", postfix, stdout, err)
 		}
-	}
-	return nil
+		log.Printf("Built image %s\n", postfix)
+		return nil
+	})
 }
 
 func tagAndPushImages(imageRepository string, tagsToBuild map[string]string) error {
-	app := "buildah"
-
-	sortedTagKeys := make([]string, 0, len(tagsToBuild))
-	for key := range tagsToBuild {
-		sortedTagKeys = append(sortedTagKeys, key)
-	}
-	sort.Strings(sortedTagKeys)
-
-	for _, postfix := range sortedTagKeys {
-
-		//tag Image
+	return forEachParallel(sortedKeys(tagsToBuild), func(postfix string) error {
 		destination := fmt.Sprintf("%s:%s", imageRepository, tagsToBuild[postfix])
-		args := []string{
-			"tag",
-			fmt.Sprintf("prow/%s", postfix),
-			destination,
-		}
-		cmd := exec.Command(app, args...)
-		stdout, err := cmd.CombinedOutput()
+		stdout, err := exec.Command("buildah", "tag", fmt.Sprintf("prow/%s", postfix), destination).CombinedOutput()
 		if err != nil {
 			return fmt.Errorf("unable to tag images for %s\n%s\n%v", postfix, stdout, err)
 		}
-
-		//push image
-		args = []string{
-			"push",
-			destination,
-		}
-		cmd = exec.Command(app, args...)
-		stdout, err = cmd.CombinedOutput()
+		stdout, err = exec.Command("buildah", "push", destination).CombinedOutput()
 		if err != nil {
 			return fmt.Errorf("unable to push %s to %s \n%s\n%v", postfix, destination, stdout, err)
 		}
-	}
-	return nil
+		log.Printf("Pushed image %s\n", destination)
+		return nil
+	})
 }
 
 // writeBuiltTags outputs built tags to stdout

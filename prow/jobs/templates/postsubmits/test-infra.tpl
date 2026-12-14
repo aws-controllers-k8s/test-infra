@@ -18,11 +18,11 @@
             value: "${TEST_INFRA_BRANCH}"
           resources:
             limits:
-              cpu: 2
-              memory: "4096Mi"
+              cpu: 4
+              memory: "8192Mi"
             requests:
-              cpu: 2
-              memory: "4096Mi"
+              cpu: 4
+              memory: "8192Mi"
           command: ["./prow/jobs/tools/cmd/build-prow-images.sh"]
           securityContext:
             privileged: true
