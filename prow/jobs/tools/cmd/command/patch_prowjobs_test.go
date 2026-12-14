@@ -17,7 +17,11 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/service/ecrpublic/types"
 	"github.com/stretchr/testify/assert"
@@ -257,4 +261,58 @@ func TestGenerateManifestKeepsRepoVariable(t *testing.T) {
 	require.NoError(err)
 	assert.Contains(string(resolvedBytes), "public.ecr.aws/m5q3e4b2",
 		"resolved-config generation hardcodes the URI (the old churn-causing behavior)")
+}
+
+func TestBuildContextForImage(t *testing.T) {
+	tests := map[string]string{
+		"build-prow-images":    ".",
+		"upgrade-go-version":   ".",
+		"scan-controllers-cve": ".",
+		"detect-api-changes":   ".",
+		"agent-plugin":         "./prow/plugins/agent-plugin",
+		"add-resource":         "./prow/agent-workflows/agents",
+		"integration-test":     "./prow/jobs/images",
+		"unit-test":            "./prow/jobs/images",
+	}
+	for postfix, want := range tests {
+		t.Run(postfix, func(t *testing.T) {
+			assert.Equal(t, want, buildContextForImage(postfix))
+		})
+	}
+}
+
+func TestForEachParallel(t *testing.T) {
+	limit := runtime.GOMAXPROCS(0)
+	keys := make([]string, 4*limit+1)
+	for i := range keys {
+		keys[i] = fmt.Sprintf("image-%d", i)
+	}
+
+	var running, peak atomic.Int32
+	var mu sync.Mutex
+	seen := map[string]bool{}
+	err := forEachParallel(keys, func(key string) error {
+		n := running.Add(1)
+		defer running.Add(-1)
+		for {
+			p := peak.Load()
+			if n <= p || peak.CompareAndSwap(p, n) {
+				break
+			}
+		}
+		time.Sleep(10 * time.Millisecond)
+		mu.Lock()
+		seen[key] = true
+		mu.Unlock()
+		if key == "image-0" || key == "image-1" {
+			return fmt.Errorf("failed %s", key)
+		}
+		return nil
+	})
+
+	require.Error(t, err)
+	assert.ErrorContains(t, err, "failed image-0")
+	assert.ErrorContains(t, err, "failed image-1")
+	assert.Len(t, seen, len(keys))
+	assert.LessOrEqual(t, int(peak.Load()), limit)
 }
