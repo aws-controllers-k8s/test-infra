@@ -40,8 +40,11 @@ from pathlib import Path
 
 SCHEMA = "ack.autopilot.result/v1"
 # Every workflow that writes a result. A new one must be added here: the
-# writer and the shared golden tests refuse an unknown one.
-WORKFLOWS = ("add-resource", "add-field", "address-feedback")
+# writer and the shared golden tests refuse an unknown one. sdk-bump
+# is written by Go (ack-build-tools autopilot sdk-bump,
+# autopilot/sdkbump/result.go) with the same bytes;
+# tests/test_roles_offline.py checks its golden file here.
+WORKFLOWS = ("add-resource", "add-field", "address-feedback", "sdk-bump")
 # The outcomes a run can report, plus pr_opened (a run that left a PR
 # for review) and pr_updated (address-feedback pushed to an existing PR).
 OUTCOMES = frozenset({
@@ -77,6 +80,16 @@ INFRA_REASONS = frozenset({
     "MISSING_CHECKOUT",
     "MODEL_UNAVAILABLE",           # the model service throttling or down,
     "HARNESS_ERROR",               # or any other harness exception
+    "GITHUB_READ_FAILED",          # sdk-bump (Go, autopilot/sdkbump): GitHub,
+    "FETCH_FAILED",                # git and the job's checkout, a module
+    "PR_UPDATE_FAILED",            # download, a regeneration step cut short
+    "CHECKOUT_UNREADABLE",         # or failing on the network, the gate
+    "DIRTY_CHECKOUT",              # failing to run or failing only on its
+    "COMMIT_FAILED",               # environment
+    "GO_GET_FAILED",
+    "GATE_ERROR",
+    "GATE_ENV",
+    "REGEN_ENV_FAILED",
 })
 # roles/e2e.py E2EResult.status values.
 E2E_STATUSES = frozenset({"PASS", "FAIL", "SKIPPED", "NOT_RUN", "ERROR", "NOT_NEEDED"})

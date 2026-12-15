@@ -65,6 +65,21 @@ var infraReasons = map[string]bool{
 	"MISSING_CHECKOUT":  true,
 	"MODEL_UNAVAILABLE": true,
 	"HARNESS_ERROR":     true,
+	// sdk-bump (no LLM): GitHub, git and the checkout the job made, a module
+	// download, a regeneration step cut short or failing on the network, the
+	// gate failing to run or failing only on its environment. Its other
+	// failed reason (BRANCH_MOVED) is the bump's own work; a regeneration
+	// step that fails otherwise is needs_human.
+	"GITHUB_READ_FAILED":  true,
+	"FETCH_FAILED":        true,
+	"PR_UPDATE_FAILED":    true,
+	"CHECKOUT_UNREADABLE": true,
+	"DIRTY_CHECKOUT":      true,
+	"COMMIT_FAILED":       true,
+	"GO_GET_FAILED":       true,
+	"GATE_ERROR":          true,
+	"GATE_ENV":            true,
+	"REGEN_ENV_FAILED":    true,
 }
 
 // InfraReason reports whether reason, from a run whose outcome is "failed",
