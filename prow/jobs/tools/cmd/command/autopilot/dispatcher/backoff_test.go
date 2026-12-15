@@ -73,5 +73,13 @@ func TestReapedToday(t *testing.T) {
 	b := item(fieldKey, "config-only", ledger.Escalated)
 	b.Verdict = &ledger.Verdict{Outcome: OutcomeFailed, Reason: "INFRA_NO_VERDICT"}
 	b.History = append(b.History, ledger.Transition{TS: "2026-11-12T08:00:00Z", To: ledger.Escalated, By: actor, Reason: "ATTEMPTS_EXHAUSTED"})
-	assert.Equal(t, 2, ReapedToday(ledgerOf(a, b), now))
+	// Out of runs with generations left, and a live run past its
+	// deadline that the reaper stopped.
+	c := item("api-change|s3|Bucket|spec:C|needs-config", "config-only", ledger.Queued)
+	c.History = append(c.History,
+		ledger.Transition{TS: "2026-11-12T06:00:00Z", To: ledger.Queued, By: actor, Reason: "NEW_GENERATION 2 INFRA_NO_VERDICT"},
+		ledger.Transition{TS: "2026-11-12T06:30:00Z", To: ledger.Queued, By: actor, Reason: "NEW_GENERATION 3 INFRA_JOB_ERROR"})
+	d := item("api-change|s3|Bucket|spec:D|needs-config", "config-only", ledger.Escalated)
+	d.History = append(d.History, ledger.Transition{TS: "2026-11-12T05:00:00Z", To: ledger.Escalated, By: actor, Reason: "RUN_OVERDUE"})
+	assert.Equal(t, 4, ReapedToday(ledgerOf(a, b, c, d), now))
 }

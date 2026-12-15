@@ -164,8 +164,9 @@ resource "kubernetes_cluster_role_v1" "argocd_cluster_scoped" {
   # Argo CD needing only namespaced secrets write, which AmazonEKSAdminPolicy already
   # grants. That is viable today - the ClusterRoleBinding's only subject is the single
   # secrets-store-csi-driver ServiceAccount, and the only SecretProviderClasses are
-  # prow/prow-secrets and test-pods/prow-secrets, so the driver writes Secrets in two
-  # namespaces rather than all of them.
+  # prow/prow-secrets, test-pods/prow-secrets and (applied by hand, ACK Autopilot)
+  # test-pods/autopilot-ledger-token, so the driver writes Secrets in two namespaces
+  # rather than all of them.
   #
   # Mirrors that ClusterRole exactly, including delete. If its verbs change, this must
   # change with them.

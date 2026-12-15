@@ -196,8 +196,11 @@ func triageFailed(w *ledger.WorkItem, reason string, retry bool, maxRuns int, no
 	default:
 		t.Failed = reason
 	}
-	transition(w, ledger.Detected, ts, "TRIAGE_FAILED "+reason)
+	transition(w, ledger.Detected, ts, triageFailedReason+" "+reason)
 }
+
+// triageFailedReason starts the history reason of every triage failure.
+const triageFailedReason = "TRIAGE_FAILED"
 
 // restale starts the record over for the item's new classification. Launch
 // ids keep counting, so a late result of the old run never matches.

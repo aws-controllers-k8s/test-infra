@@ -94,10 +94,13 @@ func TestDispatchScriptCommentNeedsLedgerWrite(t *testing.T) {
 
 // pushHarness runs the dispatch script in write mode against a local bare
 // repo (through url.insteadOf) with a fake ack-build-tools whose dispatch
-// writes one ledger file per call. With race set, the first call also pushes
-// a commit to main from elsewhere, so the script's first push loses the race.
-// It returns the script's output, how often dispatch ran, and its error.
-func pushHarness(t *testing.T, race bool, hook string) (string, int, error) {
+// writes one ledger file per call and its metrics file (tick<n>), whose
+// health-report writes the day's report, and whose publish-metrics logs
+// "rc=<exit code> in=<saved metrics or none>". The first races calls also
+// push a commit to main from elsewhere, so the script's push loses the race.
+// It returns the script's output, how often dispatch ran, the bare repo, the
+// publish log, and the script's error.
+func pushHarness(t *testing.T, races int, hook string) (string, int, string, string, error) {
 	t.Helper()
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("no git")
@@ -130,13 +133,18 @@ func pushHarness(t *testing.T, race bool, hook string) (string, int, error) {
 
 	ledger := filepath.Join(dir, "ack-private")
 	calls := filepath.Join(dir, "calls")
+	publishes := filepath.Join(dir, "publishes")
 	raceCmd := ""
-	if race {
-		raceCmd = "  [ \"$n\" = 1 ] && (cd " + other + " && echo race > autopilot/race && git add -A && git commit -q -m race && git push -q origin HEAD:refs/heads/main)\n"
+	if races > 0 {
+		raceCmd = fmt.Sprintf("  [ \"$n\" -le %d ] && (cd %s && echo race$n > autopilot/race && git add -A && git commit -q -m race && git push -q origin HEAD:refs/heads/main)\n", races, other)
 	}
 	bin := filepath.Join(dir, "ack-build-tools")
-	require.NoError(t, os.WriteFile(bin, []byte("#!/bin/sh\n[ \"$2\" = dispatch ] || exit 0\n"+
+	report := "[ \"$2\" = health-report ] && { mkdir -p " + ledger + "/autopilot/reports && echo report > " + ledger + "/autopilot/reports/day.md; exit 0; }\n"
+	publish := "if [ \"$2\" = publish-metrics ]; then\n  while [ $# -gt 0 ]; do case \"$1\" in --in) in=\"$2\" ;; --exit-code) rc=\"$2\" ;; esac; shift; done\n" +
+		"  c=none; [ -f \"$in\" ] && c=$(cat \"$in\")\n  echo \"rc=$rc in=$c\" >> " + publishes + "\n  exit 0\nfi\n"
+	require.NoError(t, os.WriteFile(bin, []byte("#!/bin/sh\n"+report+publish+"[ \"$2\" = dispatch ] || exit 0\n"+
 		"n=$(( $(cat "+calls+" 2>/dev/null || echo 0) + 1 )); echo $n > "+calls+"\n"+
+		"prev=; for a in \"$@\"; do [ \"$prev\" = --metrics-out ] && echo tick$n > \"$a\"; prev=$a; done\n"+
 		"echo tick$n > "+ledger+"/autopilot/workitems/tick\n"+raceCmd+"exit 0\n"), 0o755))
 
 	cmd := exec.Command("sh", dispatchScript, "aws-controllers-k8s")
@@ -148,20 +156,31 @@ func pushHarness(t *testing.T, race bool, hook string) (string, int, error) {
 	require.NoError(t, rerr)
 	var n int
 	_, _ = fmt.Sscan(string(b), &n)
-	return string(out), n, err
+	p, _ := os.ReadFile(publishes)
+	return string(out), n, bare, string(p), err
 }
 
 func TestDispatchScriptRetriesALostPushRace(t *testing.T) {
-	out, calls, err := pushHarness(t, true, "")
+	out, calls, bare, published, err := pushHarness(t, 1, "")
 	require.NoError(t, err, out)
+	// One publish, of the attempt that pushed.
+	assert.Equal(t, "rc=0 in=tick2\n", published)
 	assert.Contains(t, out, "push rejected (attempt 1): main moved; retrying")
 	assert.Contains(t, out, "ledger pushed")
 	assert.Equal(t, 2, calls)
+	// The health report rides in the tick's commit, so it shares the retry.
+	show := exec.Command("git", "show", "--name-only", "--format=", "main")
+	show.Dir = bare
+	files, serr := show.CombinedOutput()
+	require.NoError(t, serr, string(files))
+	assert.Contains(t, string(files), "autopilot/reports/day.md")
+	assert.Contains(t, string(files), "autopilot/workitems/tick")
 }
 
 func TestDispatchScriptDoesNotRetryOtherPushFailures(t *testing.T) {
-	out, calls, err := pushHarness(t, false, "#!/bin/sh\necho protected >&2\nexit 1\n")
+	out, calls, _, published, err := pushHarness(t, 0, "#!/bin/sh\necho protected >&2\nexit 1\n")
 	require.Error(t, err)
+	assert.Equal(t, "rc=1 in=none\n", published, "an unsaved tick publishes RunSucceeded=0 alone")
 	assert.Contains(t, out, "push failed and was not a lost race; not retrying")
 	assert.Contains(t, out, "[remote rejected]")
 	assert.Equal(t, 1, calls)
@@ -210,6 +229,16 @@ func TestDodScriptChecksSelector(t *testing.T) {
 	}
 }
 
+// TestDispatchScriptPublishesOnceWhenThePushNeverLands: three
+// lost races fail the job; it publishes once, RunSucceeded=0 and no counts.
+func TestDispatchScriptPublishesOnceWhenThePushNeverLands(t *testing.T) {
+	out, calls, _, published, err := pushHarness(t, 3, "")
+	require.Error(t, err)
+	assert.Contains(t, out, "could not push the ledger after 3 attempts")
+	assert.Equal(t, 3, calls)
+	assert.Equal(t, "rc=1 in=none\n", published)
+}
+
 // The gate's PR authors come from the job's configuration, so a deployment
 // whose agent token is not ack-agent (staging's ack-test-agent) sets
 // AUTOPILOT_AGENT_AUTHOR.
@@ -241,7 +270,8 @@ func TestDispatchScriptPassesThePRAuthors(t *testing.T) {
 			require.NoError(t, err, string(out))
 			got, err := os.ReadFile(args)
 			require.NoError(t, err, string(out))
-			assert.Contains(t, string(got), "--agent-author "+tc.agent+" --sdk-bump-author "+tc.bumpr+" --dry-run")
+			assert.Contains(t, string(got), "--agent-author "+tc.agent+" --sdk-bump-author "+tc.bumpr+" ")
+			assert.True(t, strings.HasSuffix(string(got), " --dry-run\n"), string(got))
 		})
 	}
 }
@@ -375,4 +405,30 @@ func TestDodScriptCopyOutIsExclusive(t *testing.T) {
 	require.NoError(t, os.Symlink("/nonexistent/x", filepath.Join(dst, "exec-result.json")))
 	_, code = dodScriptFunc(t, "copy_out", src, dst, "exec-result.json")
 	assert.Equal(t, 2, code, "a dangling symlink too")
+}
+
+// TestDispatchScriptDryRunPrintsTheReport: nobody can read a
+// dry run's report file, so the job log carries it; the job publishes once,
+// with the dry tick's saved metrics.
+func TestDispatchScriptDryRunPrintsTheReport(t *testing.T) {
+	if _, err := exec.LookPath("sh"); err != nil {
+		t.Skip("no sh")
+	}
+	dir := t.TempDir()
+	fakeGit := "#!/bin/sh\nif [ \"$1\" = -c ]; then shift 2; fi\nif [ \"$1\" = clone ]; then for a in \"$@\"; do d=\"$a\"; done; mkdir -p \"$d/.git\" \"$d/autopilot\"; fi\nexit 0\n"
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "git"), []byte(fakeGit), 0o755))
+	publishes := filepath.Join(dir, "publishes")
+	bin := filepath.Join(dir, "ack-build-tools")
+	require.NoError(t, os.WriteFile(bin, []byte("#!/bin/sh\n"+
+		"for a in \"$@\"; do case \"$prev\" in --out) echo '# ACK Autopilot health report' > \"$a\" ;; --metrics-out) echo dry > \"$a\" ;; --in) in=\"$a\" ;; --exit-code) rc=\"$a\" ;; esac; prev=$a; done\n"+
+		"[ \"$2\" = publish-metrics ] && { c=none; [ -f \"$in\" ] && c=$(cat \"$in\"); echo \"rc=$rc in=$c\" >> "+publishes+"; }\nexit 0\n"), 0o755))
+	cmd := exec.Command("sh", dispatchScript, "aws-controllers-k8s")
+	cmd.Env = []string{"PATH=" + dir + ":" + os.Getenv("PATH"), "HOME=" + dir, "AUTOPILOT_BIN=" + bin,
+		"AUTOPILOT_LEDGER_REPO=" + filepath.Join(dir, "ack-private"), "GITHUB_TOKEN=shared-pat"}
+	out, err := cmd.CombinedOutput()
+	require.NoError(t, err, string(out))
+	assert.Contains(t, string(out), "----- health report (dry run, not saved) -----\n# ACK Autopilot health report\n----- end of health report -----\n")
+	got, err := os.ReadFile(publishes)
+	require.NoError(t, err)
+	assert.Equal(t, "rc=0 in=dry\n", string(got))
 }

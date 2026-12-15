@@ -95,16 +95,32 @@ type Result struct {
 	Skipped []string
 	// TriageOff: the policy has no triage lane for mode api.
 	TriageOff bool
-	// TriageStats are the TriageAcceptRate inputs, for the metrics.
+	// TriageStats are the TriageAcceptRate inputs: printed as
+	// triage-stat lines and tabulated in the health report, not published.
 	TriageStats []TriageStat
 	// Reaped is ReapedToday after the tick (WorkItemsReaped).
 	Reaped int
+	// Overdue is RunsOverdue after the tick.
+	Overdue int
+	// Counts is what the tick did, for the metrics. A dry run
+	// counts too, in memory; the dispatch command does not publish a dry
+	// run's counts, because the next tick would count them again.
+	Counts Counts
 }
 
 // Tick runs one Dispatcher pass over items, in place: reconcile, route,
 // schedule, launch. The caller has already run the issue finder, and saves
 // and lints the ledger afterwards.
 func Tick(ctx context.Context, cfg Config, items map[string]*ledger.WorkItem) Result {
+	before, used := historyLens(items), usages(items)
+	res := tick(ctx, cfg, items)
+	res.Counts = countTick(before, items)
+	res.Counts.TokensSpent, res.Counts.E2ERuns = spent(used, items)
+	res.Overdue = RunsOverdue(items, cfg.Now)
+	return res
+}
+
+func tick(ctx context.Context, cfg Config, items map[string]*ledger.WorkItem) Result {
 	ts := cfg.Now.UTC().Format(time.RFC3339)
 	var res Result
 	if cfg.Policy == nil || cfg.Launcher == nil {

@@ -23,8 +23,10 @@
     preset-github-secrets: "true"
   agent: kubernetes
   spec:
-    # Becomes autopilot-dispatcher (prow/autopilot/deploy/) when the real
-    # launcher goes live; periodic-service-account cannot create ProwJobs.
+    # Becomes autopilot-dispatcher (prow/autopilot/deploy/) in
+    # SECURITY-REVIEW.md "Going live", before the ledger token and the real
+    # launcher: periodic-service-account can neither read that token nor
+    # create ProwJobs.
     serviceAccountName: periodic-service-account
     containers:
       - image: {{printf "%s:%s" $.ImageContext.ImageRepo (index $.ImageContext.Images "detect-api-changes") }}
@@ -43,9 +45,14 @@
           # bootstrapped.
           - name: AUTOPILOT_LEDGER_WRITE
             value: "false"
-          # The least-privilege ledger token (ack-private contents write, issue
-          # and team read), used for every git and GitHub call in write mode.
-          # Optional, so the dry run starts before the secret exists.
+          # The ledger token (for now a classic ack-bot PAT, scope repo, apart
+          # from the shared ack-bot token; later the GitHub user ack-autopilot's),
+          # used for every git and GitHub call in write mode. Synced
+          # from Secrets Manager ack-autopilot/ledger-token by the
+          # autopilot-ledger-token SecretProviderClass
+          # (prow/autopilot/deploy/secret-provider.yaml) once the ledger-token
+          # volume below is mounted. Optional, so the dry run starts before
+          # the secret exists.
           - name: AUTOPILOT_LEDGER_TOKEN
             valueFrom:
               secretKeyRef:
@@ -92,6 +99,18 @@
             value: "ack-agent"
           - name: AUTOPILOT_SDK_BUMP_AUTHOR
             value: "ack-bot"
+          # The job's CloudWatch metrics (the list is
+          # in metrics.go), published once per job from the script's exit
+          # trap. Empty publishes nothing; the tick still prints them. The
+          # shared periodic role has no CloudWatch grant (every
+          # periodic and the sdk-bump pods share it, so any of them could
+          # forge RunSucceeded): set "ACK/Autopilot" in the go-live step that
+          # sets serviceAccountName to autopilot-dispatcher, whose role allows
+          # this namespace only.
+          - name: AUTOPILOT_METRICS_NAMESPACE
+            value: ""
+          - name: AUTOPILOT_METRICS_REGION
+            value: "us-west-2"
           # The prow launcher resolves agent-workflows.yaml's image repository
           # with it, as the agent-workflow-config chart does for agent-plugin.
           - name: PROW_IMAGES_REPO_URI
@@ -108,6 +127,14 @@
           - name: ledger-token-censor
             mountPath: /etc/autopilot-ledger-censor
             readOnly: true
+          # Uncomment with the volume below in the go-live step that creates
+          # the token (SECURITY-REVIEW.md "Going live"), after
+          # serviceAccountName is autopilot-dispatcher: a CSI mount cannot be
+          # optional, and before then the class or the grant is missing and
+          # the pod would not start.
+          # - name: ledger-token
+          #   mountPath: /etc/autopilot-ledger-token
+          #   readOnly: true
     # Mounted only so the sidecar censors the tokens in logs (same as detect-api-changes).
     volumes:
       - name: github-token-censor
@@ -117,3 +144,10 @@
         secret:
           secretName: autopilot-ledger-github-token
           optional: true
+      # The Dispatcher-only class that syncs the ledger token (above).
+      # - name: ledger-token
+      #   csi:
+      #     driver: secrets-store.csi.k8s.io
+      #     readOnly: true
+      #     volumeAttributes:
+      #       secretProviderClass: autopilot-ledger-token

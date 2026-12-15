@@ -51,6 +51,23 @@ aws secretsmanager create-secret \
   --name "ack/prow/agent-github-pat-token" \
   --secret-string "<AGENT_PAT_TOKEN>"
 
+# ACK Autopilot ledger token. For now: a classic PAT of ack-bot, scope repo only,
+# apart from the shared ack-bot token (ack-bot is an outside collaborator of the
+# org with Write on ack-private, and an outside collaborator's fine-grained PAT
+# cannot reach org repos). It reaches every repo ack-bot can; that is accepted
+# until the dedicated GitHub user ack-autopilot is available and invited to ack-private with Write; its classic
+# repo PAT then replaces this one under the same secret name. The ack-admin team
+# lookup keeps the shared token. Expires after 90 days: rotate before then (create
+# the new PAT, put-secret-value, revoke the old one). Only autopilot-dispatcher-role
+# can read it, through the autopilot-ledger-token SecretProviderClass
+# (prow/autopilot/deploy/). It is not under ack/prow/: prow-periodic-role,
+# prow-postsubmit-role, prow-deployment-role and the Argo CD capability role
+# read every ack/prow/* secret. Never give ack-agent access to ack-private: the
+# LLM pods hold ack-agent's token.
+aws secretsmanager create-secret \
+  --name "ack-autopilot/ledger-token" \
+  --secret-string "<AUTOPILOT_LEDGER_PAT>"
+
 ```
 
 The `ecr-pullthroughcache/ghcr-fluxcd` secret and its resource policy used to be created here.
