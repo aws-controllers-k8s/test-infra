@@ -131,10 +131,13 @@ ADD_FIELD = WorkflowDefinition(
         "late-initializes, so late_initialize alone only helps when the "
         "resource's Update is generated and harmless with the field unset; "
         "create-only means the field must be is_immutable; not-generated "
-        "means it needs a from: field."
+        "means it needs a from: field. If ACK_SERVER_DEFAULT is true, the "
+        "detector also found that a read returns a value for the field the "
+        "user did not set: whatever ACK_DETECTOR_WORK says, the work also "
+        "includes that server-default decision."
     ),
     references=("field-addition",),
-    optional_context_env=("ACK_DETECTOR_WORK",),
+    optional_context_env=("ACK_DETECTOR_WORK", "ACK_SERVER_DEFAULT"),
 )
 
 

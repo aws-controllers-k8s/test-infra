@@ -19,6 +19,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/aws-controllers-k8s/test-infra/prow/jobs/tools/cmd/command/apichanges/findingsblock"
 	"github.com/aws-controllers-k8s/test-infra/prow/jobs/tools/cmd/command/apichanges/issueregion"
@@ -40,6 +41,9 @@ type Comment struct {
 	// ID is GitHub's comment id; post-status edits its own comment by it.
 	ID           int64
 	Author, Body string
+	// CreatedAt is when GitHub says the comment was posted. A triage reply
+	// older than the proposal it names is ignored.
+	CreatedAt time.Time
 }
 
 // Issue is the part of a GitHub issue the finder reads. Comments are fetched
@@ -285,8 +289,8 @@ func Ingest(cfg Config, issues []Issue, items map[string]*ledger.WorkItem) Resul
 			if c.Author == "" || !cfg.Team[c.Author] {
 				continue
 			}
-			// Defence in depth: our own status comment is never a command.
-			if strings.HasPrefix(c.Body, StatusMarker) {
+			// Defence in depth: our own status and triage comments are never commands.
+			if strings.HasPrefix(c.Body, StatusMarker) || strings.HasPrefix(c.Body, TriageMarker) {
 				continue
 			}
 			for _, m := range wontfixRE.FindAllStringSubmatch(visibleText(c.Body), -1) {
@@ -508,10 +512,15 @@ func revivable(w *ledger.WorkItem, url string) (string, bool) {
 }
 
 // revive returns a terminal item to DETECTED for the Dispatcher to triage
-// again. Generation is kept: the item never ran, so no launch id can repeat.
+// again. Generation is kept: the item never ran, so no launch id can repeat
+// (the triage record keeps counting its launches). An earlier triage
+// proposal or review no longer applies: the record starts over.
 func revive(w *ledger.WorkItem, now, reason string) {
 	w.State = ledger.Detected
 	w.Verdict = nil
+	if w.Triage != nil {
+		w.Triage.Restart(ledger.TriageInput(w), now)
+	}
 	w.History = append(w.History, ledger.Transition{TS: now, To: ledger.Detected, By: actor, Reason: reason})
 }
 

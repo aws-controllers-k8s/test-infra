@@ -94,4 +94,12 @@ func TestConfigOnlyLanePassesDetectorWork(t *testing.T) {
 		assert.Equal(t, want, got, work)
 	}
 	assert.Equal(t, 2, lanes["config-only"].MaxRunning)
+
+	// The server-default mark goes with any work, and only when set.
+	field.DetectorWork, field.ServerDefault = "create-only", true
+	args := lanes["config-only"].args(field)
+	assert.Equal(t, "true", args["server-default"])
+	assert.Equal(t, "create-only", args["detector-work"])
+	field.ServerDefault = false
+	assert.NotContains(t, lanes["config-only"].args(field), "server-default")
 }

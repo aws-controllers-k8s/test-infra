@@ -243,3 +243,42 @@ func TestAgentCommandCannotStartFeedbackRun(t *testing.T) {
 		t.Errorf("comments = %v, want a refusal", gh.comments)
 	}
 }
+
+// A dispatcher_only workflow (triage) is refused, and the generator would
+// refuse it too.
+func TestAgentCommandCannotStartDispatcherOnlyWorkflow(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "workflows.yaml")
+	config := `
+workflows:
+  triage:
+    description: test
+    image: repo:tag
+    command: ["/app/triage-job.sh"]
+    required_args: ["service"]
+    dispatcher_only: true
+`
+	if err := os.WriteFile(path, []byte(config), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	prow := &fakeProwClient{}
+	gh := &fakeGitHubClient{}
+	s := newFeedbackServer(t, gh, prow)
+	loader := prowjobpkg.NewWorkflowConfigLoader(path)
+	s.workflowConfig, s.prowJobGenerator = loader, prowjobpkg.NewGenerator(loader)
+	repo := github.Repo{Owner: github.User{Login: "aws-controllers-k8s"}, Name: "s3-controller"}
+	err := s.processAgentCommand("/agent triage service=s3", repo, github.Issue{Number: 1},
+		func(m string) error { return gh.CreateComment("", "", 0, m) })
+	if err != nil {
+		t.Fatalf("processAgentCommand() error = %v", err)
+	}
+	if len(prow.submitted) != 0 {
+		t.Errorf("submitted %d jobs, want 0", len(prow.submitted))
+	}
+	if len(gh.comments) != 1 || !strings.Contains(gh.comments[0], "only by the ACK Autopilot Dispatcher") {
+		t.Errorf("comments = %v, want a refusal", gh.comments)
+	}
+	if _, err := s.prowJobGenerator.CreateWorkflowProwJob("triage", map[string]string{"service": "s3"}, nil,
+		github.Issue{Number: 1}, repo, "", "prow-jobs", ""); err == nil {
+		t.Error("CreateWorkflowProwJob(triage) succeeded, want an error")
+	}
+}

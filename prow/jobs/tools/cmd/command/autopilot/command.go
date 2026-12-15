@@ -334,11 +334,13 @@ reconciles finished runs, routes items through the state machine, applies the
 caps in policy/budgets.yaml and launches with the launcher policy/autopilot.yaml
 names: "shadow" starts nothing; "prow" creates ProwJobs, and only when
 AUTOPILOT_LAUNCHER_ENABLED=true and --test-infra-dir is given. --dry-run never
-starts or aborts a run. Saves and lints the ledger unless --dry-run. Like
-ingest-issues, it fails when issues were read but none came from --bot-login,
-and a dry run fails if a second ingest would change anything. Tick problems
-(unreadable run status, launch errors) are printed and counted but do not fail
-the command. The GitHub token is read from GITHUB_TOKEN.`,
+starts or aborts a run. It also launches triage runs for needs-config items
+(policy/triage.yaml) and applies maintainers' /autopilot triage replies; nothing
+a triage run proposes applies without a reply. Saves and lints the ledger unless
+--dry-run. Like ingest-issues, it fails when issues were read but none came from
+--bot-login, and a dry run fails if a second ingest would change anything. Tick
+problems (unreadable run status, launch errors) are printed and counted but do
+not fail the command. The GitHub token is read from GITHUB_TOKEN.`,
 	RunE: func(cmd *cobra.Command, _ []string) error {
 		client, err := githubClient()
 		if err != nil {
@@ -355,11 +357,14 @@ var postStatusCmd = &cobra.Command{
 	Short: "create or update the Dispatcher's status comment on each open api-change issue",
 	Long: `Reads the ledger and the open api-change issues and keeps one comment per issue
 (by --comment-login, starting with the status marker) listing that issue's work
-items. On a closed issue it only updates an existing comment. Never edits the
-issue body or anyone else's comment. It fails before writing unless the token
-is --comment-login (checked with GET /user; a "[bot]" login is taken as given),
-and creates at most 10 comments per run. --dry-run prints the planned edits.
-The GitHub token is read from GITHUB_TOKEN.`,
+items. On a closed issue it only updates an existing comment. It also posts one
+comment per pending triage proposal (never edited) with the reply lines a team
+member uses to accept or reject it. Never edits the issue body or anyone else's
+comment. It fails before writing unless the token is --comment-login (checked
+with GET /user; a "[bot]" login is taken as given), and creates at most 10
+comments per run, status and triage together. A failed write on one issue does
+not stop the others; the command exits non-zero with all the errors. --dry-run
+prints the planned edits. The GitHub token is read from GITHUB_TOKEN.`,
 	RunE: func(cmd *cobra.Command, _ []string) error {
 		client, err := githubClient()
 		if err != nil {
@@ -412,7 +417,12 @@ func dispatch(ctx context.Context, client *github.Client, o ingestOptions, now t
 	}
 	icfg := issuefinder.Config{BotLogin: o.BotLogin, Team: team, Now: now.UTC().Format(time.RFC3339)}
 	ing := ingestFunc(icfg, issues, items)
-	for _, s := range ing.Skipped {
+	// Triage replies are read with the same trust rules as /autopilot
+	// wontfix, then applied by the tick.
+	cmds, cmdSkipped := issuefinder.TriageCommands(icfg, issues)
+	cfg.TriageCommands = cmds
+	skipped := append(append([]string{}, ing.Skipped...), cmdSkipped...)
+	for _, s := range skipped {
 		fmt.Fprintf(out, "skipped %s\n", s)
 	}
 	// Before Tick, which changes items further: the checks are about Ingest.
@@ -420,6 +430,10 @@ func dispatch(ctx context.Context, client *github.Client, o ingestOptions, now t
 		return err
 	}
 	tick := dispatcher.Tick(ctx, cfg, items)
+	for _, s := range tick.Skipped {
+		fmt.Fprintf(out, "skipped %s\n", s)
+	}
+	skipped = append(skipped, tick.Skipped...)
 	changed, err := changedKeys(before, items)
 	if err != nil {
 		return err
@@ -458,8 +472,16 @@ func dispatch(ctx context.Context, client *github.Client, o ingestOptions, now t
 	for _, p := range tick.Problems {
 		fmt.Fprintf(out, "problem %s\n", p)
 	}
+	if tick.TriageOff {
+		fmt.Fprintln(out, "triage off: no policy/triage.yaml, or it lists no mode")
+	}
+	// The TriageAcceptRate inputs, for the metrics to publish.
+	for _, s := range tick.TriageStats {
+		fmt.Fprintf(out, "triage-stat %s %s %s proposed=%d invalid=%d accepted=%d rejected=%d overridden=%d\n",
+			s.Mode, s.Work, s.Decision, s.Proposed, s.Invalid, s.Accepted, s.Rejected, s.Overridden)
+	}
 	fmt.Fprintf(out, "%d issue(s) read, %d skipped, %d item(s) changed, %d launch(es), %d waiting, %d held, %d problem(s)\n",
-		len(issues), len(ing.Skipped), len(changed), len(tick.Launched), len(tick.Waiting), held, len(tick.Problems))
+		len(issues), len(skipped), len(changed), len(tick.Launched), len(tick.Waiting), held, len(tick.Problems))
 	if o.DryRun {
 		fmt.Fprintln(out, "dry run: ledger not written")
 		return nil
@@ -479,9 +501,9 @@ func dispatch(ctx context.Context, client *github.Client, o ingestOptions, now t
 // policySeeds holds the policy files to bootstrap a ledger with.
 const policySeeds = "prow/jobs/tools/cmd/command/autopilot/policy/testdata/policy/"
 
-// maxStatusCreates caps the new status comments one post-status run makes. A
-// comment login that does not match the token would otherwise add a comment
-// to every issue on every tick.
+// maxStatusCreates caps the new comments (status and triage proposals) one
+// post-status run makes. A comment login that does not match the token would
+// otherwise add a comment to every issue on every tick.
 const maxStatusCreates = 10
 
 // postStatus keeps the status comment on every open issue that some item
@@ -520,6 +542,7 @@ func postStatus(ctx context.Context, client *github.Client, o statusOptions, out
 	}
 	sort.Slice(issues, func(i, j int) bool { return issues[i].Number < issues[j].Number })
 	creates, overCap := 0, 0
+	var errs []error
 	for _, is := range issues {
 		// GitHub logins are case-insensitive.
 		if !strings.EqualFold(is.Author, o.BotLogin) || len(byIssue[is.URL]) == 0 {
@@ -533,7 +556,10 @@ func postStatus(ctx context.Context, client *github.Client, o statusOptions, out
 				continue
 			}
 			if is.Comments, err = issuefinder.FetchComments(ctx, client, o.Owner, o.Repo, is.Number); err != nil {
-				return err
+				err = fmt.Errorf("status #%d: %w", is.Number, err)
+				fmt.Fprintln(out, err)
+				errs = append(errs, err)
+				continue
 			}
 		}
 		a := viewstatus.Plan(is, o.CommentLogin, viewstatus.Render(byIssue[is.URL]))
@@ -542,23 +568,47 @@ func postStatus(ctx context.Context, client *github.Client, o statusOptions, out
 			// its comment is final.
 			continue
 		}
-		if a.Kind == viewstatus.Create {
+		// capped reports whether a create would pass the cap, and counts it.
+		capped := func(what string) bool {
 			if creates >= maxStatusCreates {
 				overCap++
-				fmt.Fprintf(out, "status #%d create skipped: cap of %d new comments per run reached\n", is.Number, maxStatusCreates)
-				continue
+				fmt.Fprintf(out, "%s #%d create skipped: cap of %d new comments per run reached\n", what, is.Number, maxStatusCreates)
+				return true
 			}
 			creates++
+			return false
+		}
+		if a.Kind == viewstatus.Create && capped("status") {
+			continue
 		}
 		fmt.Fprintf(out, "status #%d %s\n", is.Number, a.Kind)
 		for _, id := range a.Duplicates {
 			fmt.Fprintf(out, "status #%d duplicate %d\n", is.Number, id)
 		}
+		actions := []viewstatus.Action{a}
+		// One comment per pending triage proposal (draft comments
+		// first), on open issues only. Like the status comment, it needs
+		// AUTOPILOT_COMMENT=true, and it counts against the same cap.
+		if is.Open {
+			for _, ta := range viewstatus.PlanTriage(is, o.CommentLogin, byIssue[is.URL]) {
+				if capped("triage") {
+					continue
+				}
+				fmt.Fprintf(out, "triage #%d %s %s\n", is.Number, ta.Kind, ta.LaunchID)
+				actions = append(actions, ta)
+			}
+		}
 		if o.DryRun {
 			continue
 		}
-		if err := viewstatus.Apply(ctx, client, o.Owner, o.Repo, a); err != nil {
-			return err
+		// A failed write (locked issue, missing permission) must not stop the
+		// comments for the other issues; the errors are returned at the end.
+		for _, act := range actions {
+			if err := viewstatus.Apply(ctx, client, o.Owner, o.Repo, act); err != nil {
+				err = fmt.Errorf("status #%d: %w", is.Number, err)
+				fmt.Fprintln(out, err)
+				errs = append(errs, err)
+			}
 		}
 	}
 	if o.DryRun {
@@ -567,9 +617,9 @@ func postStatus(ctx context.Context, client *github.Client, o statusOptions, out
 	}
 	if overCap > 0 {
 		// Updates still ran; the rest are created by later runs.
-		return fmt.Errorf("%d status comment(s) not created: more than %d new comments in one run; check that --comment-login %q is the account the token comments as", overCap, maxStatusCreates, o.CommentLogin)
+		errs = append(errs, fmt.Errorf("%d comment(s) not created: more than %d new comments in one run; check that --comment-login %q is the account the token comments as", overCap, maxStatusCreates, o.CommentLogin))
 	}
-	return nil
+	return errors.Join(errs...)
 }
 
 // finalUpdateWindow is how long after its items last changed a closed issue's
@@ -663,6 +713,18 @@ func readResult(path, workItem string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	_, err = fmt.Fprintf(out, "result outcome=%q reason=%q pr=%q tokens=%d e2e_runs=%d\n", r.Outcome, r.Reason, r.PR, r.Tokens, r.E2ERuns)
+	if _, err := fmt.Fprintf(out, "result outcome=%q reason=%q pr=%q tokens=%d e2e_runs=%d\n", r.Outcome, r.Reason, r.PR, r.Tokens, r.E2ERuns); err != nil {
+		return err
+	}
+	if len(r.Triage) == 0 {
+		return nil
+	}
+	if workItem == "" {
+		_, err = fmt.Fprintln(out, "triage verdict present; pass --work-item to check it")
+		return err
+	}
+	v := dispatcher.ParseTriage(r.Triage, workItem)
+	_, err = fmt.Fprintf(out, "triage decision=%q class=%q refs=%d invalid=%q\n",
+		v.Decision, ledger.DecisionClass[v.Decision], len(v.EvidenceRefs), strings.Join(v.Invalid, ","))
 	return err
 }
