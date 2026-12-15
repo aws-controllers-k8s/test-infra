@@ -11,9 +11,11 @@ Environment variables:
   WORKFLOW_NAME:       Selected workflow name (add-resource, add-field or
                        address-feedback).
   GITHUB_ACTOR:        Name of the GitHub account creating the issues & PR.
+                       Replaced by the token's own account (logged if it differs).
   GITHUB_TOKEN:        Personal Access Token for '$GITHUB_ACTOR'
   GITHUB_ORG:          Name of the GitHub organization.
-  GITHUB_EMAIL_PREFIX  Email prefix to use for GitHub commits.
+  GITHUB_EMAIL_PREFIX  Email prefix to use for GitHub commits. Replaced by the
+                       token account's user id (logged if it differs).
   PR_TARGET_BRANCH:    Name of the GitHub branch where the PR should merge the
                        code. Defaults to 'main'
 
@@ -270,6 +272,37 @@ PR_SOURCE_BRANCH="$LOCAL_GIT_BRANCH"
 echo "$SCRIPT_NAME][INFO] Running $WORKFLOW_LABEL workflow for service: $SERVICE, resource: $RESOURCE${FIELD:+, field: $FIELD}"
 echo "$SCRIPT_NAME][INFO] Target repository: $GITHUB_ORG/$SERVICE-controller"
 
+# The fork, push, PR head and commit identity are the token's account
+# (utils/scripts/github-identity.sh), whatever GITHUB_ACTOR says.
+# shellcheck source=utils/scripts/github-identity.sh
+. "$WORKFLOW_DIR/utils/scripts/github-identity.sh"
+if ! resolve_github_identity; then
+  echo "$SCRIPT_NAME][ERROR] could not read the GitHub account of GITHUB_TOKEN" >&2
+  set_result failed IDENTITY_LOOKUP_FAILED
+  exit 1
+fi
+echo "$SCRIPT_NAME][INFO] GitHub account: $GITHUB_ACTOR"
+# The agent's token must not be able to write the org's repository: the
+# agent has a shell and the token, so an org writer's token would let it push
+# to the controller itself. A token that can is a deployment error every
+# rerun repeats: a person fixes it. Only an explicit false passes; a response
+# without permissions ("unknown") cannot show the token is read-only.
+if ! ORG_WRITE=$(gh api "repos/$GITHUB_ORG/$SERVICE_REPO" --jq '.permissions | if . == null or .push == null then "unknown" else (.push or .maintain or .admin) end'); then
+  echo "$SCRIPT_NAME][ERROR] could not read the token's permissions on $GITHUB_ORG/$SERVICE_REPO" >&2
+  set_result failed IDENTITY_LOOKUP_FAILED
+  exit 1
+fi
+if [ "$ORG_WRITE" = "unknown" ]; then
+  echo "$SCRIPT_NAME][ERROR] GitHub returned no permissions for $GITHUB_ACTOR on $GITHUB_ORG/$SERVICE_REPO, so the token cannot be shown not to write it; refusing to run the agent with it" >&2
+  set_result needs_human IDENTITY_TOO_PRIVILEGED
+  exit 1
+fi
+if [ "$ORG_WRITE" != "false" ]; then
+  echo "$SCRIPT_NAME][ERROR] the token of $GITHUB_ACTOR can write $GITHUB_ORG/$SERVICE_REPO (permissions: $ORG_WRITE); refusing to run the agent with it" >&2
+  set_result needs_human IDENTITY_TOO_PRIVILEGED
+  exit 1
+fi
+
 USER_EMAIL="${GITHUB_ACTOR}@users.noreply.${GITHUB_DOMAIN:-"github.com"}"
 if [ -n "${GITHUB_EMAIL_PREFIX}" ]; then
     USER_EMAIL="${GITHUB_EMAIL_PREFIX}+${USER_EMAIL}"
@@ -309,7 +342,7 @@ if [ "$WORKFLOW_NAME" = "address-feedback" ]; then
   ORG_REPO="$REPO_OWNER/$REPO_NAME"
   echo "$SCRIPT_NAME][INFO] Fetching $ORG_REPO#$PR_NUMBER..."
   PR_JSON=$(gh pr view "$PR_NUMBER" -R "$ORG_REPO" \
-    --json state,url,author,baseRefName,headRefName,headRefOid,headRepository,headRepositoryOwner)
+    --json state,url,author,baseRefName,headRefName,headRefOid,headRepository,headRepositoryOwner,body)
   PR_STATE=$(jq -r .state <<<"$PR_JSON")
   PR_URL=$(jq -r .url <<<"$PR_JSON")
   PR_AUTHOR=$(jq -r .author.login <<<"$PR_JSON")
@@ -318,6 +351,22 @@ if [ "$WORKFLOW_NAME" = "address-feedback" ]; then
   HEAD_SHA=$(jq -r .headRefOid <<<"$PR_JSON")
   HEAD_REPO=$(jq -r .headRepository.name <<<"$PR_JSON")
   HEAD_OWNER=$(jq -r .headRepositoryOwner.login <<<"$PR_JSON")
+  # An ACK Autopilot PR (its body has the Producer and Change-Class trailers
+  # prow-job.sh writes) gets the same pre-push preflight as the run that
+  # opened it, for that class. A /agent PR has none.
+  PR_BODY=$(jq -r '.body // ""' <<<"$PR_JSON")
+  FEEDBACK_CLASS=""
+  if grep -qE '^Producer: autopilot/' <<<"$PR_BODY"; then
+    FEEDBACK_CLASS=$(sed -n 's/^Change-Class: \([A-Za-z-]*\)$/\1/p' <<<"$PR_BODY" | tail -n 1)
+    case "$FEEDBACK_CLASS" in
+      SDK-bump|config-only|hand-written-code|new-resource) ;;
+      *)
+        echo "$SCRIPT_NAME][ERROR] $PR_URL is an ACK Autopilot PR with no valid Change-Class trailer" >&2
+        set_result needs_human INVALID_INPUT "$PR_URL"
+        exit 1
+        ;;
+    esac
+  fi
 
   if [ "$PR_STATE" != "OPEN" ]; then
     echo "$SCRIPT_NAME][INFO] $PR_URL is $PR_STATE; nothing to do"
@@ -326,7 +375,7 @@ if [ "$WORKFLOW_NAME" = "address-feedback" ]; then
   fi
   # The job pushes to the PR's head branch, so the head repository must be
   # the PR author's fork and this job's token must belong to that author.
-  TOKEN_USER=$(gh api user --jq .login)
+  TOKEN_USER="$GITHUB_ACTOR"
   if [ "${HEAD_OWNER,,}" != "${PR_AUTHOR,,}" ] || [ "${TOKEN_USER,,}" != "${PR_AUTHOR,,}" ]; then
     echo "$SCRIPT_NAME][ERROR] head repository owner ($HEAD_OWNER), PR author ($PR_AUTHOR) and token user ($TOKEN_USER) must match" >&2
     set_result needs_human IDENTITY_MISMATCH "$PR_URL"
@@ -402,6 +451,31 @@ else
   gh repo sync "$GITHUB_ACTOR/$SERVICE_REPO" --branch main --force >/dev/null
   git fetch origin main >/dev/null
   git reset --hard origin/main >/dev/null
+  # What the PR will merge into; the preflight diffs the agent's commit from it.
+  PREFLIGHT_BASE_SHA=$(git rev-parse HEAD)
+fi
+
+# Pre-push preflight for runs ACK Autopilot started, and for address-feedback
+# runs on an ACK Autopilot PR (FEEDBACK_CLASS, from its trailers): ack-dod's
+# git-only checks (path-allowlist, code-scan, leak-inventory, sdk-pin) on the
+# agent's commit before it reaches the fork, which is public. Built here,
+# before the agent runs, so a build failure costs no tokens. It is advisory:
+# it runs in the same pod, as the same user, as an agent that has a shell and
+# the token, so the agent could push without it or replace the binary. It
+# checks the harness's own push only; the separate, signed ack-dod job still
+# gates the PR. A /agent run (no work item) and an address-feedback run on a
+# person's PR get no preflight.
+PREFLIGHT_BIN=""
+if { [ -n "$WORK_ITEM" ] && [ "$WORKFLOW_NAME" != "address-feedback" ]; } || [ -n "${FEEDBACK_CLASS:-}" ]; then
+  PREFLIGHT_SRC="${TEST_INFRA_DIR:-$REPO_ROOT/test-infra}"
+  PREFLIGHT_BIN="/tmp/ack-preflight/ack-build-tools"
+  echo "$SCRIPT_NAME][INFO] Building the pre-push preflight from $PREFLIGHT_SRC..."
+  mkdir -p "$(dirname "$PREFLIGHT_BIN")"
+  if ! (cd "$PREFLIGHT_SRC" && go build -mod=mod -o "$PREFLIGHT_BIN" ./prow/jobs/tools/cmd); then
+    echo "$SCRIPT_NAME][ERROR] could not build the pre-push preflight" >&2
+    set_result failed PREFLIGHT_UNAVAILABLE
+    exit 1
+  fi
 fi
 
 cd "$WORKFLOW_DIR"
@@ -521,6 +595,23 @@ if [ "$WORKFLOW_NAME" = "address-feedback" ]; then
     echo "$SCRIPT_NAME][INFO] Committing changes..."
     git add -A >/dev/null
     git commit -m "$COMMIT_MSG" >/dev/null
+    if [ -n "$PREFLIGHT_BIN" ]; then
+      echo "$SCRIPT_NAME][INFO] Running the pre-push preflight ($FEEDBACK_CLASS)..."
+      set +e
+      "$PREFLIGHT_BIN" autopilot preflight --repo-dir "$SERVICE_REPO_DIR" \
+        --base-ref "$PR_BASE_SHA" --head-ref HEAD --change-class "$FEEDBACK_CLASS" \
+        --report-out "${ARTIFACTS:-/tmp/ack-test-logs}/preflight.txt"
+      PREFLIGHT_CODE=$?
+      set -e
+      if [ "$PREFLIGHT_CODE" != 0 ]; then
+        PREFLIGHT_REASON=PREFLIGHT_UNAVAILABLE
+        [ "$PREFLIGHT_CODE" = 1 ] && PREFLIGHT_REASON=PREFLIGHT_FAILED
+        echo "$SCRIPT_NAME][ERROR] the pre-push preflight did not pass (exit $PREFLIGHT_CODE); not pushing" >&2
+        set_result failed "$PREFLIGHT_REASON" "$PR_URL"
+        pr_comment -b "The agent could not address this feedback: its change did not pass the pre-push checks. See job \`${PROW_JOB_ID:-unknown}\` for details."
+        exit 1
+      fi
+    fi
     # No --force: if the branch moved during the run, the push fails instead
     # of overwriting someone else's commits.
     echo "$SCRIPT_NAME][INFO] Pushing to $HEAD_OWNER/$HEAD_REPO:$HEAD_REF..."
@@ -610,6 +701,35 @@ COMMIT_ARGS=(-m "$COMMIT_MSG")
 [ -n "$TRAILERS" ] && COMMIT_ARGS+=(-m "$TRAILERS")
 git commit "${COMMIT_ARGS[@]}" >/dev/null
 
+# This script pushes only if the preflight passes (see above: it checks the
+# harness's push, not the agent, which shares the pod and the token). Exit 1
+# is a failing check, 2 is no decision; both are a failed run, which the
+# Dispatcher retries.
+if [ -n "$PREFLIGHT_BIN" ]; then
+  echo "$SCRIPT_NAME][INFO] Running the pre-push preflight..."
+  PREFLIGHT_ARGS=(autopilot preflight --repo-dir "$SERVICE_REPO_DIR"
+    --base-ref "$PREFLIGHT_BASE_SHA" --head-ref HEAD --change-class "$CHANGE_CLASS"
+    --report-out "${ARTIFACTS:-/tmp/ack-test-logs}/preflight.txt")
+  [ -s "$PR_BODY_FILE" ] && PREFLIGHT_ARGS+=(--pr-body-file "$PR_BODY_FILE")
+  set +e
+  "$PREFLIGHT_BIN" "${PREFLIGHT_ARGS[@]}"
+  PREFLIGHT_CODE=$?
+  set -e
+  case "$PREFLIGHT_CODE" in
+    0) ;;
+    1)
+      echo "$SCRIPT_NAME][ERROR] the pre-push preflight blocked this commit; not pushing" >&2
+      set_result failed PREFLIGHT_FAILED
+      exit 1
+      ;;
+    *)
+      echo "$SCRIPT_NAME][ERROR] the pre-push preflight could not decide (exit $PREFLIGHT_CODE); not pushing" >&2
+      set_result failed PREFLIGHT_UNAVAILABLE
+      exit 1
+      ;;
+  esac
+fi
+
 # Push changes to the forked repository
 echo "$SCRIPT_NAME][INFO] Pushing changes to the forked repository..."
 if ! git push --force "https://github.com/$GITHUB_ACTOR/$SERVICE_REPO.git" \
@@ -635,6 +755,31 @@ if [ ! -s "$PR_BODY_FILE" ]; then
     echo "ACK Agent changes adding $RESOURCE to $SERVICE-controller" > "$PR_BODY_FILE"
   fi
 fi
+# A new-resource PR says what the Autopilot gate does not check (#1235
+# review). The harness writes it, not the agent: ack-dod's not_covered for
+# the class (dod/classes.go; a Go test keeps the lists equal) and the review
+# steps that stay a person's.
+if [ -n "$WORK_ITEM" ] && [ "$CHANGE_CLASS" = "new-resource" ]; then
+  cat >> "$PR_BODY_FILE" <<'NOT_GATED'
+
+
+## Not gated by Autopilot
+
+The ack-dod gate on this PR does not run or check these; a maintainer does:
+
+- real-aws-e2e
+- behavior-probe
+- plan-schema-hash
+- crud-tags-adoption-e2e
+- iam-recommended-policy
+- aws-resource-leak-check
+- verify-attribution
+
+It also does not check that the e2e test covers create, read, update and
+delete, that `config/iam` grants enough, or the `generator.yaml` field
+configuration (tags, `is_primary_key`, references, `terminal_codes`, renames).
+NOT_GATED
+fi
 # The blank line ends the paragraph before it (the harness body has no
 # trailing newline), so git interpret-trailers finds the block.
 [ -n "$TRAILERS" ] && printf '\n\n%s\n' "$TRAILERS" >> "$PR_BODY_FILE"
@@ -645,6 +790,11 @@ fi
 # pull request does exist) rather than killing the job after the push.
 PR_URL=$(gh pr list -R "$ORG_REPO" --head "$PR_SOURCE_BRANCH" --base "$PR_TARGET_BRANCH" \
   --author "$GITHUB_ACTOR" --state open --json url --jq '.[0].url // ""') || PR_URL=""
+# A run ACK Autopilot started opens a draft: the Dispatcher's GATING pass marks
+# it ready once its own ack-dod job passes on this head. A /agent run
+# keeps today's ready PR.
+DRAFT_ARGS=()
+[ -n "$WORK_ITEM" ] && DRAFT_ARGS=(--draft)
 if [ -n "$PR_URL" ]; then
   echo "$SCRIPT_NAME][INFO] Reusing the open pull request $PR_URL"
   # A pull request this item's Autopilot runs own (its body carries their
@@ -664,10 +814,16 @@ if [ -n "$PR_URL" ]; then
     } | gh pr comment "$PR_URL" -R "$ORG_REPO" -F - >/dev/null \
       || echo "$SCRIPT_NAME][WARN] could not comment on $PR_URL" >&2
   fi
+  # The new head has no verdict yet: back to draft until GATING passes. It
+  # fails harmlessly when the PR is a draft already.
+  if [ -n "$WORK_ITEM" ]; then
+    gh pr ready "$PR_URL" -R "$ORG_REPO" --undo >/dev/null 2>&1 \
+      || echo "$SCRIPT_NAME][INFO] $PR_URL is a draft already (or could not be made one)"
+  fi
 else
   echo "$SCRIPT_NAME][INFO] Creating a new pull request for $ORG_REPO , from $PR_SOURCE_BRANCH -> $PR_TARGET_BRANCH branch... "
   if ! PR_URL=$(gh pr create -R "$ORG_REPO" -t "$COMMIT_MSG" -F "$PR_BODY_FILE" \
-       -B "$PR_TARGET_BRANCH" --head "$GITHUB_ACTOR:$PR_SOURCE_BRANCH"); then
+       -B "$PR_TARGET_BRANCH" --head "$GITHUB_ACTOR:$PR_SOURCE_BRANCH" "${DRAFT_ARGS[@]}"); then
     echo ""
     echo "gh.sh][ERROR] Failed to create pull request. Exiting... "
     set_result failed PR_CREATE_FAILED

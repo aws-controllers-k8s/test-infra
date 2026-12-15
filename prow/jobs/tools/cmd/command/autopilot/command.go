@@ -336,11 +336,18 @@ names: "shadow" starts nothing; "prow" creates ProwJobs, and only when
 AUTOPILOT_LAUNCHER_ENABLED=true and --test-infra-dir is given. --dry-run never
 starts or aborts a run. It also launches triage runs for needs-config items
 (policy/triage.yaml) and applies maintainers' /autopilot triage replies; nothing
-a triage run proposes applies without a reply. Saves and lints the ledger unless
---dry-run. Like ingest-issues, it fails when issues were read but none came from
---bot-login, and a dry run fails if a second ingest would change anything. Tick
-problems (unreadable run status, launch errors) are printed and counted but do
-not fail the command. The GitHub token is read from GITHUB_TOKEN.`,
+a triage run proposes applies without a reply. It follows the PR each item's
+links.pr names: GATING launches its own gate on the PR head, autopilot-dod
+(static checks, a signed verdict) and autopilot-dod-exec (build and
+regen-clean), and passes a PR only on a valid signed pending verdict for that
+head whose exec job's ProwJob succeeded (sdk-bump's in-pod verdict can only
+fail it); merged PRs move to DONE, closed ones are escalated,
+reviews and human commits are recorded. It marks a gated draft ready only when
+AUTOPILOT_PR_WRITE=true, with AUTOPILOT_PR_GITHUB_TOKEN. Saves and lints the
+ledger unless --dry-run. Like ingest-issues, it fails when issues were read but
+none came from --bot-login, and a dry run fails if a second ingest would change
+anything. Tick problems (unreadable run status, launch errors) are printed and
+counted but do not fail the command. The GitHub token is read from GITHUB_TOKEN.`,
 	RunE: func(cmd *cobra.Command, _ []string) error {
 		client, err := githubClient()
 		if err != nil {
@@ -385,10 +392,21 @@ func dispatch(ctx context.Context, client *github.Client, o ingestOptions, now t
 	if err := o.validate(); err != nil {
 		return err
 	}
+	if err := prOpts.validate(); err != nil {
+		return err
+	}
 	if !o.DryRun {
 		if err := requireDir(o.LedgerDir); err != nil {
 			return err
 		}
+	}
+	pw, err := prWriterFor(getenv)
+	if err != nil {
+		return err
+	}
+	dodKey, err := dodPublicKeyFor(getenv)
+	if err != nil {
+		return err
 	}
 	team, err := issuefinder.FetchTeam(ctx, client, o.teamOwner(), o.TeamSlug)
 	if err != nil {
@@ -402,7 +420,8 @@ func dispatch(ctx context.Context, client *github.Client, o ingestOptions, now t
 	if err != nil {
 		return err
 	}
-	cfg := dispatcher.Config{Now: now, DryRun: o.DryRun}
+	cfg := dispatcher.Config{Now: now, DryRun: o.DryRun, GitHub: prReader(client), PRWriter: pw, Team: team,
+		PRAuthors: prOpts.prAuthors(), BotLogins: prOpts.bots(), DodPublicKey: dodKey}
 	if pol, perr := policy.Load(o.LedgerDir); perr != nil {
 		cfg.PolicyErr = perr
 	} else if l, lerr := launcherFor(ctx, pol, o.TestInfraDir, getenv); lerr != nil {
@@ -469,8 +488,18 @@ func dispatch(ctx context.Context, client *github.Client, o ingestOptions, now t
 	for _, r := range reasons {
 		fmt.Fprintf(out, "held %s %d\n", r, tick.Held[r])
 	}
+	for _, l := range tick.Superseded {
+		fmt.Fprintln(out, l)
+	}
 	for _, p := range tick.Problems {
 		fmt.Fprintf(out, "problem %s\n", p)
+	}
+	fmt.Fprintf(out, "reaped %d in 24h\n", tick.Reaped)
+	if tick.Reaped > dispatcher.ReapedAlarmThreshold {
+		fmt.Fprintf(out, "alarm WorkItemsReaped %d > %d in 24h\n", tick.Reaped, dispatcher.ReapedAlarmThreshold)
+	}
+	if pw == nil {
+		fmt.Fprintln(out, "pr writes off: gated drafts stay draft ("+prWriteEnv+" is not \"true\")")
 	}
 	if tick.TriageOff {
 		fmt.Fprintln(out, "triage off: no policy/triage.yaml, or it lists no mode")

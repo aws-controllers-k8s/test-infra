@@ -18,6 +18,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -207,4 +208,171 @@ func TestDodScriptChecksSelector(t *testing.T) {
 		assert.Equal(t, 2, code, name)
 		assert.Contains(t, out, tc.want, name)
 	}
+}
+
+// The gate's PR authors come from the job's configuration, so a deployment
+// whose agent token is not ack-agent (staging's ack-test-agent) sets
+// AUTOPILOT_AGENT_AUTHOR.
+func TestDispatchScriptPassesThePRAuthors(t *testing.T) {
+	if _, err := exec.LookPath("sh"); err != nil {
+		t.Skip("no sh")
+	}
+	for name, tc := range map[string]struct {
+		env          []string
+		agent, bumpr string
+	}{
+		"defaults":  {nil, "ack-agent", "ack-bot"},
+		"overrides": {[]string{"AUTOPILOT_AGENT_AUTHOR=ack-test-agent", "AUTOPILOT_SDK_BUMP_AUTHOR=ack-test-bot"}, "ack-test-agent", "ack-test-bot"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			// clone makes an empty checkout; everything else succeeds.
+			fakeGit := "#!/bin/sh\nif [ \"$1\" = -c ]; then shift 2; fi\nif [ \"$1\" = clone ]; then for a in \"$@\"; do d=\"$a\"; done; mkdir -p \"$d/.git\"; fi\nexit 0\n"
+			require.NoError(t, os.WriteFile(filepath.Join(dir, "git"), []byte(fakeGit), 0o755))
+			args := filepath.Join(dir, "args")
+			bin := filepath.Join(dir, "ack-build-tools")
+			require.NoError(t, os.WriteFile(bin, []byte("#!/bin/sh\n[ \"$2\" = dispatch ] && echo \"$@\" > "+args+"\nexit 0\n"), 0o755))
+			cmd := exec.Command("sh", dispatchScript, "aws-controllers-k8s")
+			cmd.Env = append([]string{
+				"PATH=" + dir + ":" + os.Getenv("PATH"), "HOME=" + dir, "AUTOPILOT_BIN=" + bin,
+				"AUTOPILOT_LEDGER_REPO=" + filepath.Join(dir, "ack-private"), "GITHUB_TOKEN=shared-pat",
+			}, tc.env...)
+			out, err := cmd.CombinedOutput()
+			require.NoError(t, err, string(out))
+			got, err := os.ReadFile(args)
+			require.NoError(t, err, string(out))
+			assert.Contains(t, string(got), "--agent-author "+tc.agent+" --sdk-bump-author "+tc.bumpr+" --dry-run")
+		})
+	}
+}
+
+// Dispatched (AUTOPILOT_DOD_HEAD_SHA set), the script runs only the
+// Dispatcher's two jobs: static signs with the mounted key, exec holds none.
+func TestDodScriptDispatchedChecks(t *testing.T) {
+	head := "AUTOPILOT_DOD_HEAD_SHA=1111111111111111111111111111111111111111"
+	for name, tc := range map[string]struct {
+		env  []string
+		want string
+	}{
+		"all":                 {nil, "the Dispatcher's jobs run AUTOPILOT_DOD_CHECKS=static or exec, not all"},
+		"static with no key":  {[]string{"AUTOPILOT_DOD_CHECKS=static", "AUTOPILOT_DOD_SIGNING_KEY=/nonexistent/key"}, "no verdict signing key at /nonexistent/key"},
+		"exec with a key":     {[]string{"AUTOPILOT_DOD_CHECKS=exec", "AUTOPILOT_DOD_SIGNING_KEY=/etc/key"}, "the exec job holds no signing key"},
+		"exec delegating out": {[]string{"AUTOPILOT_DOD_CHECKS=exec", "AUTOPILOT_DOD_DELEGATED_REF=x"}, "are for AUTOPILOT_DOD_CHECKS=static"},
+	} {
+		env := append([]string{"SERVICE=s3", "ARTIFACTS=" + t.TempDir(), head}, tc.env...)
+		out, code := runDodScript(t, env...)
+		assert.Equal(t, 2, code, name)
+		assert.Contains(t, out, tc.want, name)
+	}
+}
+
+// dodScriptFunc runs one of autopilot-dod.sh's functions, with the script
+// sourced (which defines its functions and runs nothing), and returns the
+// output and exit code. Where stat has no -c (BSD), a shim answers stat -c %u.
+func dodScriptFunc(t *testing.T, fn string, args ...string) (string, int) {
+	t.Helper()
+	bash := os.Getenv("ACK_TEST_BASH")
+	if bash == "" {
+		var err error
+		if bash, err = exec.LookPath("bash"); err != nil {
+			t.Skip("no bash")
+		}
+	}
+	path := os.Getenv("PATH")
+	if exec.Command("stat", "-c", "%u", ".").Run() != nil {
+		shim := t.TempDir()
+		require.NoError(t, os.WriteFile(filepath.Join(shim, "stat"), []byte("#!/bin/sh\n[ \"$1\" = -c ] && [ \"$2\" = %u ] && exec /usr/bin/stat -f %u \"$3\"\nexec /usr/bin/stat \"$@\"\n"), 0o755))
+		path = shim + ":" + path
+	}
+	cmd := exec.Command(bash, append([]string{"-c", `source "$1" && shift && "$@"`, "script-test", dodScript, fn}, args...)...)
+	cmd.Env = []string{"PATH=" + path, "HOME=" + t.TempDir()}
+	out, err := cmd.CombinedOutput()
+	if err == nil {
+		return string(out), 0
+	}
+	var ee *exec.ExitError
+	require.ErrorAs(t, err, &ee, string(out))
+	return string(out), ee.ExitCode()
+}
+
+// Sourced, the script only defines its functions: main does not run.
+func TestDodScriptSourcedRunsNothing(t *testing.T) {
+	out, code := dodScriptFunc(t, "true")
+	assert.Equal(t, 0, code, out)
+	assert.Empty(t, out)
+	b, err := os.ReadFile(dodScript)
+	require.NoError(t, err)
+	lines := strings.Split(strings.TrimRight(string(b), "\n"), "\n")
+	assert.Equal(t, `if [ "${BASH_SOURCE[0]}" != "$0" ]; then return 0; fi; main "$@"; exit $?`, lines[len(lines)-1],
+		"main runs from the last line, so a rewrite of the file mid-run has no effect")
+}
+
+// The exec job makes the directories the sandbox must not write 0755, and
+// refuses one that is a symlink.
+func TestDodScriptLockDown(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "logs")
+	require.NoError(t, os.Mkdir(dir, 0o777))
+	require.NoError(t, os.Chmod(dir, 0o777))
+	out, code := dodScriptFunc(t, "lock_down", dir)
+	require.Equal(t, 0, code, out)
+	fi, err := os.Stat(dir)
+	require.NoError(t, err)
+	assert.Equal(t, os.FileMode(0o755), fi.Mode().Perm())
+
+	link := filepath.Join(t.TempDir(), "link")
+	require.NoError(t, os.Symlink(dir, link))
+	out, code = dodScriptFunc(t, "lock_down", link)
+	assert.Equal(t, 2, code)
+	assert.Contains(t, out, "is not a directory")
+}
+
+// A marker file (or a symlink named like it) that is there before the job
+// ends was not written by Prow: the job fails.
+func TestDodScriptRefusesAPlantedMarker(t *testing.T) {
+	logs := t.TempDir()
+	out, code := dodScriptFunc(t, "refuse_marker", logs)
+	assert.Equal(t, 0, code, out)
+
+	require.NoError(t, os.WriteFile(filepath.Join(logs, "marker-file.txt"), []byte("0"), 0o644))
+	out, code = dodScriptFunc(t, "refuse_marker", logs)
+	assert.Equal(t, 2, code)
+	assert.Contains(t, out, "marker-file.txt exists before this job ended")
+
+	logs = t.TempDir()
+	require.NoError(t, os.Symlink("/nonexistent", filepath.Join(logs, "marker-file.txt")))
+	_, code = dodScriptFunc(t, "refuse_marker", logs)
+	assert.Equal(t, 2, code, "a dangling symlink too")
+}
+
+// exec-result.json is copied out by exclusive create: an existing file or a
+// planted symlink is never written, or written through.
+func TestDodScriptCopyOutIsExclusive(t *testing.T) {
+	src := filepath.Join(t.TempDir(), "exec-result.json")
+	require.NoError(t, os.WriteFile(src, []byte("result"), 0o600))
+
+	dst := t.TempDir()
+	out, code := dodScriptFunc(t, "copy_out", src, dst, "exec-result.json")
+	require.Equal(t, 0, code, out)
+	b, err := os.ReadFile(filepath.Join(dst, "exec-result.json"))
+	require.NoError(t, err)
+	assert.Equal(t, "result", string(b))
+
+	out, code = dodScriptFunc(t, "copy_out", src, dst, "exec-result.json")
+	assert.Equal(t, 2, code)
+	assert.Contains(t, out, "already exists")
+
+	victim := filepath.Join(t.TempDir(), "autopilot-dod.sh")
+	require.NoError(t, os.WriteFile(victim, []byte("script"), 0o644))
+	dst = t.TempDir()
+	require.NoError(t, os.Symlink(victim, filepath.Join(dst, "exec-result.json")))
+	out, code = dodScriptFunc(t, "copy_out", src, dst, "exec-result.json")
+	assert.Equal(t, 2, code, out)
+	b, err = os.ReadFile(victim)
+	require.NoError(t, err)
+	assert.Equal(t, "script", string(b), "not written through the symlink")
+
+	dst = t.TempDir()
+	require.NoError(t, os.Symlink("/nonexistent/x", filepath.Join(dst, "exec-result.json")))
+	_, code = dodScriptFunc(t, "copy_out", src, dst, "exec-result.json")
+	assert.Equal(t, 2, code, "a dangling symlink too")
 }

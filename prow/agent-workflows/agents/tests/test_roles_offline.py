@@ -25,6 +25,7 @@ from __future__ import annotations
 import asyncio
 import io
 import os
+import re
 import shutil as _sh
 import subprocess
 import sys
@@ -1987,14 +1988,44 @@ elif "-F" in args:
 with open(os.environ["FAKE_GH_LOG"], "a") as f:
     f.write(json.dumps(entry) + "\n")
 cmd = args[:2]
-if cmd == ["repo", "fork"]:
+if cmd == ["api", "user"]:
+    print("ack-bot 82905295")
+elif cmd[:1] == ["api"] and cmd[1].startswith("repos/") and cmd[1].count("/") == 2:
+    # The org-write check. With FAKE_REPO_JSON, the script's own --jq runs
+    # on that repository response (jq stands in for gh's built-in jq).
+    if "FAKE_REPO_JSON" in os.environ:
+        jq = subprocess.run(["jq", "-r", args[args.index("--jq") + 1]], input=os.environ["FAKE_REPO_JSON"],
+                            capture_output=True, text=True, check=True)
+        sys.stdout.write(jq.stdout)
+    else:
+        print(os.environ.get("FAKE_ORG_WRITE", "false"))
+elif cmd == ["repo", "fork"]:
     subprocess.run(["git", "clone", "--quiet", os.environ["FAKE_FORK"], "s3-controller"], check=True)
 elif cmd == ["pr", "list"]:
     print(os.environ.get("FAKE_PR_LIST", ""))
 elif cmd == ["pr", "view"]:
-    print(os.environ.get("FAKE_PR_BODY", ""))
+    print(os.environ.get("FAKE_PR_JSON") or os.environ.get("FAKE_PR_BODY", ""))
+elif cmd == ["repo", "clone"]:
+    # gh repo clone <repo> <dir> -- --quiet --branch <ref>
+    subprocess.run(["git", "clone", "--quiet", "--branch", args[-1], os.environ["FAKE_FORK"], args[3]], check=True)
 elif cmd == ["pr", "create"]:
     print("https://github.com/aws-controllers-k8s/s3-controller/pull/9")
+'''
+
+# The fake `go`: `go build ... -o <bin> ./prow/jobs/tools/cmd` writes a fake
+# preflight to <bin> (FAKE_GO_BUILD=fail fails the build). The fake preflight
+# logs its argv to FAKE_PREFLIGHT_LOG and exits FAKE_PREFLIGHT_EXIT (default 0).
+_FAKE_GO = r'''#!/bin/sh
+[ "$1" = build ] || exit 3
+[ "${FAKE_GO_BUILD:-}" = fail ] && exit 1
+out=""
+while [ $# -gt 0 ]; do
+  [ "$1" = -o ] && out="$2"
+  shift
+done
+[ -n "$out" ] || exit 3
+printf '%s\n' '#!/bin/sh' 'printf "%s\\n" "$*" >> "$FAKE_PREFLIGHT_LOG"' 'exit "${FAKE_PREFLIGHT_EXIT:-0}"' > "$out"
+chmod 755 "$out"
 '''
 
 # The fake workflow run (`python -m workflows`), by FAKE_WORKFLOW: "change"
@@ -2016,6 +2047,15 @@ if mode == "forge":
 '''
 
 
+# The fake workflows/feedback.py: one feedback item, no reply targets.
+_FAKE_FEEDBACK = r'''import sys
+args = sys.argv[1:]
+open(args[args.index("--output") + 1], "w").write("Please fix it.\n")
+open(args[args.index("--targets-output") + 1], "w").write("[]")
+print(1)
+'''
+
+
 def test_prow_job_offline():
     """prow-job.sh end to end, with gh, the workflow and attribution-gen faked
     and git pushing to a local fork."""
@@ -2029,7 +2069,7 @@ def test_prow_job_offline():
     script = _PKG_ROOT / "prow-job.sh"
     work_item = "sha256:0123456789abcdef"
 
-    def run(name, *args, workflow="change", env_extra=None, hook=None):
+    def run(name, *args, workflow="change", env_extra=None, hook=None, feedback_body=None):
         d = Path(tempfile.mkdtemp(prefix="prowjob-"))
         try:
             bin_dir, home, root = d / "bin", d / "home", d / "root"
@@ -2047,16 +2087,39 @@ def test_prow_job_offline():
                 (fork / "hooks" / "pre-receive").write_text("#!/bin/sh\nexit 1\n")
                 (fork / "hooks" / "pre-receive").chmod(0o755)
             (home / ".gitconfig").write_text(
-                f'[url "{fork}"]\n\tinsteadOf = https://github.com/ack-bot/s3-controller.git\n')
+                f'[url "{fork}"]\n\tinsteadOf = https://github.com/ack-bot/s3-controller.git\n'
+                f'\tinsteadOf = https://github.com/aws-controllers-k8s/s3-controller.git\n')
+            feedback_env = {}
+            if feedback_body is not None:
+                # address-feedback on PR 5, whose head is the seed's main on
+                # the add-field branch of the fork.
+                git("push", "--quiet", str(fork), "main:refs/heads/s3-add-Bucket-Spec.Name", cwd=seed)
+                head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=seed, check=True,
+                                      capture_output=True, text=True).stdout.strip()
+                args = tuple(a.replace("{HEAD}", head) for a in args)
+                feedback_env = {
+                    "WORKFLOW_NAME": "address-feedback", "ISSUE_NUMBER": "5",
+                    "REPO_OWNER": "aws-controllers-k8s", "REPO_NAME": "s3-controller",
+                    "FAKE_PR_JSON": json.dumps({
+                        "state": "OPEN", "url": "https://github.com/aws-controllers-k8s/s3-controller/pull/5",
+                        "author": {"login": "ack-bot"}, "baseRefName": "main",
+                        "headRefName": "s3-add-Bucket-Spec.Name", "headRefOid": head,
+                        "headRepository": {"name": "s3-controller"}, "headRepositoryOwner": {"login": "ack-bot"},
+                        "body": feedback_body}),
+                }
+            (d / "fake_feedback.py").write_text(_FAKE_FEEDBACK)
             (bin_dir / "gh").write_text(_FAKE_GH.replace("/usr/bin/env python3", sys.executable))
             (bin_dir / "attribution-gen").write_text("#!/bin/sh\nexit 0\n")
+            (bin_dir / "go").write_text(_FAKE_GO)
             (d / "fake_workflow.py").write_text(_FAKE_WORKFLOW)
             (bin_dir / "python").write_text(
                 f'#!/bin/sh\nif [ "$1" = -m ] && [ "$2" = workflows ]; then exec "{sys.executable}" '
-                f'"{d}/fake_workflow.py"; fi\nexec "{sys.executable}" "$@"\n')
+                f'"{d}/fake_workflow.py"; fi\n'
+                f'case "$1" in */workflows/feedback.py) shift; exec "{sys.executable}" "{d}/fake_feedback.py" "$@";; esac\n'
+                f'exec "{sys.executable}" "$@"\n')
             for f in bin_dir.iterdir():
                 f.chmod(0o755)
-            gh_log = d / "gh.log"
+            gh_log, preflight_log = d / "gh.log", d / "preflight.log"
             env = {
                 "PATH": f"{bin_dir}:{os.environ['PATH']}",
                 "HOME": str(home),
@@ -2070,8 +2133,11 @@ def test_prow_job_offline():
                 "RUN_E2E": "false",
                 "PROW_JOB_ID": "job-1",
                 "FAKE_GH_LOG": str(gh_log),
+                "FAKE_PREFLIGHT_LOG": str(preflight_log),
+                "TEST_INFRA_DIR": str(d),
                 "FAKE_FORK": str(fork),
                 "FAKE_WORKFLOW": workflow,
+                **feedback_env,
                 **(env_extra or {}),
             }
             proc = subprocess.run([bash, str(script), *args], env=env, capture_output=True, text=True,
@@ -2079,6 +2145,9 @@ def test_prow_job_offline():
             res_path = d / "artifacts" / "agent-result.json"
             doc = json.loads(res_path.read_text()) if res_path.exists() else None
             calls = [json.loads(l) for l in gh_log.read_text().splitlines()] if gh_log.exists() else []
+            # The preflight's runs, as gh-style entries.
+            calls += [{"args": ["preflight"], "argv": l} for l in preflight_log.read_text().splitlines()] \
+                if preflight_log.exists() else []
             pushed = subprocess.run(["git", "--git-dir", str(fork), "log", "--format=%B", "-1",
                                      "s3-add-Bucket-Spec.Name"], capture_output=True, text=True)
             if proc.returncode not in (0, 1, 2):
@@ -2092,6 +2161,15 @@ def test_prow_job_offline():
 
     def gh_cmds(calls):
         return [c["args"][:2] for c in calls]
+
+    def issue_api(calls):
+        """The gh api calls other than the identity lookups (GET /user and the
+        org-write check on the controller repo)."""
+        return [c for c in calls if c["args"][:1] == ["api"] and c["args"][1:2] != ["user"]
+                and c["args"][1:2] != ["repos/aws-controllers-k8s/s3-controller"]]
+
+    def preflights(calls):
+        return [c["argv"] for c in calls if c["args"] == ["preflight"]]
 
     field_args = ("--service", "s3", "--resource", "Bucket", "--field", "Spec.Name")
     dispatcher_args = (*field_args, "--work-item", work_item, "--change-class", "config-only")
@@ -2113,8 +2191,10 @@ def test_prow_job_offline():
     check("human exit", proc.returncode, 0)
     check("human result", ending(doc), ("pr_opened", "", new_pr, ""))
     check("human commit has no trailers", "Producer:" in (pushed or ""), False)
-    check("human gh calls", gh_cmds(calls), [["auth", "setup-git"], ["repo", "fork"], ["repo", "sync"],
-                                             ["pr", "list"], ["pr", "create"]])
+    check("human gh calls", gh_cmds(calls), [["api", "user"], ["api", "repos/aws-controllers-k8s/s3-controller"],
+                                             ["auth", "setup-git"], ["repo", "fork"],
+                                             ["repo", "sync"], ["pr", "list"], ["pr", "create"]])
+    check("human run has no preflight", preflights(calls), [])
 
     # A Dispatcher run adds the trailers to the commit and the body.
     proc, doc, calls, pushed = run("dispatcher", *dispatcher_args)
@@ -2123,15 +2203,31 @@ def test_prow_job_offline():
     create = next(c for c in calls if c["args"][:2] == ["pr", "create"])
     check("dispatcher body trailers", create["file"].endswith(
         f"Adds the field.\n\nProducer: autopilot/add-field\nWork-Item: {work_item}\nChange-Class: config-only\n"), True)
+    check("dispatcher opens a draft", "--draft" in create["args"], True)
+    ran = preflights(calls)
+    check("dispatcher runs the preflight once", len(ran), 1)
+    check("preflight checks HEAD against the synced main",
+          all(a in ran[0] for a in ("autopilot preflight", "--head-ref HEAD", "--change-class config-only",
+                                    "--pr-body-file")), True)
+    check("preflight base is a commit", re.search(r"--base-ref [0-9a-f]{40} ", ran[0]) is not None, True)
+
+    # The preflight blocks the push (exit 1), cannot decide (exit 2), or
+    # cannot be built: nothing reaches the fork.
+    for label, extra, reason in (("blocks", {"FAKE_PREFLIGHT_EXIT": "1"}, "PREFLIGHT_FAILED"),
+                                 ("undecided", {"FAKE_PREFLIGHT_EXIT": "2"}, "PREFLIGHT_UNAVAILABLE"),
+                                 ("unbuildable", {"FAKE_GO_BUILD": "fail"}, "PREFLIGHT_UNAVAILABLE")):
+        proc, doc, calls, pushed = run("preflight " + label, *dispatcher_args, env_extra=extra)
+        check(f"preflight {label}", (proc.returncode, ending(doc)), (1, ("failed", reason, "", work_item)))
+        check(f"preflight {label} pushes nothing", (pushed, ["pr", "create"] in gh_cmds(calls)), (None, False))
 
     # No change: a Dispatcher run goes to a person; a /agent run says so on its issue.
     proc, doc, calls, _ = run("no change dispatcher", *dispatcher_args, workflow="none")
     check("no change dispatcher", (proc.returncode, ending(doc)), (1, ("needs_human", "NO_CODE_CHANGE", "", work_item)))
-    check("no change dispatcher comments nowhere", ["api"] in [c["args"][:1] for c in calls], False)
+    check("no change dispatcher comments nowhere", issue_api(calls), [])
     issue = {"ISSUE_NUMBER": "7", "REPO_OWNER": "aws-controllers-k8s", "REPO_NAME": "community"}
     proc, doc, calls, _ = run("no change human", *field_args, workflow="none", env_extra=issue)
     check("no change human", (proc.returncode, ending(doc)), (0, ("completed_no_change", "NO_CODE_CHANGE", "", "")))
-    comment = [c for c in calls if c["args"][:1] == ["api"]]
+    comment = issue_api(calls)
     check("no change human comment", [c["args"][1] for c in comment],
           ["repos/aws-controllers-k8s/community/issues/7/comments"])
     check("no change comment names the job", "job-1" in comment[0]["args"][-1], True)
@@ -2144,6 +2240,8 @@ def test_prow_job_offline():
     check("reuse owned result", (proc.returncode, ending(doc)), (0, ("pr_opened", "", old_pr, work_item)))
     check("reuse owned edits", (["pr", "edit"] in gh_cmds(calls), ["pr", "comment"] in gh_cmds(calls),
                                 ["pr", "create"] in gh_cmds(calls)), (True, False, False))
+    check("reuse owned goes back to draft", ["pr", "ready"] in gh_cmds(calls) and
+          "--undo" in next(c for c in calls if c["args"][:2] == ["pr", "ready"])["args"], True)
     for label, args, body in (("human run", field_args, owned),
                               ("human body", dispatcher_args, "A maintainer's text."),
                               ("other item", dispatcher_args, owned.replace(work_item, "sha256:ffffffffffffffff"))):
@@ -2166,6 +2264,75 @@ def test_prow_job_offline():
     check("forged counts kept", (doc["tokens"], doc["iterations"], doc["e2e"]),
           ({"input": 1000, "output": 200, "total": 1200}, {"impl": 2, "replan": 1}, {"status": "PASS", "attempts": 1}))
     check("forged key dropped", "x" in doc, False)
+
+    # A token that can write the org's repository never runs the agent:
+    # nothing is forked or pushed.
+    proc, doc, calls, pushed = run("org writer", *dispatcher_args, env_extra={"FAKE_ORG_WRITE": "true"})
+    check("org writer", (proc.returncode, ending(doc)), (1, ("needs_human", "IDENTITY_TOO_PRIVILEGED", "", work_item)))
+    check("org writer forks nothing", (["repo", "fork"] in gh_cmds(calls), pushed), (False, None))
+    proc, doc, calls, _ = run("org writer, human run", *field_args, env_extra={"FAKE_ORG_WRITE": "true"})
+    check("org writer, human run", (proc.returncode, doc["reason"]), (1, "IDENTITY_TOO_PRIVILEGED"))
+
+    # The script's own --jq on real response shapes: only an explicit false
+    # passes; a response without permissions (or without push) refuses too.
+    if _sh.which("jq") is None:
+        print("  [skip] no jq for the org-write check's --jq")
+    else:
+        read_only = {"permissions": {"admin": False, "maintain": False, "push": False, "triage": False, "pull": True}}
+        for name, repo, want in [
+            ("read-only token", read_only, None),
+            ("maintainer token", {"permissions": {**read_only["permissions"], "maintain": True}}, "IDENTITY_TOO_PRIVILEGED"),
+            ("no permissions", {"name": "s3-controller"}, "IDENTITY_TOO_PRIVILEGED"),
+            ("empty permissions", {"name": "s3-controller", "permissions": {}}, "IDENTITY_TOO_PRIVILEGED"),
+        ]:
+            proc, doc, calls, pushed = run(name, *dispatcher_args, env_extra={"FAKE_REPO_JSON": json.dumps(repo)})
+            if want is None:
+                check(name, (proc.returncode, doc["outcome"]), (0, "pr_opened"))
+                continue
+            check(name, (proc.returncode, ending(doc)), (1, ("needs_human", want, "", work_item)))
+            check(name + " forks nothing", (["repo", "fork"] in gh_cmds(calls), pushed), (False, None))
+            if "maintain" not in name:
+                check(name + ": the error says why", "returned no permissions" in proc.stderr, True)
+
+    # A new-resource PR's body says what the gate does not check; other
+    # classes' bodies do not.
+    resource_args = ("--service", "s3", "--resource", "Bucket", "--work-item", work_item, "--change-class", "new-resource")
+    proc, doc, calls, _ = run("new resource", *resource_args, env_extra={"WORKFLOW_NAME": "add-resource"})
+    check("new resource result", (proc.returncode, doc["outcome"]), (0, "pr_opened"))
+    body = next(c for c in calls if c["args"][:2] == ["pr", "create"])["file"]
+    check("new resource body has the not-gated section",
+          ("## Not gated by Autopilot" in body, "- iam-recommended-policy" in body,
+           body.endswith(f"Producer: autopilot/add-resource\nWork-Item: {work_item}\nChange-Class: new-resource\n")),
+          (True, True, True))
+    proc, doc, calls, _ = run("config-only body", *dispatcher_args)
+    check("config-only body has no not-gated section",
+          "Not gated" in next(c for c in calls if c["args"][:2] == ["pr", "create"])["file"], False)
+
+    # address-feedback on an ACK Autopilot PR runs the preflight for its
+    # Change-Class before pushing; on a person's PR it does not.
+    fb_args = ("--service", "s3", "--resource", "Bucket", "--field", "Spec.Name", "--review-id", "11",
+               "--review-sha", "{HEAD}", "--team-members", "alice")
+    owned_body = f"Adds it.\n\nProducer: autopilot/add-field\nWork-Item: {work_item}\nChange-Class: config-only"
+    proc, doc, calls, pushed = run("feedback autopilot", *fb_args, feedback_body=owned_body)
+    check("feedback autopilot result", (proc.returncode, doc["outcome"]), (0, "pr_updated"))
+    ran = preflights(calls)
+    check("feedback autopilot runs the preflight once", len(ran), 1)
+    check("feedback preflight uses the trailer's class and the PR's base",
+          ("--change-class config-only" in ran[0], re.search(r"--base-ref [0-9a-f]{40} ", ran[0]) is not None), (True, True))
+    check("feedback autopilot pushed", "Address review feedback" in (pushed or ""), True)
+    for label, code, reason in (("blocks", "1", "PREFLIGHT_FAILED"), ("undecided", "2", "PREFLIGHT_UNAVAILABLE")):
+        proc, doc, calls, pushed = run("feedback preflight " + label, *fb_args, feedback_body=owned_body,
+                                       env_extra={"FAKE_PREFLIGHT_EXIT": code})
+        check(f"feedback preflight {label}", (proc.returncode, doc["outcome"], doc["reason"]), (1, "failed", reason))
+        check(f"feedback preflight {label} pushes nothing", "Address review feedback" in (pushed or ""), False)
+        check(f"feedback preflight {label} says so on the PR",
+              any(c["args"][:2] == ["pr", "comment"] and "pre-push checks" in " ".join(c["args"]) for c in calls), True)
+    proc, doc, calls, pushed = run("feedback human", *fb_args, feedback_body="A person's PR.")
+    check("feedback human result", (proc.returncode, doc["outcome"]), (0, "pr_updated"))
+    check("feedback human runs no preflight", preflights(calls), [])
+    proc, doc, calls, pushed = run("feedback bad class", *fb_args,
+                                   feedback_body="x\n\nProducer: autopilot/add-field\nChange-Class: big")
+    check("feedback bad class", (proc.returncode, doc["reason"]), (1, "INVALID_INPUT"))
 
 
 def test_autopilot_arg_validation():
@@ -2237,6 +2404,125 @@ def test_detector_work():
     check("instruction explains the mark", "ACK_SERVER_DEFAULT" in ADD_FIELD.role_instruction, True)
 
 
+def test_dispatched_runs_open_drafts():
+    """An ACK Autopilot run (WORK_ITEM set) opens a draft, and a
+    reused PR goes back to draft; the Dispatcher's GATING marks it ready."""
+    script = (_PKG_ROOT / "prow-job.sh").read_text()
+    check("drafts only for dispatched runs", '[ -n "$WORK_ITEM" ] && DRAFT_ARGS=(--draft)' in script, True)
+    check("gh pr create passes the draft args", '"$GITHUB_ACTOR:$PR_SOURCE_BRANCH" "${DRAFT_ARGS[@]}"' in script, True)
+    check("a reused PR goes back to draft", 'gh pr ready "$PR_URL" -R "$ORG_REPO" --undo' in script, True)
+    check("no other gh pr ready", script.count("gh pr ready"), 1)
+
+
+def _run_identity(gh_body, actor="", prefix=""):
+    """Sources utils/scripts/github-identity.sh with a fake gh on PATH and
+    prints the resolved identity."""
+    helper = _PKG_ROOT / "utils" / "scripts" / "github-identity.sh"
+    with tempfile.TemporaryDirectory() as d:
+        gh = Path(d) / "gh"
+        gh.write_text("#!/bin/sh\n" + gh_body + "\n")
+        gh.chmod(0o755)
+        env = {"PATH": f"{d}:{os.environ['PATH']}", "HOME": d,
+               "GITHUB_ACTOR": actor, "GITHUB_EMAIL_PREFIX": prefix}
+        script = (f'. "{helper}"; resolve_github_identity || exit 3; '
+                  'printf "%s %s" "$GITHUB_ACTOR" "$GITHUB_EMAIL_PREFIX"')
+        p = subprocess.run(["bash", "-c", script], env=env,
+                           capture_output=True, text=True)
+        return p.returncode, p.stdout, p.stderr
+
+
+def test_github_identity_from_token():
+    """The fork, push, PR head and commit identity are the token's account,
+    not a configured GITHUB_ACTOR (staging's token is ack-test-agent while
+    agent-workflows.yaml says ack-agent: gh repo sync then got a 404)."""
+    print("github identity:")
+    # gh is called as: gh api user --jq <expr>; answer "<login> <id>".
+    staging = 'echo "ack-test-agent 219906516"'
+    code, out, err = _run_identity(staging, actor="ack-agent", prefix="327606448")
+    check("token's login and id win over the config", (code, out),
+          (0, "ack-test-agent 219906516"))
+    check("a config that names another account is logged",
+          "ack-agent" in err and "ack-test-agent" in err, True)
+    code, out, err = _run_identity(staging, actor="ACK-Test-Agent", prefix="219906516")
+    check("same account (any case): no warning", (code, out, err),
+          (0, "ack-test-agent 219906516", ""))
+    check("nothing configured", _run_identity(staging)[:2],
+          (0, "ack-test-agent 219906516"))
+    check("gh fails", _run_identity("exit 1", actor="ack-agent")[0], 3)
+    for bad in ('echo "x;y 1"', 'echo "ack-agent 12a"', 'echo "ack-agent"',
+                'echo ""', 'echo "-bad 1"'):
+        check(f"bad answer refused: {bad}", _run_identity(bad, actor="ack-agent")[0], 3)
+
+    script = (_PKG_ROOT / "prow-job.sh").read_text()
+    check("prow-job.sh sources the helper",
+          '"$WORKFLOW_DIR/utils/scripts/github-identity.sh"' in script, True)
+    resolve = script.find("if ! resolve_github_identity; then")
+    check("resolves before the commit identity is configured",
+          0 < resolve < script.find('USER_EMAIL="${GITHUB_ACTOR}@'), True)
+    check("fails closed with IDENTITY_LOOKUP_FAILED",
+          "set_result failed IDENTITY_LOOKUP_FAILED" in script[resolve:resolve + 400], True)
+    check("address-feedback reuses the resolved login",
+          "TOKEN_USER=$(gh api user" in script, False)
+
+
+def test_org_write_check():
+    """prow-job.sh's org-write check, without bash 4: its --jq on the shapes a
+    repository response can take (jq stands in for gh's built-in jq), and an
+    answer other than false refusing before anything is forked."""
+    print("org-write check:")
+    import json
+
+    script = (_PKG_ROOT / "prow-job.sh").read_text()
+    m = re.search(r'ORG_WRITE=\$\(gh api "repos/\$GITHUB_ORG/\$SERVICE_REPO" --jq \'([^\']+)\'\)', script)
+    check("the check reads the repository's permissions", m is not None, True)
+    unknown = script.find('if [ "$ORG_WRITE" = "unknown" ]; then')
+    not_false = script.find('if [ "$ORG_WRITE" != "false" ]; then')
+    check("unknown refuses before the generic check", 0 < unknown < not_false, True)
+    check("unknown refuses with IDENTITY_TOO_PRIVILEGED",
+          "set_result needs_human IDENTITY_TOO_PRIVILEGED" in script[unknown:not_false], True)
+    check("both refuse before the fork", 0 < not_false < script.find("gh repo fork"), True)
+    if _sh.which("jq") is None:
+        print("  [skip] no jq")
+        return
+    ro = {"admin": False, "maintain": False, "push": False, "triage": False, "pull": True}
+    for name, repo, want in [
+        ("read-only", {"permissions": ro}, "false"),
+        ("push", {"permissions": {**ro, "push": True}}, "true"),
+        ("maintain", {"permissions": {**ro, "maintain": True}}, "true"),
+        ("admin", {"permissions": {**ro, "admin": True}}, "true"),
+        ("no permissions", {"name": "s3-controller"}, "unknown"),
+        ("null permissions", {"permissions": None}, "unknown"),
+        ("empty permissions", {"permissions": {}}, "unknown"),
+    ]:
+        out = subprocess.run(["jq", "-r", m.group(1)], input=json.dumps(repo), capture_output=True,
+                             text=True, check=True).stdout.strip()
+        check(name, out, want)
+
+
+def test_preflight_before_push():
+    """An ACK Autopilot run checks its commit with ack-dod's git-only checks
+    before pushing to the (public) fork, and pushes nothing unless they pass."""
+    script = (_PKG_ROOT / "prow-job.sh").read_text()
+    build = script.find('go build -mod=mod -o "$PREFLIGHT_BIN" ./prow/jobs/tools/cmd')
+    run = script.find('"$PREFLIGHT_BIN" "${PREFLIGHT_ARGS[@]}"')
+    workflow = script.find('python -m workflows "${WORKFLOW_ARGS[@]}"\necho')
+    push = script.find('git push --force "https://github.com/$GITHUB_ACTOR/$SERVICE_REPO.git"')
+    check("built before the agent runs", 0 < build < workflow, True)
+    check("run after the commit, before the push",
+          script.find('git commit "${COMMIT_ARGS[@]}"') < run < push, True)
+    check("only for dispatched add runs and feedback on Autopilot PRs",
+          '{ [ -n "$WORK_ITEM" ] && [ "$WORKFLOW_NAME" != "address-feedback" ]; } || [ -n "${FEEDBACK_CLASS:-}" ]'
+          in script, True)
+    check("a failed build fails closed",
+          "set_result failed PREFLIGHT_UNAVAILABLE" in script[build:build + 300], True)
+    block = script[run:push]
+    check("a blocked commit is not pushed", "set_result failed PREFLIGHT_FAILED" in block, True)
+    check("no decision is not pushed", block.count("exit 1"), 2)
+    check("base is the synced fork main", 'PREFLIGHT_BASE_SHA=$(git rev-parse HEAD)' in script, True)
+    check("the PR body is scanned", '--pr-body-file "$PR_BODY_FILE"' in script, True)
+    check("the report is an artifact", "preflight.txt" in script, True)
+
+
 def main():
     for fn in (test_bedrock_sampling_config,
                test_verdict, test_snake, test_e2e_classify, test_conditions,
@@ -2278,7 +2564,11 @@ def main():
                test_triage_cli_offline,
                test_triage_workflow_manifest,
                test_sdk_bump_result_fixture,
-               test_detector_work):
+               test_preflight_before_push,
+               test_detector_work,
+               test_dispatched_runs_open_drafts,
+               test_github_identity_from_token,
+               test_org_write_check):
         fn()
     print("\nALL OFFLINE TESTS PASSED")
 

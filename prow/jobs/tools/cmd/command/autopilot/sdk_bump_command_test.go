@@ -96,6 +96,7 @@ func TestSDKBumpReadsTheTokenFile(t *testing.T) {
 	f := bumpFlags(t)
 	f.write, f.changeClass = true, "SDK-bump"
 	f.workItem = ledger.KeyHash(issuefinder.BumpKey("s3", f.sdkTo))
+	f.buildSandbox = "/opt/sandbox" // a bump with --write needs one
 	f.tokenFile = filepath.Join(t.TempDir(), "token")
 	err := runSDKBump(context.Background(), f, env(nil), &bytes.Buffer{})
 	assert.Equal(t, 1, sdkBumpExitCode(err))
@@ -190,4 +191,17 @@ func TestSDKBumpIsRegistered(t *testing.T) {
 	w := c.Flags().Lookup("write")
 	require.NotNil(t, w)
 	assert.Equal(t, "false", w.DefValue)
+}
+
+// TestSDKBumpWriteNeedsTheSandbox: --write in bump mode without
+// --build-sandbox is refused before anything runs.
+func TestSDKBumpWriteNeedsTheSandbox(t *testing.T) {
+	f := bumpFlags(t)
+	f.write, f.changeClass = true, "SDK-bump"
+	f.workItem = ledger.KeyHash(issuefinder.BumpKey("s3", f.sdkTo))
+	f.tokenFile = filepath.Join(t.TempDir(), "token")
+	require.NoError(t, os.WriteFile(f.tokenFile, []byte("ghp_x\n"), 0o600))
+	err := runSDKBump(context.Background(), f, env(nil), &bytes.Buffer{})
+	assert.Equal(t, 1, sdkBumpExitCode(err))
+	assert.Equal(t, "INVALID_INPUT", readRecorded(t, f).Reason)
 }

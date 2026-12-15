@@ -22,6 +22,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/aws-controllers-k8s/test-infra/prow/jobs/tools/cmd/command/autopilot/dispatcher"
 	"github.com/aws-controllers-k8s/test-infra/prow/jobs/tools/cmd/command/autopilot/dod"
 	"github.com/aws-controllers-k8s/test-infra/prow/jobs/tools/cmd/command/autopilot/ledger"
 )
@@ -160,4 +161,11 @@ func TestLoadDependentsFailsClosed(t *testing.T) {
 	assert.Equal(t, 1, d.Unresolved())
 	o.WorkItem = "sha256:ffffffffffffffff"
 	assert.False(t, loadDependents(o, nil).Known, "the ledger's bump is another item")
+}
+
+// TestBlockLabelIsTheDispatchers: the Dispatcher leaves a PR draft while this
+// label is on it.
+func TestBlockLabelIsTheDispatchers(t *testing.T) {
+	assert.Equal(t, dispatcher.LabelBlockedServerDefault, LabelBlockedServerDefault)
+	assert.Equal(t, dispatcher.ContextServerDefault, ContextServerDefault)
 }

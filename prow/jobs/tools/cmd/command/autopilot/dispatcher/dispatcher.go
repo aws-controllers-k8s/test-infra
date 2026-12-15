@@ -15,6 +15,7 @@ package dispatcher
 
 import (
 	"context"
+	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -44,6 +45,24 @@ type Config struct {
 	// TriageCommands are maintainers' /autopilot triage replies
 	// (issuefinder.TriageCommands), oldest first.
 	TriageCommands []issuefinder.TriageCommand
+	// GitHub reads the PRs items link to. Nil skips PR tracking,
+	// gating and the runtime-release back-off; the dispatch command always
+	// sets it.
+	GitHub PRClient
+	// PRWriter marks gated drafts ready; nil leaves them draft (PR writes
+	// off). A dry run never uses it.
+	PRWriter PRWriter
+	// Team are the logins whose PR reviews count as feedback.
+	Team map[string]bool
+	// PRAuthors maps a lane's workflow (sdk-bump, add-field, add-resource)
+	// to the login its PRs must be opened by.
+	PRAuthors map[string]string
+	// BotLogins are the logins whose commits are not human.
+	BotLogins []string
+	// DodPublicKey verifies dod verdicts' signatures: the
+	// public half of autopilot-dod-signing-key. Nil trusts no dod verdict,
+	// and items that need one wait until GateTimeout escalates them.
+	DodPublicKey ed25519.PublicKey
 }
 
 // Launch is one launch the tick made (or, with a shadow launcher, would make).
@@ -63,6 +82,9 @@ type Result struct {
 	Waiting  []Wait
 	// Held counts the items route left in place, by reason.
 	Held map[string]int
+	// Superseded are the new-resource duplicates route superseded, one line
+	// each ("superseded <hash> DUPLICATE_OF <hash> (<state>)").
+	Superseded []string
 	// Problems are failures the next tick retries: unreadable policy, run
 	// status or launch errors (and launches escalated as INVALID_LAUNCH_ARGS,
 	// which are not retried). The ledger stays consistent. They never fail
@@ -75,6 +97,8 @@ type Result struct {
 	TriageOff bool
 	// TriageStats are the TriageAcceptRate inputs, for the metrics.
 	TriageStats []TriageStat
+	// Reaped is ReapedToday after the tick (WorkItemsReaped).
+	Reaped int
 }
 
 // Tick runs one Dispatcher pass over items, in place: reconcile, route,
@@ -89,7 +113,7 @@ func Tick(ctx context.Context, cfg Config, items map[string]*ledger.WorkItem) Re
 			why = fmt.Sprintf("policy: %v", cfg.PolicyErr)
 		}
 		res.Problems = append(res.Problems, why+"; nothing reconciled or launched")
-		res.Held = route(items, ts)
+		res.Held, res.Superseded = routeAll(items, ts)
 		return res
 	}
 	p := *cfg.Policy
@@ -97,14 +121,40 @@ func Tick(ctx context.Context, cfg Config, items map[string]*ledger.WorkItem) Re
 	if cfg.DryRun {
 		launcher = &dryRun{real: cfg.Launcher}
 	}
-	res.Problems = reconcile(ctx, items, launcher, p.Budgets, cfg.Now)
+	var prOpen bumpPROpen
+	if cfg.GitHub != nil {
+		prOpen = func(ctx context.Context, w *ledger.WorkItem) (bool, error) {
+			prs, err := cfg.GitHub.OpenPRs(ctx, w.Repo)
+			if err != nil {
+				return false, err
+			}
+			return slices.ContainsFunc(prs, func(pr PR) bool { return pr.HeadRef == laneBranch(w) }), nil
+		}
+	}
+	res.Problems = reconcileWith(ctx, items, launcher, p.Budgets, cfg.Now, prOpen)
+	var runtimeRelease map[string]bool
+	if cfg.GitHub != nil {
+		e := prEnv{gh: cfg.GitHub, l: launcher, team: cfg.Team, authors: cfg.PRAuthors, bots: cfg.BotLogins, dodKey: cfg.DodPublicKey,
+			sw: p.Switches, grace: p.Budgets.ReaperGrace(), now: cfg.Now, ts: ts, launched: &res.Launched}
+		if !cfg.DryRun {
+			e.pw = cfg.PRWriter
+		}
+		res.Problems = append(res.Problems, trackPRs(ctx, items, e)...)
+		res.Problems = append(res.Problems, gate(ctx, items, e)...)
+	}
 	res.Problems = append(res.Problems, reconcileTriage(ctx, items, launcher, p, cfg.Now)...)
 	if p.Switches.AbortInflight {
 		res.Problems = append(res.Problems, abortInflight(ctx, items, launcher, ts)...)
 		res.Problems = append(res.Problems, abortInflightTriage(ctx, items, launcher, p, cfg.Now)...)
 	}
 	res.Skipped = applyTriageCommands(items, cfg.TriageCommands, ts)
-	res.Held = route(items, ts)
+	res.Held, res.Superseded = routeAll(items, ts)
+	if cfg.GitHub != nil {
+		var problems []string
+		runtimeRelease, problems = runtimeReleaseRepos(ctx, cfg.GitHub, items, cfg.Now)
+		res.Problems = append(res.Problems, problems...)
+	}
+	res.Reaped = ReapedToday(items, cfg.Now)
 	// Set before the inventory read, whose failure returns early.
 	res.TriageOff = !triageEnabled(p)
 	res.TriageStats = TriageStats(items)
@@ -139,7 +189,7 @@ func Tick(ctx context.Context, cfg Config, items map[string]*ledger.WorkItem) Re
 	// tick, and it is not tried twice in one tick.
 	tried := map[string]bool{}
 	for {
-		picks, waits := scheduleWith(items, p, cfg.Now, wfOrphans, adopt)
+		picks, waits := scheduleHeld(items, p, cfg.Now, wfOrphans, adopt, runtimeRelease)
 		escalated := false
 		for _, c := range picks {
 			w := c.item
@@ -255,6 +305,10 @@ func findOrphans(ctx context.Context, l Launcher, items map[string]*ledger.WorkI
 		if w.Claim != nil {
 			claimed[w.Claim.LaunchID] = true
 		}
+		// A dod gate's exec job goes with the dod job the claim holds.
+		if x := gateExecID(w); x != "" {
+			claimed[x] = true
+		}
 		// A triage run lives in w.Triage.Claim, not w.Claim.
 		if w.Triage != nil && w.Triage.Claim != nil {
 			claimed[w.Triage.Claim.LaunchID] = true
@@ -308,6 +362,12 @@ func abortInflight(ctx context.Context, items map[string]*ledger.WorkItem, l Lau
 		if err := l.Abort(ctx, w.Claim.LaunchID); err != nil {
 			problems = append(problems, fmt.Sprintf("abort %s for %s: %v", w.Claim.LaunchID, w.Key, err))
 			continue
+		}
+		if x := gateExecID(w); x != "" {
+			if err := l.Abort(ctx, x); err != nil {
+				problems = append(problems, fmt.Sprintf("abort %s for %s: %v", x, w.Key, err))
+				continue
+			}
 		}
 		finish(w, ledger.Escalated, ts, "ABORTED_BY_POLICY", &ledger.Verdict{Outcome: OutcomeNeedsHuman, Reason: "ABORTED_BY_POLICY"})
 	}

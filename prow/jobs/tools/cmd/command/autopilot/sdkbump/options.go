@@ -70,8 +70,17 @@ type Options struct {
 	JobURL string
 	Forge  Forge
 	Run    dod.Runner
-	Gate   func(context.Context, dod.Options) (*dod.Verdict, error)
-	Log    io.Writer
+	// BuildSandbox is the build sandbox command (scripts/
+	// autopilot-dod-sandbox.sh). With it every build step (regenerate,
+	// crd-compat-check, the gate's regen-clean and build check) runs as the
+	// sandbox uid with a clean environment; only git, the GitHub client and
+	// the push run as this (root) process, which alone holds the token. A
+	// bump with --write needs it.
+	BuildSandbox []string
+	Gate         func(context.Context, dod.Options) (*dod.Verdict, error)
+	Log          io.Writer
+	// prepareDirs replaces prepareDirs (tests do not run as root).
+	prepareDirs func(sandboxDirs) error
 }
 
 // Report is what a run did; Result is what it records in agent-result.json.
@@ -123,6 +132,8 @@ func (o *Options) check() error {
 		return fmt.Errorf("forge, runner and gate must be set")
 	case o.Write && o.remote() != canonicalRemote(o.Org, o.Service):
 		return fmt.Errorf("--write pushes only to %s", canonicalRemote(o.Org, o.Service))
+	case o.Write && o.Mode == ModeBump && len(o.BuildSandbox) == 0:
+		return fmt.Errorf("a bump with --write needs --build-sandbox: its build steps must not run next to the token")
 	case o.Write && o.WorkItem == "":
 		return fmt.Errorf("--write needs a work item: every published bump is a ledger item")
 	case !o.Write && o.Forge.Writes():

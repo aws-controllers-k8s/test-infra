@@ -14,9 +14,12 @@
 package dod
 
 import (
+	"os"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"github.com/aws-controllers-k8s/test-infra/prow/jobs/tools/cmd/command/autopilot/dod/dodtest"
 )
@@ -90,4 +93,53 @@ func TestPathAllowlistPerClass(t *testing.T) {
 
 	c = checkPathAllowlist(ClassSDKBump, nil)
 	assert.Equal(t, []string{"EMPTY_DIFF"}, c.Reasons)
+}
+
+// TestNewResourceNeedsItsE2ETest: a new-resource PR adds a
+// generated Kind, and for it an e2e test and a resource template.
+func TestNewResourceNeedsItsE2ETest(t *testing.T) {
+	add := func(p string, generated bool) changedFile {
+		return changedFile{Path: p, Status: 'A', Generated: generated}
+	}
+	kind := add("apis/v1alpha1/access_point.go", true)
+	test := add("test/e2e/tests/test_access_point.py", false)
+	tmpl := add("test/e2e/resources/access_point_simple.yaml", false)
+	run := func(files ...changedFile) Check {
+		return withNewResourceTests(checkPathAllowlist(ClassNewResource, files), files)
+	}
+	assert.Equal(t, StatusPass, run(kind, test, tmpl, add("apis/v1alpha1/zz_generated.deepcopy.go", true)).Status)
+
+	c := run(kind, tmpl)
+	assert.Equal(t, []string{"NEW_RESOURCE_E2E_MISSING"}, c.Reasons)
+	assert.Equal(t, "test/e2e/tests/test_access_point.py", c.Findings[0].File)
+	c = run(kind, test, add("test/e2e/resources/bucket.yaml", false))
+	assert.Equal(t, []string{"NEW_RESOURCE_E2E_MISSING"}, c.Reasons, "another Kind's template")
+	c = run(kind, test, tmpl, add("README.md", false))
+	assert.Equal(t, []string{"PATH_NOT_ALLOWED"}, c.Reasons)
+	assert.Equal(t, ClassBreakingAPI, c.Reclassify, "the allowlist's reclassify is kept")
+
+	c = run(add("apis/v1alpha1/access_point.go", false), test, tmpl)
+	assert.Contains(t, c.Reasons, "NEW_RESOURCE_KIND_MISSING", "a hand-written apis file is no generated Kind")
+	c = run(changedFile{Path: "generator.yaml", Status: 'M'})
+	assert.Equal(t, []string{"NEW_RESOURCE_KIND_MISSING"}, c.Reasons)
+}
+
+// TestProwJobNamesNewResourcesNotCovered: prow-job.sh writes new-resource's
+// not_covered list into the PR body ("Not gated by Autopilot"); it must be
+// this one.
+func TestProwJobNamesNewResourcesNotCovered(t *testing.T) {
+	b, err := os.ReadFile("../../../../../../agent-workflows/agents/prow-job.sh")
+	require.NoError(t, err)
+	s := string(b)
+	start := strings.Index(s, "## Not gated by Autopilot")
+	require.NotEqual(t, -1, start)
+	end := strings.Index(s[start:], "NOT_GATED\n")
+	require.NotEqual(t, -1, end)
+	var got []string
+	for _, line := range strings.Split(s[start:start+end], "\n") {
+		if item, ok := strings.CutPrefix(line, "- "); ok {
+			got = append(got, item)
+		}
+	}
+	assert.Equal(t, notCovered[ClassNewResource], got)
 }

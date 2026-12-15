@@ -71,7 +71,7 @@ func TestRoleIsProwJobsOnly(t *testing.T) {
 	assert.Equal(t, []any{map[string]any{"kind": "ServiceAccount", "name": "autopilot-dispatcher", "namespace": "test-pods"}}, binding["subjects"])
 
 	sa := docs(t, "serviceaccount.yaml")
-	require.Len(t, sa, 1)
+	require.Len(t, sa, 2, "the Dispatcher's and autopilot-dod's")
 	assert.Equal(t, map[string]any{"name": "autopilot-dispatcher", "namespace": "test-pods",
 		"labels": map[string]any{"app.kubernetes.io/part-of": "ack-autopilot"}}, sa[0]["metadata"])
 }
@@ -91,6 +91,8 @@ func TestAdmissionPolicyCoversTheAllowlist(t *testing.T) {
 		"autopilot-0123456789abcdef-g1-r1", "autopilot-0123456789abcdef-g12-f0123abcd",
 		"autopilot-0123456789abcdef-g1-t1", "autopilot-0123456789abcdef-g1-t0",
 		"autopilot-0123456789abcdef-g1-r0", "periodic-agent-add-field-1", "autopilot-0123456789abcdef-g1-r1x",
+		"autopilot-0123456789abcdef-g1-d1", "autopilot-0123456789abcdef-g1-d0",
+		"autopilot-0123456789abcdef-g1-x1", "autopilot-0123456789abcdef-g1-x0",
 	} {
 		assert.Equal(t, launchIDRE.MatchString(id), nameRule.MatchString(id), "the policy's name rule is the launcher's: %s", id)
 	}
@@ -119,10 +121,34 @@ func TestPodIdentityIsNarrow(t *testing.T) {
 	assert.NotContains(t, s, `"Action": "*"`)
 	assert.NotContains(t, s, "s3:*")
 	assert.NotContains(t, s, "secret:ack/prow/*")
-	for _, job := range Allowed {
-		assert.Contains(t, s, "/logs/"+job+"/*/artifacts/agent-result.json")
+	// Exactly the files the launcher reads (Status, Verdict). None of
+	// dod-exec's: the gate reads only its ProwJob's state.
+	files := map[string][]string{
+		"add-field": {"agent-result.json"}, "sdk-bump": {"agent-result.json", "verdict.json"},
+		"triage": {"agent-result.json"}, "add-resource": {"agent-result.json"}, "dod": {"verdict.json", "verdict.sig"},
+		"dod-exec": nil,
+	}
+	require.Len(t, files, len(Allowed))
+	var dispatcherRole string
+	for _, d := range docs(t, "pod-identity.yaml") {
+		if d["kind"] == "Role" && d["metadata"].(map[string]any)["name"] == "autopilot-dispatcher-role" {
+			dispatcherRole = d["spec"].(map[string]any)["inlinePolicies"].(map[string]any)["RunResults"].(string)
+		}
+	}
+	require.NotEmpty(t, dispatcherRole)
+	want := 0
+	for wf, job := range Allowed {
+		for _, f := range files[wf] {
+			assert.Contains(t, s, "/logs/"+job+"/*/artifacts/"+f)
+			want++
+		}
+		if len(files[wf]) == 0 {
+			assert.NotContains(t, dispatcherRole, "logs/"+job+"/", "the Dispatcher reads nothing %s wrote", job)
+			continue
+		}
 		assert.Contains(t, s, `"logs/`+job+`/*"`, "ListBucket on the job's prefix, so a missing result is a 404")
 	}
+	assert.Equal(t, want, strings.Count(s, "/artifacts/"), "no other artifact is readable")
 	// ListBucket only under the result prefixes, never the whole bucket.
 	assert.Equal(t, 1, strings.Count(s, `"s3:ListBucket"`))
 	assert.Contains(t, s, `"s3:prefix": [`)
@@ -170,6 +196,106 @@ func TestAdmissionPolicyAbortIsOnlyAnAbort(t *testing.T) {
 	}
 }
 
+// TestDodAndTriageServiceAccounts: the dod, dod-exec and triage jobs run as
+// their own ServiceAccounts with no API token, and their pods name them. Each
+// has a Pod Identity whose S3 grant is write-only on its own logs prefix
+// (Prow's uploads use the pod's credentials); triage's adds Bedrock invoke.
+// No Role binds any of them.
+func TestDodAndTriageServiceAccounts(t *testing.T) {
+	sas := map[string]map[string]any{}
+	for _, f := range []string{"serviceaccount.yaml", "serviceaccount-build.yaml"} {
+		for _, d := range docs(t, f) {
+			sas[d["metadata"].(map[string]any)["name"].(string)] = d
+		}
+	}
+	for _, name := range []string{"autopilot-dod", "autopilot-dod-exec", "autopilot-triage"} {
+		require.Contains(t, sas, name)
+		assert.Equal(t, false, sas[name]["automountServiceAccountToken"], name)
+	}
+	build := map[string]bool{}
+	for _, d := range docs(t, "serviceaccount-build.yaml") {
+		build[d["metadata"].(map[string]any)["name"].(string)] = true
+	}
+	assert.Equal(t, map[string]bool{"autopilot-dod-exec": true, "autopilot-triage": true}, build, "the build cluster's")
+	assert.Equal(t, "autopilot-dod", DOD("img", "aws-controllers-k8s").pod.ServiceAccount)
+	assert.True(t, DOD("img", "aws-controllers-k8s").pod.NoServiceAccountToken)
+	assert.Equal(t, "autopilot-dod-exec", DODExec("img", "aws-controllers-k8s").pod.ServiceAccount)
+	assert.True(t, DODExec("img", "aws-controllers-k8s").pod.NoServiceAccountToken)
+	assert.Equal(t, "autopilot-triage", triagePod.ServiceAccount)
+	assert.True(t, triagePod.NoServiceAccountToken)
+
+	ownLogs := func(job string) string {
+		return `{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["s3:PutObject","s3:AbortMultipartUpload"],` +
+			`"Resource":"arn:aws:s3:::${STACK_NAME}-prow-logs-${ACCOUNT_ID}/logs/` + job + `/*"}]}`
+	}
+	compact := func(s string) string { return strings.Join(strings.Fields(s), "") }
+	want := map[string]map[string]string{
+		"autopilot-dod-role":      {"OwnLogs": ownLogs(Allowed["dod"])},
+		"autopilot-dod-exec-role": {"OwnLogs": ownLogs(Allowed["dod-exec"])},
+		"autopilot-triage-role":   {"OwnLogs": ownLogs(Allowed["triage"])},
+	}
+	clusters := map[string]string{} // service account -> clusterName or clusterRef
+	roles := map[string]string{}    // role name -> service account
+	bound := map[string]string{}
+	for _, d := range docs(t, "pod-identity.yaml") {
+		spec := d["spec"].(map[string]any)
+		switch d["kind"] {
+		case "PodIdentityAssociation":
+			arn := spec["roleARN"].(string)
+			bound[spec["serviceAccount"].(string)] = arn[strings.LastIndex(arn, "}-")+2:]
+			if ref, ok := spec["clusterRef"].(map[string]any); ok {
+				clusters[spec["serviceAccount"].(string)] = ref["from"].(map[string]any)["name"].(string)
+			} else {
+				clusters[spec["serviceAccount"].(string)] = spec["clusterName"].(string)
+			}
+		case "Role":
+			name := d["metadata"].(map[string]any)["name"].(string)
+			w, ok := want[name]
+			if !ok {
+				continue
+			}
+			roles[name] = ""
+			policies := spec["inlinePolicies"].(map[string]any)
+			for k, v := range policies {
+				if k == "BedrockInvoke" && name == "autopilot-triage-role" {
+					assert.NotContains(t, v, "s3:")
+					assert.NotContains(t, v, "secretsmanager:")
+					assert.Contains(t, v, "bedrock:InvokeModel")
+					continue
+				}
+				require.Contains(t, w, k, "%s has only its logs grant", name)
+				assert.Equal(t, w[k], compact(v.(string)), name)
+			}
+			assert.Len(t, policies, len(w)+map[bool]int{true: 1}[name == "autopilot-triage-role"], name)
+		}
+	}
+	assert.Len(t, roles, 3)
+	assert.Equal(t, map[string]string{
+		"autopilot-dispatcher": "autopilot-dispatcher-role",
+		"autopilot-dod":        "autopilot-dod-role",
+		"autopilot-dod-exec":   "autopilot-dod-exec-role",
+		"autopilot-triage":     "autopilot-triage-role",
+	}, bound)
+	assert.Equal(t, map[string]string{
+		"autopilot-dispatcher": "${STACK_NAME}-cluster",
+		"autopilot-dod":        "${STACK_NAME}-cluster",
+		"autopilot-dod-exec":   "build-cluster",
+		"autopilot-triage":     "build-cluster",
+	}, clusters, "the signing job on default, the jobs that run PR code or an LLM on build")
+	rbac, err := os.ReadFile(filepath.Join(deployDir, "rbac.yaml"))
+	require.NoError(t, err)
+	assert.NotContains(t, string(rbac), "name: autopilot-dod\n")
+	assert.NotContains(t, string(rbac), "name: autopilot-triage\n")
+	assert.NotContains(t, string(rbac), "autopilot-dod-exec")
+
+	policy, err := os.ReadFile(filepath.Join(deployDir, "admission-policy.yaml"))
+	require.NoError(t, err)
+	assert.Contains(t, string(policy), "variables.pod.serviceAccountName == 'autopilot-dod'")
+	assert.Contains(t, string(policy), "variables.pod.serviceAccountName == 'autopilot-triage'")
+	assert.Contains(t, string(policy), "variables.pod.serviceAccountName == 'autopilot-dod-exec'")
+	assert.NotContains(t, string(policy), "'pre-submit-service-account'")
+}
+
 // TestNothingDeploysThisDirectory: the manifests are applied by a human, so
 // no Argo CD Application may point at them.
 func TestNothingDeploysThisDirectory(t *testing.T) {
@@ -199,7 +325,10 @@ func TestAdmissionPolicyAllowsWhatBuildMakes(t *testing.T) {
 		allowed[strings.Trim(strings.TrimSpace(k), "'")] = true
 	}
 	c := testCatalog(t)
-	for name, req := range map[string]dispatcher.LaunchRequest{"add-field": goldenAddField, "sdk-bump": goldenSDKBump} {
+	for name, req := range map[string]dispatcher.LaunchRequest{
+		"add-field": goldenAddField, "sdk-bump": goldenSDKBump, "add-resource": goldenAddResource, "dod": goldenDod,
+		"dod-exec": goldenDodExec,
+	} {
 		pj, err := c.Build(testConfig, req)
 		require.NoError(t, err)
 		for k := range pj.Metadata.Annotations {
@@ -216,4 +345,160 @@ func TestAdmissionPolicyAllowsWhatBuildMakes(t *testing.T) {
 	}
 	assert.True(t, allowed[AnnotationDoNotDisrupt])
 	assert.Contains(t, s, "object.metadata.annotations['"+AnnotationDoNotDisrupt+"'] == 'true'")
+}
+
+// TestAdmissionPolicyDodEnvIsBuilds: the policy's dod and dod-exec rules list
+// exactly the environment variables Build gives each job, and require no
+// ServiceAccount token and a service alias for SERVICE.
+func TestAdmissionPolicyDodEnvIsBuilds(t *testing.T) {
+	b, err := os.ReadFile(filepath.Join(deployDir, "admission-policy.yaml"))
+	require.NoError(t, err)
+	s := string(b)
+	for list, req := range map[string]dispatcher.LaunchRequest{"dodEnv": goldenDod, "dodExecEnv": goldenDodExec} {
+		m := regexp.MustCompile(`(?s)name: ` + list + `\n\s+expression: "\[([^\]]*)\]"`).FindStringSubmatch(s)
+		require.NotNil(t, m, "the policy has a %s variable", list)
+		var allowed []string
+		for _, k := range strings.Split(m[1], ",") {
+			allowed = append(allowed, strings.Trim(strings.TrimSpace(k), "'"))
+		}
+		sort.Strings(allowed)
+		pj, err := testCatalog(t).Build(testConfig, req)
+		require.NoError(t, err)
+		var got []string
+		for _, e := range pj.Spec.PodSpec.Containers[0].Env {
+			got = append(got, e.Name)
+		}
+		sort.Strings(got)
+		assert.Equal(t, got, allowed, "every env name Build gives the %s job, and no other", req.Workflow)
+	}
+	assert.NotContains(t, policyList(t, s, "dodExecEnv"), "AUTOPILOT_DOD_DELEGATED_REF", "the exec job delegates nothing")
+	assert.Contains(t, s, "variables.container.env.all(e, e.name in variables.dodEnv)")
+	assert.Contains(t, s, "variables.container.env.all(e, e.name in variables.dodExecEnv)")
+	assert.Contains(t, dodRule(t), "e.name == 'AUTOPILOT_DOD_CHECKS' && has(e.value) && e.value == 'static'")
+	assert.Contains(t, dodExecRule(t), "e.name == 'AUTOPILOT_DOD_CHECKS' && has(e.value) && e.value == 'exec'")
+	assert.Contains(t, s, "has(variables.pod.automountServiceAccountToken) && variables.pod.automountServiceAccountToken == false")
+	assert.Contains(t, s, `e.value.matches('^[a-z0-9][a-z0-9-]{0,62}$')`)
+}
+
+// dodExecRule is the admission policy's autopilot-dod-exec CREATE rule.
+func dodExecRule(t *testing.T) string {
+	t.Helper()
+	m := regexp.MustCompile(`(?s)request\.operation != 'CREATE' \|\| !variables\.dodExec \|\|(.*?)\n    message:`).FindStringSubmatch(policyText(t))
+	require.NotNil(t, m, "the policy has a dod-exec rule")
+	return m[1]
+}
+
+// TestAdmissionPolicyDodExecHoldsNothing: the exec job, which runs the PR's
+// code, is pinned to the build cluster and its own ServiceAccount, with no
+// volume, no mount, no env from a secret and no API token, and only the
+// exec job's name.
+func TestAdmissionPolicyDodExecHoldsNothing(t *testing.T) {
+	rule := dodExecRule(t)
+	for _, want := range []string{
+		"object.spec.cluster == 'build'",
+		"variables.pod.serviceAccountName == 'autopilot-dod-exec'",
+		"variables.pod.automountServiceAccountToken == false",
+		"!has(variables.pod.volumes) && !has(variables.container.volumeMounts)",
+		"variables.container.env.all(e, !has(e.valueFrom))",
+		"!has(variables.container.securityContext)",
+		"variables.container.command == ['/bin/bash', '-c', './scripts/autopilot-dod.sh']",
+		"object.metadata.name.matches('-g[0-9]{1,4}-x[1-9][0-9]{0,2}$')",
+	} {
+		assert.Contains(t, rule, want)
+	}
+	assert.NotContains(t, rule, "autopilot-dod-signing")
+	pj, err := testCatalog(t).Build(testConfig, goldenDodExec)
+	require.NoError(t, err)
+	assert.Equal(t, "build", pj.Spec.Cluster)
+	assert.Empty(t, pj.Spec.PodSpec.Volumes)
+	s := policyText(t)
+	assert.Contains(t, s, "request.operation != 'CREATE' || variables.dodExec ||\n      !object.metadata.name.matches('-x[0-9]+$')")
+	// The static job has no runtime checkout: nothing regenerates there.
+	assert.Contains(t, dodRule(t), "object.spec.extra_refs.all(r, r.repo != 'runtime' && r.repo != 'ack-dev-skills')")
+}
+
+// dodRule is the admission policy's autopilot-dod CREATE rule.
+func dodRule(t *testing.T) string {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join(deployDir, "admission-policy.yaml"))
+	require.NoError(t, err)
+	m := regexp.MustCompile(`(?s)request\.operation != 'CREATE' \|\| !variables\.dod \|\|(.*?)\n    message:`).FindStringSubmatch(string(b))
+	require.NotNil(t, m, "the policy has a dod rule")
+	return m[1]
+}
+
+// TestAdmissionPolicyDodVolumeIsTheSigningKey: the dod job's
+// only volume is its verdict signing key exactly as Build makes it (secret
+// autopilot-dod-signing-key, mode 0400, no items, owner or other source),
+// mounted read-only once at /etc/autopilot-dod-signing; and the general
+// volume rule allows that secret for autopilot-dod only.
+func TestAdmissionPolicyDodVolumeIsTheSigningKey(t *testing.T) {
+	rule := dodRule(t)
+	pj, err := testCatalog(t).Build(testConfig, goldenDod)
+	require.NoError(t, err)
+	require.Len(t, pj.Spec.PodSpec.Volumes, 1)
+	v := pj.Spec.PodSpec.Volumes[0]
+	vm := pj.Spec.PodSpec.Containers[0].VolumeMounts
+	require.Len(t, vm, 1)
+	for _, want := range []string{
+		"size(variables.pod.volumes) == 1", "size(variables.container.volumeMounts) == 1",
+		"variables.pod.volumes[0].name == '" + v.Name + "'",
+		"variables.pod.volumes[0].secret.secretName == '" + v.Secret.SecretName + "'",
+		"variables.pod.volumes[0].secret.defaultMode == 256",
+		"!has(variables.pod.volumes[0].secret.items)", "!has(variables.pod.volumes[0].secret.defaultUser)",
+		"variables.container.volumeMounts[0].name == '" + vm[0].Name + "'",
+		"variables.container.volumeMounts[0].mountPath == '" + vm[0].MountPath + "'",
+		"variables.container.volumeMounts[0].readOnly == true",
+		"!has(variables.container.volumeMounts[0].subPath)",
+	} {
+		assert.Contains(t, rule, want)
+	}
+	assert.Equal(t, int32(256), *v.Secret.DefaultMode)
+	assert.Contains(t, rule, "'autopilot-dod-signing-key'")
+	assert.NotContains(t, rule, "!has(variables.pod.volumes) && !has(variables.container.volumeMounts)")
+	assert.Contains(t, rule, "!has(variables.container.env) || variables.container.env.all(e, !has(e.valueFrom))", "still no env valueFrom")
+
+	// No other volume source: every source the ProwJob CRD knows but secret.
+	root := filepath.Join(deployDir, "..", "..", "..")
+	b, err := os.ReadFile(filepath.Join(root, "flux", "prow", "crds", "prowjob_customresourcedefinition.yaml"))
+	require.NoError(t, err)
+	var crd struct {
+		Spec struct {
+			Versions []struct {
+				Schema struct {
+					OpenAPIV3Schema struct {
+						Properties struct {
+							Spec struct {
+								Properties struct {
+									PodSpec struct {
+										Properties struct {
+											Volumes struct {
+												Items struct {
+													Properties map[string]any `yaml:"properties"`
+												} `yaml:"items"`
+											} `yaml:"volumes"`
+										} `yaml:"properties"`
+									} `yaml:"pod_spec"`
+								} `yaml:"properties"`
+							} `yaml:"spec"`
+						} `yaml:"properties"`
+					} `yaml:"openAPIV3Schema"`
+				} `yaml:"schema"`
+			} `yaml:"versions"`
+		} `yaml:"spec"`
+	}
+	require.NoError(t, yaml.Unmarshal(b, &crd))
+	require.NotEmpty(t, crd.Spec.Versions)
+	sources := crd.Spec.Versions[0].Schema.OpenAPIV3Schema.Properties.Spec.Properties.PodSpec.Properties.Volumes.Items.Properties
+	require.Contains(t, sources, "hostPath")
+	for src := range sources {
+		if src == "name" || src == "secret" {
+			continue
+		}
+		assert.Contains(t, rule, "!has(variables.pod.volumes[0]."+src+")", "the dod volume has no %s source", src)
+	}
+
+	pol, err := os.ReadFile(filepath.Join(deployDir, "admission-policy.yaml"))
+	require.NoError(t, err)
+	assert.Contains(t, string(pol), "(variables.dod && v.name == 'autopilot-dod-signing' && has(v.secret) &&\n         v.secret.secretName == 'autopilot-dod-signing-key' &&\n         has(v.secret.defaultMode) && v.secret.defaultMode == 256)")
 }

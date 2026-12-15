@@ -67,6 +67,11 @@ type Options struct {
 	// DelegatedRef is recorded as a static verdict's delegated_ref: where
 	// the delegated checks run (for example the exec job's launch and head).
 	DelegatedRef string
+	// BuildSandbox is a command prefix the build check runs every go step
+	// through, so PR code cannot write the exec result or reach what the
+	// job's root process holds. Empty runs go directly. A static run, which
+	// builds nothing, refuses it.
+	BuildSandbox []string
 	ToolRevision string
 	Run          Runner
 	Log          io.Writer
@@ -104,6 +109,10 @@ func (o *Options) normalize() error {
 		// a static run never does.
 		if o.CodegenDir != "" || o.RuntimeDir != "" {
 			return errors.New("--checks static regenerates nothing: drop --codegen-dir and --runtime-dir")
+		}
+		// It runs no go either, so there is nothing to sandbox.
+		if len(o.BuildSandbox) > 0 {
+			return errors.New("--checks static builds nothing: drop --build-sandbox")
 		}
 	case CheckSetExec:
 		if o.ACKGenerate != "" || o.CRDCompatJSON != nil || o.SDKModelPath != "" || o.PRBody != nil {
@@ -659,6 +668,9 @@ func runChecks(ctx context.Context, o Options) (*ran, error) {
 		switch id {
 		case CheckPathAllowlist:
 			c = checkPathAllowlist(o.ChangeClass, files)
+			if o.ChangeClass == ClassNewResource {
+				c = withNewResourceTests(c, files)
+			}
 		case CheckProvenance:
 			c, humans = checkProvenance(commits, o.BotEmails, o.WorkItem, o.ChangeClass)
 		case CheckRegenClean:
@@ -670,7 +682,7 @@ func runChecks(ctx context.Context, o Options) (*ran, error) {
 			if err := scratchAtHead(ctx, scratch, head); err != nil {
 				return nil, fmt.Errorf("build: %w", err)
 			}
-			c = checkBuild(ctx, o.ChangeClass, scratch, o.Run, o.Log)
+			c = checkBuild(ctx, o.ChangeClass, scratch, o.Run, o.Log, o.BuildSandbox)
 		case CheckCRDDiff:
 			if p, bad := crdDocProblem(id, compat, compatErr, runFailed); bad {
 				c = p
