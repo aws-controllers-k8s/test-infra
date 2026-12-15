@@ -96,6 +96,25 @@ resources:
 - service.yaml
 EOF
 
+    # A job that sets RECONCILE_DEFAULT_RESYNC_SECONDS starts the controller
+    # with that resync period. The Chainsaw tests' stability check waits for a
+    # resync reconcile, so it needs one shorter than the default 10 hours.
+    if [[ -n "${RECONCILE_DEFAULT_RESYNC_SECONDS:-}" ]]; then
+        if [[ ! "$RECONCILE_DEFAULT_RESYNC_SECONDS" =~ ^[1-9][0-9]*$ ]]; then
+            error_msg "RECONCILE_DEFAULT_RESYNC_SECONDS must be a positive number of seconds, not '$RECONCILE_DEFAULT_RESYNC_SECONDS'"
+            exit 1
+        fi
+        cat <<EOF >>"$test_config_dir"/kustomization.yaml
+patches:
+- target:
+    kind: Deployment
+  patch: |-
+    - op: add
+      path: /spec/template/spec/containers/0/args/-
+      value: --reconcile-default-resync-seconds=$RECONCILE_DEFAULT_RESYNC_SECONDS
+EOF
+    fi
+
     debug_msg "Loading service controller Deployment for $AWS_SERVICE into the cluster ..."
     pushd $test_config_dir 2>/dev/null 1>& 2
     kustomize edit set image controller="$__img_name"

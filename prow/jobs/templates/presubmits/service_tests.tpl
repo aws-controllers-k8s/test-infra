@@ -108,6 +108,9 @@
           value: "true"
         - name: FEATURE_GATES
           value: "ResourceAdoption=true"
+        # The stability check waits for a resync reconcile.
+        - name: RECONCILE_DEFAULT_RESYNC_SECONDS
+          value: "30"
         command: ["wrapper.sh", "bash", "-c", "make kind-test SERVICE=$SERVICE"]
 {{ end }}
   - name: {{ $service }}-release-test
