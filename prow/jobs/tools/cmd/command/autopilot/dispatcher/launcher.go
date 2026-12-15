@@ -19,6 +19,7 @@ package dispatcher
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -52,16 +53,72 @@ type RunResult struct {
 	Outcome string
 	Reason  string
 	PR      string
+	// Workflow and ProwJobID say which run wrote the file. A real launcher
+	// checks them against the job it read the file from.
+	Workflow  string
+	ProwJobID string
 	// Tokens and E2ERuns are what the run spent; reconcile adds them to the
 	// item's usage.
 	Tokens  int64
 	E2ERuns int
 }
 
+// JobState is how a finished run's job ended, as the launcher saw it.
+type JobState string
+
+const (
+	JobSucceeded JobState = "succeeded"
+	JobFailed    JobState = "failed"
+	// JobAborted: someone or something stopped the job (Deck, a newer run).
+	JobAborted JobState = "aborted"
+	// JobErrored: Prow could not run the job (pod never started, bad spec).
+	JobErrored JobState = "errored"
+)
+
 type Status struct {
 	Phase  Phase
 	Result *RunResult
+	// Job is how a finished run's job ended. A real launcher sets it for every
+	// finished run, and reconcile checks Result against it: the agents share
+	// the pod and can write the result file, but not the job's exit code.
+	// Empty skips the check (test fakes).
+	Job JobState
+	// Problem is why a finished run has no Result, as a SCREAMING_SNAKE
+	// token (one of the Problem constants). Empty means INFRA_NO_VERDICT.
+	Problem string
 }
+
+// Problems a launcher reports for a finished run with no Result. reconcile
+// backs off the ones the job's environment caused (infraRetry), retries at
+// once the ones about the file's content, which the run wrote, and escalates
+// ProblemResultSchema.
+const (
+	// The job has no place for its artifacts (no build id): Prow's side.
+	ProblemResultUnlocatable = "RESULT_UNLOCATABLE"
+	// No agent-result.json: the job died before prow-job.sh or sdk-bump
+	// created it, or its artifacts were not uploaded.
+	ProblemResultMissing = "RESULT_MISSING"
+	// The file is there but the run's content is wrong: larger than
+	// MaxResultBytes, not a result ParseResult accepts (or the job has no
+	// work item to check it against), or written for another job or
+	// workflow.
+	ProblemResultTooLarge         = "RESULT_TOO_LARGE"
+	ProblemResultInvalid          = "RESULT_INVALID"
+	ProblemResultForOtherJob      = "RESULT_FOR_OTHER_JOB"
+	ProblemResultForOtherWorkflow = "RESULT_FOR_OTHER_WORKFLOW"
+	// The file's schema is not ResultSchema (ErrResultSchema): an image
+	// newer than this Dispatcher. A rollout error, so a person looks at it.
+	ProblemResultSchema = "RESULT_SCHEMA_UNSUPPORTED"
+)
+
+// ErrLaunchInvalid wraps a Launch error about the request itself (an arg or
+// launch id of the wrong shape): retrying it can never succeed, so Tick
+// escalates the item as INVALID_LAUNCH_ARGS instead of keeping it QUEUED. A
+// launcher must not wrap errors that are about itself or its configuration.
+var ErrLaunchInvalid = errors.New("invalid launch request")
+
+// ReasonInvalidLaunchArgs is the escalation for an ErrLaunchInvalid launch.
+const ReasonInvalidLaunchArgs = "INVALID_LAUNCH_ARGS"
 
 type LaunchRequest struct {
 	LaunchID string
@@ -77,19 +134,44 @@ type Launcher interface {
 	// tick that launched but lost its ledger push is safe to repeat. That holds
 	// only if the rerun picks the same items; the real launcher must adopt or
 	// reap orphaned runs by id prefix. The same
-	// LaunchID with a different Workflow or Args is an error. A real launcher
-	// must remember the ids it has started even after Prow deletes the job,
-	// so that a relaunch never starts a second run.
+	// LaunchID with a different Workflow or Args is an error. A launcher
+	// need not remember ids whose job Prow has deleted: Status then reports
+	// PhaseUnknown, and Launch with that id would start a new job. The
+	// Dispatcher never asks for that: an id is consumed once the ledger
+	// records it (the claim and links.prowjobs; Attempts.Runs picks the next
+	// run's id), a claimed run with no job is reaped after its deadline plus
+	// grace, and the next run gets a new id (TestTickNeverRelaunchesAGoneJob).
+	// The one gap is a tick whose ledger push is lost: the next tick repeats
+	// the id, and is adopted only while the job still exists.
 	Launch(ctx context.Context, r LaunchRequest) error
 	Status(ctx context.Context, launchID string) (Status, error)
+	// Abort stops a run. It must be idempotent: aborting a run that is
+	// finished, already aborted or unknown succeeds and changes nothing.
+	Abort(ctx context.Context, launchID string) error
 	// Shadow reports that Launch only records requests. The Dispatcher then
 	// changes no item for a launch.
 	Shadow() bool
 }
 
-// ShadowLauncher records launch requests and starts nothing.
+// ActiveJob is a run a launcher sees as not finished.
+type ActiveJob struct {
+	LaunchID, Workflow, Service string
+	// Refresh marks an sdk-bump --mode refresh run, which no item claims.
+	Refresh bool
+}
+
+// Inventory is implemented by launchers that can list their own unfinished
+// runs. Tick counts the runs no item claims (a launch whose ledger push was
+// lost) against the caps, so a lost push never lets more runs start than the
+// caps allow.
+type Inventory interface {
+	Active(ctx context.Context) ([]ActiveJob, error)
+}
+
+// ShadowLauncher records launch and abort requests and starts nothing.
 type ShadowLauncher struct {
 	Requests []LaunchRequest
+	Aborts   []string
 }
 
 func (s *ShadowLauncher) Launch(_ context.Context, r LaunchRequest) error {
@@ -104,13 +186,35 @@ func (s *ShadowLauncher) Status(context.Context, string) (Status, error) {
 	return Status{Phase: PhaseUnknown}, nil
 }
 
+// Abort records the request and stops nothing.
+func (s *ShadowLauncher) Abort(_ context.Context, launchID string) error {
+	s.Aborts = append(s.Aborts, launchID)
+	return nil
+}
+
 func (s *ShadowLauncher) Shadow() bool { return true }
+
+// dryRun reads run status through a real launcher but launches and aborts
+// nothing: a dry-run tick can never start or stop a run.
+type dryRun struct {
+	real   Launcher
+	shadow ShadowLauncher
+}
+
+func (d *dryRun) Launch(ctx context.Context, r LaunchRequest) error { return d.shadow.Launch(ctx, r) }
+func (d *dryRun) Status(ctx context.Context, id string) (Status, error) {
+	return d.real.Status(ctx, id)
+}
+func (d *dryRun) Abort(ctx context.Context, id string) error { return d.shadow.Abort(ctx, id) }
+func (d *dryRun) Shadow() bool                               { return true }
 
 // NewLauncher returns the launcher the policy names.
 func NewLauncher(p policy.Policy) (Launcher, error) {
 	switch p.Switches.Launcher {
 	case policy.LauncherShadow:
 		return &ShadowLauncher{}, nil
+	case policy.LauncherProw:
+		return nil, fmt.Errorf("launcher %q is built by the dispatch command (it needs the cluster and the test-infra checkout)", p.Switches.Launcher)
 	}
 	return nil, fmt.Errorf("launcher %q is not supported", p.Switches.Launcher)
 }

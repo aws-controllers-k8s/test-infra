@@ -36,9 +36,12 @@ import (
 const (
 	SwitchesFile = "policy/autopilot.yaml"
 	BudgetsFile  = "policy/budgets.yaml"
-	// LauncherShadow records launches and starts nothing. It is the only
-	// launcher this version accepts.
+	// LauncherShadow records launches and starts nothing.
 	LauncherShadow = "shadow"
+	// LauncherProw creates ProwJobs. The dispatch command also
+	// requires AUTOPILOT_LAUNCHER_ENABLED=true in the job's environment, so
+	// the ledger's policy alone cannot start real runs.
+	LauncherProw = "prow"
 	// maxJobTimeoutMinutes is Prow's hard limit for an agent job.
 	maxJobTimeoutMinutes  = 360
 	minReaperGraceMinutes = 30
@@ -52,6 +55,12 @@ type Switches struct {
 	Launcher    string   `yaml:"launcher"`
 	// Services is the allowlist of services whose items may be launched.
 	Services []string `yaml:"services"`
+	// AbortInflight aborts every run in flight on each tick, escalates its
+	// item (ABORTED_BY_POLICY) and launches nothing. Only the prow launcher
+	// aborts; the shadow launcher reports what it would abort. Optional
+	// (omitempty): a policy file written before it existed still loads, and
+	// absent means false, the kill switch off.
+	AbortInflight bool `yaml:"abort_inflight,omitempty"`
 }
 
 // Budgets are the caps. The "per_day" caps count launches in the last 24
@@ -156,8 +165,10 @@ func decodeFile(path string, v any) error {
 	return requireKeys(path, &doc, v)
 }
 
-// requireKeys fails if the document lacks any key the struct's yaml tags name,
-// so a deleted switch or cap never silently becomes its zero value.
+// requireKeys fails if the document lacks any key the struct's yaml tags name
+// (except omitempty ones, which are optional), so a deleted switch or cap
+// never silently becomes its zero value. Mark a key omitempty only when its
+// zero value is the safe one.
 func requireKeys(path string, doc *yaml.Node, v any) error {
 	top := doc
 	if top.Kind == yaml.DocumentNode && len(top.Content) > 0 {
@@ -173,8 +184,8 @@ func requireKeys(path string, doc *yaml.Node, v any) error {
 	t := reflect.TypeOf(v).Elem()
 	var errs []error
 	for i := 0; i < t.NumField(); i++ {
-		name, _, _ := strings.Cut(t.Field(i).Tag.Get("yaml"), ",")
-		if name == "" || name == "-" {
+		name, opts, _ := strings.Cut(t.Field(i).Tag.Get("yaml"), ",")
+		if name == "" || name == "-" || slices.Contains(strings.Split(opts, ","), "omitempty") {
 			continue
 		}
 		if !present[name] {
@@ -190,8 +201,8 @@ func (p Policy) validate() []error {
 		errs = append(errs, fmt.Errorf("%s: %s", file, fmt.Sprintf(format, args...)))
 	}
 	s, b := p.Switches, p.Budgets
-	if s.Launcher != LauncherShadow {
-		bad(SwitchesFile, "launcher %q is not supported (only %q)", s.Launcher, LauncherShadow)
+	if s.Launcher != LauncherShadow && s.Launcher != LauncherProw {
+		bad(SwitchesFile, "launcher %q is not supported (%q or %q)", s.Launcher, LauncherShadow, LauncherProw)
 	}
 	for _, svc := range s.Services {
 		if svc == "" || strings.ContainsAny(svc, "|/ \t") {

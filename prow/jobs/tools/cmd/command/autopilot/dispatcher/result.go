@@ -26,8 +26,9 @@ import (
 // the testdata/agent-result-v1*.json golden files.
 const ResultSchema = "ack.autopilot.result/v1"
 
-// maxResultBytes bounds what is read from a run's artifacts.
-const maxResultBytes = 64 << 10
+// MaxResultBytes bounds what is read from a run's artifacts. A launcher reads
+// at most MaxResultBytes+1 bytes, so a larger file fails ParseResult.
+const MaxResultBytes = 64 << 10
 
 // Upper bounds on a single run's counts. Real runs are far below them; they
 // keep a bad or hostile file from pushing the ledger's running totals past
@@ -156,8 +157,8 @@ func ParseResultAny(data []byte) (RunResult, error) {
 // check guards against launcher miswiring, not an adversarial run.
 func parseResult(data []byte) (resultFile, error) {
 	var f resultFile
-	if len(data) > maxResultBytes {
-		return f, fmt.Errorf("agent-result.json is larger than %d bytes", maxResultBytes)
+	if len(data) > MaxResultBytes {
+		return f, fmt.Errorf("agent-result.json is larger than %d bytes", MaxResultBytes)
 	}
 	dec := json.NewDecoder(bytes.NewReader(data))
 	if err := dec.Decode(&f); err != nil {
@@ -194,7 +195,7 @@ func parseResult(data []byte) (resultFile, error) {
 // advisory: the run writes them (see ledger.Usage).
 func (f resultFile) runResult() RunResult {
 	return RunResult{
-		Outcome: f.Outcome, Reason: f.Reason, PR: f.PR,
+		Outcome: f.Outcome, Reason: f.Reason, PR: f.PR, Workflow: f.Workflow, ProwJobID: f.ProwJobID,
 		Tokens:  max(f.Tokens.Total, f.Tokens.Input+f.Tokens.Output),
 		E2ERuns: f.E2E.Attempts,
 	}

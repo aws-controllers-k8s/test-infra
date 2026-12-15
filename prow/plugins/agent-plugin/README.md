@@ -21,7 +21,7 @@ Define workflows in `config/workflows.yaml`:
 workflows:
   ack_resource_workflow:
     description: "ACK resource addition workflow"
-    image: "086987147623.dkr.ecr.us-west-2.amazonaws.com/workflow-agent:v1.0.7"
+    image: "<account-id>.dkr.ecr.<region>.amazonaws.com/workflow-agent:v1.0.7"
     command: ["python", "-m", "workflows.ack_resource_prow"]
     required_args: ["service", "resource"]
     optional_args: []
