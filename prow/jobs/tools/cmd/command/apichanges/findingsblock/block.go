@@ -16,6 +16,9 @@
 // ACK Autopilot issue finder parses it. Prose in the issue is for people and may
 // change freely; this block is the only part a program may read.
 //
+// After the header, each line is one finding: Class|Kind|Subject|Bucket|Work|Mark,
+// each a quoted string (see Line).
+//
 // Changing the format means bumping Version: Parse rejects any other version, so
 // an old reader skips a new block instead of misreading it.
 package findingsblock
@@ -55,7 +58,18 @@ var bucketOrder = map[string]int{
 // fingerprint hashes; Bucket and Work describe the work.
 type Line struct {
 	Class, Kind, Subject, Bucket, Work string
+	// ServerDefault marks a new Spec field a read returns, so a value the
+	// service fills in when it is unset shows a delta on every existing
+	// resource after the SDK bump. It is independent of Work: Work is
+	// "server-default" when that decision is the only work, and a field that
+	// needs other work (create-only, custom-update, ...) keeps that Work and
+	// still carries the mark. Only a needs-config line has it.
+	ServerDefault bool
 }
+
+// MarkServerDefault is the sixth column of a Line with ServerDefault set; the
+// column is "" otherwise.
+const MarkServerDefault = "server-default"
 
 // Header names the service and the two SDK versions the detector compared.
 type Header struct {
@@ -85,8 +99,12 @@ func headerLine(h Header, count, omitted int) string {
 }
 
 func (l Line) render() string {
+	mark := ""
+	if l.ServerDefault {
+		mark = MarkServerDefault
+	}
 	return strings.Join([]string{
-		quote(l.Class), quote(l.Kind), quote(l.Subject), quote(l.Bucket), quote(l.Work),
+		quote(l.Class), quote(l.Kind), quote(l.Subject), quote(l.Bucket), quote(l.Work), quote(mark),
 	}, "|") + "\n"
 }
 
@@ -145,7 +163,8 @@ var (
 	headerRE = regexp.MustCompile(`^` + regexp.QuoteMeta(Begin) + Version +
 		` service=` + quoted + ` from=` + quoted + ` to=` + quoted +
 		` count=(\d+) omitted=(\d+)$`)
-	lineRE = regexp.MustCompile(`^` + quoted + `\|` + quoted + `\|` + quoted + `\|` + quoted + `\|` + quoted + `$`)
+	lineRE = regexp.MustCompile(`^` + quoted + `\|` + quoted + `\|` + quoted + `\|` + quoted + `\|` + quoted +
+		`\|` + quoted + `$`)
 )
 
 func unquoteAll(in []string) ([]string, error) {
@@ -211,7 +230,14 @@ func Parse(body string) (b Block, found bool, err error) {
 		if _, ok := bucketOrder[f[3]]; !ok {
 			return Block{}, true, fmt.Errorf("unknown bucket %q in line %q", f[3], raw)
 		}
-		b.Lines = append(b.Lines, Line{Class: f[0], Kind: f[1], Subject: f[2], Bucket: f[3], Work: f[4]})
+		switch {
+		case f[5] != "" && f[5] != MarkServerDefault:
+			return Block{}, true, fmt.Errorf("unknown mark %q in line %q", f[5], raw)
+		case f[5] != "" && f[3] != BucketNeedsConfig:
+			return Block{}, true, fmt.Errorf("mark %q on a %s line %q", f[5], f[3], raw)
+		}
+		b.Lines = append(b.Lines, Line{Class: f[0], Kind: f[1], Subject: f[2], Bucket: f[3], Work: f[4],
+			ServerDefault: f[5] == MarkServerDefault})
 	}
 	if !closed {
 		return Block{}, true, fmt.Errorf("findings block is not terminated by %q", End)
