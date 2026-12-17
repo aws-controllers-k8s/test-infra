@@ -1,0 +1,23 @@
+{
+  "infra": [
+    "CLONE_MISMATCH",
+    "E2E_ERROR",
+    "E2E_NOT_RUN",
+    "E2E_SETUP_FAILED",
+    "FEEDBACK_COLLECTION_FAILED",
+    "FORK_FAILED",
+    "HARNESS_ERROR",
+    "JOB_INCOMPLETE",
+    "MISSING_CHECKOUT",
+    "MISSING_INPUTS",
+    "MODEL_UNAVAILABLE",
+    "PR_CREATE_FAILED",
+    "PUSH_FAILED"
+  ],
+  "work": [
+    "E2E_FAIL",
+    "E2E_SKIPPED",
+    "REVIEWER_NO_VERDICT",
+    "REVIEW_NOT_APPROVED"
+  ]
+}
