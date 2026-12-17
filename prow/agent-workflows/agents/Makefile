@@ -13,6 +13,11 @@ workflow-add-resource:
 workflow-add-field:
 	uv run --refresh python -m workflows field-addition --service $(SERVICE) --resource $(RESOURCE) --field $(FIELD)
 
+# Fix one reported bug; ISSUE_FILE and ISSUE_URL must be set.
+# ISSUE_FILE=/tmp/issue.md ISSUE_URL=... make workflow-fix-bug SERVICE=s3 RESOURCE=Bucket
+workflow-fix-bug:
+	uv run --refresh python -m workflows fix-bug --service $(SERVICE) --resource $(RESOURCE)
+
 # Run the offline (no-AWS) harness logic tests: verdict parser, graph edge
 # conditions/loop bounds, e2e classifier, reporting, progress rendering.
 test-offline:

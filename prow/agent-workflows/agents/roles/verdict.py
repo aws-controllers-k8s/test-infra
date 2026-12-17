@@ -54,3 +54,26 @@ def parse_decision(review_text: str) -> Decision:
     if has_approve and not has_revise:
         return Decision.APPROVE
     return Decision.REVISE
+
+
+class PlanOutcome(str, Enum):
+    FIX = "FIX"
+    STOP = "STOP"
+
+
+_OUTCOME_HEADER = re.compile(
+    r"^\s{0,3}#{0,4}\s*Outcome\s*:?\s*\**\s*(FIX|STOP)\b",
+    re.IGNORECASE | re.MULTILINE,
+)
+
+
+def parse_plan_outcome(plan_text: str) -> PlanOutcome:
+    """Extract FIX/STOP from a plan that starts with an Outcome header.
+
+    Conservative: anything other than an explicit FIX header is STOP, so a
+    garbled plan never reaches the implementer.
+    """
+    m = _OUTCOME_HEADER.search(plan_text or "")
+    if m and m.group(1).upper() == "FIX":
+        return PlanOutcome.FIX
+    return PlanOutcome.STOP

@@ -37,7 +37,7 @@ from .agents import AgentSet, build_agents
 from .config import Config
 from .progress import ProgressReporter
 from .replies import split_replies
-from .verdict import Decision, parse_decision
+from .verdict import Decision, PlanOutcome, parse_decision, parse_plan_outcome
 
 
 def configure_headless_env(cfg: Config) -> None:
@@ -115,10 +115,25 @@ class RunResult:
     # Per-feedback-item replies (F2 -> text) from the address-feedback reply
     # writer. Empty for other workflows.
     item_replies: dict[str, str] = field(default_factory=dict)
+    # Why a gated workflow stopped after planning without implementing. Empty
+    # when implementation was attempted or the workflow has no plan gates.
+    plan_stop_reason: str = ""
 
     @property
     def approved(self) -> bool:
         return self.impl_decision == Decision.APPROVE
+
+
+def plan_stop_reason(cfg: Config, plan_text: str, plan_review_text: str) -> str:
+    """Return why a gated workflow did not implement its plan, or ''."""
+    wf = cfg.workflow
+    if wf.plan_outcome_gate and parse_plan_outcome(plan_text) != PlanOutcome.FIX:
+        lines = plan_text.strip().splitlines()
+        reason = lines[1].strip() if len(lines) > 1 else ""
+        return "The planner's outcome is STOP" + (f": {reason}" if reason else ".")
+    if wf.require_plan_approval and parse_decision(plan_review_text) != Decision.APPROVE:
+        return "The plan reviewer did not approve the plan, so it was not implemented."
+    return ""
 
 
 def _latest_text(result: GraphResult, node_id: str) -> str:
@@ -196,7 +211,16 @@ def run(
     else:
         run_result.impl_decision = None
 
-    if not run_result.impl_reviewer_ran:
+    if run_result.impl_iterations == 0 and run_result.plan_review_text.strip():
+        run_result.plan_stop_reason = plan_stop_reason(
+            cfg, run_result.plan_text, run_result.plan_review_text,
+        )
+
+    if run_result.plan_stop_reason:
+        run_result.notes.append(
+            f"{run_result.plan_stop_reason} No implementation was attempted."
+        )
+    elif not run_result.impl_reviewer_ran:
         run_result.notes.append(
             "The implementation reviewer never produced a verdict — the graph "
             f"halted (status: {run_result.graph_status}) after "
@@ -322,6 +346,11 @@ def completion_report(rr: RunResult) -> str:
         lines.extend(f"- {n}" for n in rr.notes)
         lines.append("")
 
+    if rr.plan_stop_reason:
+        lines.append("## Plan Review")
+        lines.append(_head(rr.plan_review_text, 40) or "_no review produced_")
+        lines.append("")
+
     lines.append("## Plan (summary)")
     lines.append(_head(rr.plan_text, 40) or "_no plan produced_")
     lines.append("")
@@ -350,7 +379,9 @@ def completion_report(rr: RunResult) -> str:
         lines.append("")
 
     lines.append("## Next Steps")
-    if not rr.impl_reviewer_ran:
+    if rr.plan_stop_reason:
+        lines.append("- Read the plan's outcome and review above; nothing was implemented")
+    elif not rr.impl_reviewer_ran:
         lines.append("- Re-run the workflow — the review phase did not complete (see Notes)")
     lines.append("- Squash commits into a single commit")
     lines.append("- Open a PR (or push to the existing branch)")
