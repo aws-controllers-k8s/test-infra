@@ -447,6 +447,13 @@ const (
 	// workNotGenerated: code-generator does not add it on regeneration; see
 	// reconcileWithCodegen.
 	workNotGenerated
+	// workServerDefault: a Spec field a read the controller calls (or will
+	// call after regeneration) returns, and no other work. If the service
+	// fills it in when it is unset, every existing resource (nil in Spec)
+	// shows a delta after the upgrade, so it needs a compare.is_ignored,
+	// late_initialize or "no server default" decision.
+	// Finding.ServerDefault carries the same hazard for a field with other work.
+	workServerDefault
 )
 
 // lifecycleReason is the work every request-only field needs.
@@ -499,6 +506,9 @@ type Finding struct {
 	// field at an SDK member path other than Subject (behind a wrapper or a
 	// rename). Not hashed.
 	SDKPaths string
+	// ServerDefault marks a new Spec field a read returns (see
+	// markServerDefaults), whatever its Work. Not hashed.
+	ServerDefault bool
 }
 
 // joinSDKPaths merges two SDKPaths values.

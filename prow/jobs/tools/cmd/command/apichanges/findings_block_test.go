@@ -74,6 +74,29 @@ func TestBlockLinesDuplicateTieBreakBothNeedsConfig(t *testing.T) {
 	}
 }
 
+// TestBlockLinesKeepServerDefaultMark: the mark is on the block line whatever
+// the Work, survives a collision with an unmarked finding in either order, and
+// is never put on a line that is not needs-config.
+func TestBlockLinesKeepServerDefaultMark(t *testing.T) {
+	marked := Finding{Kind: "Widget", Class: ClassSpecField, Subject: "Mode", NewSincePin: true,
+		Work: workCustomUpdate, ServerDefault: true}
+	create := Finding{Kind: "Widget", Class: ClassSpecField, Subject: "Mode", NewSincePin: true, Work: workCreateOnly}
+	want := []findingsblock.Line{{Class: "spec-field", Kind: "Widget", Subject: "Mode",
+		Bucket: findingsblock.BucketNeedsConfig, Work: "create-only", ServerDefault: true}}
+	for _, in := range [][]Finding{{marked, create}, {create, marked}} {
+		assert.Equal(t, want, blockLines(in))
+	}
+
+	sd := Finding{Kind: "Widget", Class: ClassSpecField, Subject: "Tier", NewSincePin: true,
+		Work: workServerDefault, ServerDefault: true}
+	assert.Equal(t, []findingsblock.Line{{Class: "spec-field", Kind: "Widget", Subject: "Tier",
+		Bucket: findingsblock.BucketNeedsConfig, Work: "server-default", ServerDefault: true}}, blockLines([]Finding{sd}))
+
+	stray := Finding{Kind: "Widget", Class: ClassSpecField, Subject: "Size", NewSincePin: true, ServerDefault: true}
+	assert.Equal(t, []findingsblock.Line{{Class: "spec-field", Kind: "Widget", Subject: "Size",
+		Bucket: findingsblock.BucketRegen}}, blockLines([]Finding{stray}))
+}
+
 func TestFieldWorkNames(t *testing.T) {
 	want := map[fieldWork]string{
 		workDedicatedSetter: "dedicated-setter",
@@ -84,10 +107,11 @@ func TestFieldWorkNames(t *testing.T) {
 		workSecondaryRead:   "secondary-read",
 		workCreateOnly:      "create-only",
 		workNotGenerated:    "not-generated",
+		workServerDefault:   "server-default",
 	}
 	assert.Equal(t, "", workNone.name())
 	seen := map[string]fieldWork{}
-	for w := workNone + 1; w <= workNotGenerated; w++ {
+	for w := workNone + 1; w <= workServerDefault; w++ {
 		name := w.name()
 		assert.NotEmpty(t, name, "fieldWork %d", int(w))
 		if prev, dup := seen[name]; dup {
@@ -99,5 +123,5 @@ func TestFieldWorkNames(t *testing.T) {
 	assert.Len(t, seen, len(want))
 	// A value past the last constant has no name, so the loop bound above must
 	// move when a constant is added.
-	assert.Equal(t, "", (workNotGenerated + 1).name())
+	assert.Equal(t, "", (workServerDefault + 1).name())
 }

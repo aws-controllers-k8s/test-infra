@@ -748,6 +748,45 @@ func TestLintNotBefore(t *testing.T) {
 	}
 }
 
+func TestLintServerDefault(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		edit func(*WorkItem)
+		want string
+	}{
+		{"marked server-default", func(w *WorkItem) { w.DetectorWork, w.ServerDefault = "server-default", true }, ""},
+		{"marked other work", func(w *WorkItem) { w.DetectorWork, w.ServerDefault = "custom-update", true }, ""},
+		{"server-default unmarked", func(w *WorkItem) { w.DetectorWork = "server-default" },
+			`detector_work "server-default" needs server_default`},
+		{"marked bump", func(w *WorkItem) { w.GapClass, w.ServerDefault = "regen", true },
+			`server_default on a "regen" item`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			w := sampleItem("k")
+			tc.edit(w)
+			dir, _ := w.State.Dir()
+			writeItem(t, root, dir, w.FileName(), w)
+			errs := Lint(root)
+			if tc.want == "" {
+				assert.Empty(t, errs)
+				return
+			}
+			require.Len(t, errs, 1)
+			assert.ErrorContains(t, errs[0], tc.want)
+		})
+	}
+
+	w := sampleItem("k")
+	b, err := Marshal(w)
+	require.NoError(t, err)
+	assert.NotContains(t, string(b), "server_default", "omitted when unset")
+	w.ServerDefault = true
+	b, err = Marshal(w)
+	require.NoError(t, err)
+	assert.Contains(t, string(b), `"server_default": true`)
+}
+
 func TestUsageRoundTripAndLint(t *testing.T) {
 	root := t.TempDir()
 	w := sampleItem("api-change|s3|Bucket|Spec.X|needs-config")
