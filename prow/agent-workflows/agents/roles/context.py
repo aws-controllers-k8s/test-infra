@@ -114,6 +114,21 @@ scoped-search constraints as the resource planner. Resolve the SDK module with \
 `go list -m` from CONTROLLER_DIR, then inspect only the relevant operation and \
 shape ranges. NEVER scan `/`, `$HOME`, or the whole module cache."""
 
+_BUG_PLANNER_FRAME = """You are the ACK Bug Planner. Your sole job is to find \
+the root cause of one bug report against an existing ACK resource and produce \
+a structured plan to fix it. Follow the SOP methodology exactly. Produce the \
+plan document matching the Bug Plan Output Schema as your final output.
+
+You must NOT:
+- Write any code
+- Modify any files
+- Create or edit generator.yaml
+
+CONTEXT BUDGET AND SHELL DISCIPLINE: follow the same surgical SDK-reading and \
+scoped-search constraints as the resource planner. Resolve the SDK module with \
+`go list -m` from CONTROLLER_DIR, then inspect only the relevant operation and \
+shape ranges. NEVER scan `/`, `$HOME`, or the whole module cache."""
+
 # Shared by the Implementer (what it may touch) and the Feedback Planner (so it
 # never plans an edit the Implementer must refuse). Hand-written Go is found by
 # its missing generated-code header, not by directory: hand-written files live
@@ -206,6 +221,7 @@ def _compose(frame: str, sections: dict[str, str]) -> str:
 _PLANNER_FRAMES = {
     "planner": _PLANNER_FRAME,
     "field-planner": _FIELD_PLANNER_FRAME,
+    "bug-planner": _BUG_PLANNER_FRAME,
     "feedback-planner": _FEEDBACK_PLANNER_FRAME,
 }
 

@@ -8,8 +8,8 @@ Usage:
   $(basename "$0")
 
 Environment variables:
-  WORKFLOW_NAME:       Selected workflow name (add-resource, add-field or
-                       address-feedback).
+  WORKFLOW_NAME:       Selected workflow name (add-resource, add-field,
+                       address-feedback or fix-bug).
   GITHUB_ACTOR:        Name of the GitHub account creating the issues & PR.
   GITHUB_TOKEN:        Personal Access Token for '$GITHUB_ACTOR'
   GITHUB_ORG:          Name of the GitHub organization.
@@ -24,6 +24,11 @@ address-feedback only (set by the agent-plugin from the review event):
   --review-id:         ID of the review that started the run.
   --review-sha:        Commit the review was made against.
   --team-members:      Comma-separated logins whose feedback is included.
+
+fix-bug only (set by the agent-plugin from the /agent comment):
+  ISSUE_NUMBER:        Number of the issue that reports the bug.
+  REPO_OWNER:          Owner of the issue's repository; must be GITHUB_ORG.
+  REPO_NAME:           Name of the issue's repository (community or ack-private).
 "
 
 # Default values
@@ -136,6 +141,24 @@ case "${WORKFLOW_NAME:-}" in
     LOCAL_GIT_BRANCH="$SERVICE-add-$RESOURCE${FIELD:+-$FIELD}"
     COMMIT_MSG="Address review feedback"
     ;;
+  fix-bug)
+    if [ -n "$FIELD" ]; then
+      echo "$SCRIPT_NAME][ERROR] --field is not supported by fix-bug" >&2
+      exit 2
+    fi
+    if ! [[ "${ISSUE_NUMBER:-}" =~ ^[0-9]+$ ]]; then
+      echo "$SCRIPT_NAME][ERROR] ISSUE_NUMBER must be a number" >&2
+      exit 2
+    fi
+    if ! [[ "${REPO_OWNER:-}" == "$GITHUB_ORG" && "${REPO_NAME:-}" =~ ^(community|ack-private)$ ]]; then
+      echo "$SCRIPT_NAME][ERROR] fix-bug runs only on issues in $GITHUB_ORG/community or $GITHUB_ORG/ack-private" >&2
+      exit 2
+    fi
+    WORKFLOW_COMMAND="fix-bug"
+    WORKFLOW_LABEL="bug fix"
+    LOCAL_GIT_BRANCH="$SERVICE-fix-$RESOURCE-$REPO_NAME-$ISSUE_NUMBER"
+    COMMIT_MSG="fix: address $RESOURCE bug from $REPO_NAME#$ISSUE_NUMBER"
+    ;;
   *)
     echo "$SCRIPT_NAME][ERROR] unsupported WORKFLOW_NAME: ${WORKFLOW_NAME:-<unset>}" >&2
     exit 2
@@ -180,6 +203,11 @@ mkdir -p "$REPO_ROOT" && cd "$REPO_ROOT"
 # pr_comment posts a comment on the reviewed pull request (address-feedback).
 pr_comment() {
   gh pr comment "$PR_NUMBER" -R "$ORG_REPO" "$@" >/dev/null
+}
+
+# issue_comment posts a comment on the bug report (fix-bug).
+issue_comment() {
+  gh issue comment "$ISSUE_NUMBER" -R "$REPO_OWNER/$REPO_NAME" "$@" >/dev/null
 }
 
 # regenerate_attribution refreshes ATTRIBUTION.md from go.mod before committing.
@@ -287,6 +315,22 @@ else
   gh repo sync "$GITHUB_ACTOR/$SERVICE_REPO" --branch main --force >/dev/null
   git fetch origin main >/dev/null
   git reset --hard origin/main >/dev/null
+fi
+
+if [ "$WORKFLOW_NAME" = "fix-bug" ]; then
+  # Collect the report here, not in the agents, so the agents never call
+  # GitHub and only the report and trusted comments reach them.
+  ISSUE_FILE="${ISSUE_FILE:-/tmp/ack-issue.md}"
+  echo "$SCRIPT_NAME][INFO] Collecting $REPO_OWNER/$REPO_NAME#$ISSUE_NUMBER into $ISSUE_FILE..."
+  if ! ISSUE_URL=$(python "$WORKFLOW_DIR/workflows/issue.py" \
+      --owner "$REPO_OWNER" --repo "$REPO_NAME" --number "$ISSUE_NUMBER" \
+      --output "$ISSUE_FILE"); then
+    issue_comment -b "The agent could not read this issue. See job \`${PROW_JOB_ID:-unknown}\` for details."
+    exit 1
+  fi
+  # The harness writes why it stopped here when it opens no PR.
+  AGENT_OUTCOME_FILE="/tmp/ack-agent-outcome.md"
+  export ISSUE_URL ISSUE_FILE AGENT_OUTCOME_FILE
 fi
 
 cd "$WORKFLOW_DIR"
@@ -446,7 +490,21 @@ if [ "$WORKFLOW_NAME" = "address-feedback" ]; then
   exit 0
 fi
 
-python -m workflows "${WORKFLOW_ARGS[@]}"
+if [ "$WORKFLOW_NAME" = "fix-bug" ]; then
+  # The agents read text from the issue, so they run without the GitHub
+  # token. This script keeps it for the push and the pull request below.
+  if ! env -u GITHUB_TOKEN -u GH_TOKEN python -m workflows "${WORKFLOW_ARGS[@]}"; then
+    OUTCOME_BODY="The agent did not open a pull request for this bug."
+    if [ -s "$AGENT_OUTCOME_FILE" ]; then
+      OUTCOME_BODY+=$'\n\n'"$(head -c 4000 "$AGENT_OUTCOME_FILE")"
+    fi
+    OUTCOME_BODY+=$'\n\n'"See job \`${PROW_JOB_ID:-unknown}\` for the full report."
+    issue_comment -b "$OUTCOME_BODY"
+    exit 1
+  fi
+else
+  python -m workflows "${WORKFLOW_ARGS[@]}"
+fi
 echo "$SCRIPT_NAME][INFO] $WORKFLOW_LABEL workflow completed successfully"
 
 cd "$SERVICE_REPO_DIR"
@@ -477,6 +535,13 @@ git pull --rebase >/dev/null
 echo "$SCRIPT_NAME][INFO] Creating a new pull request for $ORG_REPO , from $PR_SOURCE_BRANCH -> $PR_TARGET_BRANCH branch... "
 # Prefer the workflow-composed PR description (summary + key design decisions);
 # fall back to a static body if it wasn't produced.
+if [ "$WORKFLOW_NAME" = "fix-bug" ]; then
+  if [ ! -s "$PR_BODY_FILE" ]; then
+    echo "ACK Agent fix for a $RESOURCE bug in $SERVICE-controller" > "$PR_BODY_FILE"
+  fi
+  # Link the report; GitHub closes it when the pull request merges.
+  printf '\n\nFixes %s/%s#%s\n' "$REPO_OWNER" "$REPO_NAME" "$ISSUE_NUMBER" >> "$PR_BODY_FILE"
+fi
 if [ -s "$PR_BODY_FILE" ]; then
   PR_BODY_ARGS=(-F "$PR_BODY_FILE")
 else
@@ -487,10 +552,15 @@ else
   fi
   PR_BODY_ARGS=(-b "$FALLBACK_BODY")
 fi
-if ! gh pr create -R "$ORG_REPO" -t "$COMMIT_MSG" "${PR_BODY_ARGS[@]}" -B "$PR_TARGET_BRANCH" >/dev/null ; then
+if ! PR_CREATED_URL=$(gh pr create -R "$ORG_REPO" -t "$COMMIT_MSG" "${PR_BODY_ARGS[@]}" -B "$PR_TARGET_BRANCH"); then
   echo ""
   echo "gh.sh][ERROR] Failed to create pull request. Exiting... "
   exit 1
 fi
 echo "ok"
+if [ "$WORKFLOW_NAME" = "fix-bug" ]; then
+  # The PR is open; a failed comment must not fail the job.
+  issue_comment -b "Opened $PR_CREATED_URL for this bug." \
+    || echo "$SCRIPT_NAME][INFO] could not comment on $REPO_OWNER/$REPO_NAME#$ISSUE_NUMBER"
+fi
 

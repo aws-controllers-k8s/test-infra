@@ -18,6 +18,11 @@ from rich.console import Console
 from rich.panel import Panel
 from rich.table import Table
 
+from workflows.ack_bug_workflow import (
+    BugFixInput,
+    BugFixOutput,
+    create_ack_bug_workflow,
+)
 from workflows.ack_feedback_workflow import (
     FeedbackInput,
     FeedbackOutput,
@@ -119,12 +124,41 @@ async def run_feedback_workflow(
     return await workflow.run(workflow_input)
 
 
-def display_workflow_result(result: ResourceAdditionOutput | FieldAdditionOutput | FeedbackOutput):
+async def run_bug_workflow(
+    service: str,
+    resource: str,
+    aws_sdk_version: Optional[str] = None,
+    model: str = DEFAULT_MODEL_ID,
+) -> BugFixOutput:
+    """Run the ACK fix-bug workflow."""
+    workflow_input = BugFixInput(
+        service=service,
+        resource=resource,
+        aws_sdk_version=aws_sdk_version,
+        model_id=model,
+    )
+    workflow = create_ack_bug_workflow()
+
+    console.print("[bold green]Starting ACK Fix-Bug Workflow[/bold green]")
+    console.print(f"Service: {service}")
+    console.print(f"Resource: {resource}")
+    console.print(f"Model: {model}")
+    if aws_sdk_version:
+        console.print(f"AWS SDK Version: {aws_sdk_version}")
+
+    return await workflow.run(workflow_input)
+
+
+def display_workflow_result(
+    result: ResourceAdditionOutput | FieldAdditionOutput | FeedbackOutput | BugFixOutput,
+):
     """Display the workflow result in a formatted way."""
     field = getattr(result, "field", None)
     field_line = f"\nField: {field}" if field else ""
     if isinstance(result, FeedbackOutput):
         success_status = "Addressed pull request review feedback"
+    elif isinstance(result, BugFixOutput):
+        success_status = "Fixed the reported bug"
     elif isinstance(result, FieldAdditionOutput):
         success_status = "Successfully added field to existing resource"
     else:
@@ -182,6 +216,12 @@ async def list_available_workflows():
         "workflows address-feedback --service cloudwatch --resource InsightRule"
     )
     
+    table.add_row(
+        "fix-bug",
+        "Fix one reported bug in an existing ACK resource (bug report in $ISSUE_FILE)",
+        "workflows fix-bug --service s3 --resource Bucket"
+    )
+
     # Future workflows can be added here
     table.add_row(
         "service-bootstrap", 
@@ -248,6 +288,20 @@ def main():
     )
     feedback_parser.add_argument("--debug", action="store_true", help="Enable debug logging")
     
+    bug_parser = subparsers.add_parser(
+        "fix-bug",
+        help="Fix one reported bug in an existing ACK resource",
+    )
+    bug_parser.add_argument("--service", required=True, help="AWS service name (e.g. s3, ec2)")
+    bug_parser.add_argument("--resource", required=True, help="Resource the bug is in (e.g. Bucket)")
+    bug_parser.add_argument("--model", default=DEFAULT_MODEL_ID, help="Bedrock model ID")
+    bug_parser.add_argument(
+        "--aws-sdk-version",
+        default=None,
+        help="AWS SDK Go version (optional, auto-detected if not set)",
+    )
+    bug_parser.add_argument("--debug", action="store_true", help="Enable debug logging")
+
     args = parser.parse_args()
     
     if args.command is None:
@@ -288,6 +342,16 @@ def main():
             service=args.service,
             resource=args.resource,
             field=args.field,
+            aws_sdk_version=args.aws_sdk_version,
+            model=args.model,
+        ))
+        display_workflow_result(result)
+        if not result.success:
+            sys.exit(1)
+    elif args.command == "fix-bug":
+        result = asyncio.run(run_bug_workflow(
+            service=args.service,
+            resource=args.resource,
             aws_sdk_version=args.aws_sdk_version,
             model=args.model,
         ))

@@ -241,6 +241,26 @@ The field workflow reuses the add-resource Planner, Reviewer, Implementer, and
 E2E graph. It substitutes the dedicated field planner plus the field-specific
 plan schema and `field-addition.md` guidance at runtime.
 
+#### ACK Fix-Bug Workflow
+
+Fix one reported bug in an existing resource. In Prow, a maintainer comments
+`/agent fix-bug service=<service> resource=<Resource>` on the bug's issue in
+`community` or `ack-private`; the job collects the issue into `ISSUE_FILE`,
+runs the agents without the GitHub token, opens a PR that says
+`Fixes <issue>`, and comments on the issue with the PR or the reason it
+stopped. Locally, write the report to a file yourself:
+
+```bash
+ISSUE_FILE=/tmp/issue.md ISSUE_URL=https://github.com/aws-controllers-k8s/community/issues/123 \
+  make workflow-fix-bug SERVICE=s3 RESOURCE=Bucket
+```
+
+The workflow uses the dedicated bug planner and `bug-fix.md` guidance. It only
+implements a plan that the reviewer approved and whose first line is
+`## Outcome: FIX`; on `## Outcome: STOP` (already fixed, not a bug, belongs in
+the runtime or code-generator, or needs a human decision) it ends after
+planning.
+
 ### Available Arguments
 
 - `--region`: AWS region for Bedrock (default: us-west-2)

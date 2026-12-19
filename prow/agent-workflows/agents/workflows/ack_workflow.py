@@ -141,7 +141,9 @@ class ACKWorkflowRunner:
         success = run_result.approved and (not cfg.run_e2e or e2e_passed)
 
         problems: list[str] = []
-        if not run_result.approved:
+        if run_result.plan_stop_reason:
+            problems.append(run_result.plan_stop_reason)
+        elif not run_result.approved:
             decision = run_result.impl_decision.value if run_result.impl_decision else "none"
             problems.append(f"Reviewer did not APPROVE the implementation (decision: {decision}).")
         if cfg.run_e2e and not e2e_passed:
@@ -154,6 +156,14 @@ class ACKWorkflowRunner:
         error_message = ""
         if problems:
             error_message = " ".join(problems) + " See the report for details."
+
+        # prow-job.sh posts this on the issue when no PR is opened.
+        outcome_file = os.environ.get("AGENT_OUTCOME_FILE")
+        if outcome_file and not success:
+            try:
+                Path(outcome_file).write_text(error_message + "\n")
+            except OSError as exc:
+                logger.warning("could not write outcome to %s: %s", outcome_file, exc)
 
         return WorkflowRunOutput(
             success=success,
