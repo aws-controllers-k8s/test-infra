@@ -1,0 +1,21 @@
+# ACK Autopilot caps (design section 8, Phase 1). Change by pull request.
+# This file and autopilot.yaml next to it are the seed copies for a new ledger.
+# The "per_day" caps count launches in the last 24 hours (rolling), not since
+# midnight.
+max_concurrent_llm_runs: 2
+max_concurrent_runs_per_repo: 1
+max_open_prs_per_repo_class: 1
+# Review-load backpressure: human-merge PRs open or being produced, org-wide.
+max_prs_awaiting_review: 6
+max_sdk_bump_launches_per_day: 5
+expensive_services: [ec2, rds, eks, fsx, elasticache, sagemaker, opensearch]
+max_expensive_launches_per_service_per_day: 1
+# Runs per item and generation. A run whose work failed is retried at once
+# and escalates after the last run. A job error or timeout backs off (1h, then
+# 4h) and, after the last run, starts a new generation after 1d, 3d, then 7d;
+# after the third the item escalates.
+max_runs_per_item: 3
+# Timeout ladder: a run fits Prow's 6h limit and the reaper waits
+# at least 30 minutes past it.
+job_timeout_minutes: 300
+reaper_grace_minutes: 30
