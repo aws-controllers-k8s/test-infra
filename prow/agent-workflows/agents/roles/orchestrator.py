@@ -34,6 +34,8 @@ from strands.multiagent.graph import Graph, GraphResult
 from . import e2e
 from . import graph as graphmod
 from .agents import AgentSet, build_agents
+from .commit_message import normalize as normalize_commit_message
+from .commit_message import split_commit_message
 from .config import Config
 from .progress import ProgressReporter
 from .replies import split_replies
@@ -118,6 +120,8 @@ class RunResult:
     # Why a gated workflow stopped after planning without implementing. Empty
     # when implementation was attempted or the workflow has no plan gates.
     plan_stop_reason: str = ""
+    # Validated commit message from the PR writer; empty selects the static one.
+    commit_message: str = ""
 
     @property
     def approved(self) -> bool:
@@ -298,6 +302,9 @@ def generate_pr_body(cfg: Config, rr: "RunResult", agents: AgentSet) -> tuple[st
     except Exception as exc:  # never block the PR on the summary
         logger.warning("PR body generation failed (%s); using fallback", exc)
         body = ""
+    body, raw_commit = split_commit_message(body)
+    if cfg.workflow.commit_message:
+        rr.commit_message = normalize_commit_message(raw_commit)
     body, replies = split_replies(body)
     if not body:
         body = _fallback_pr_body(cfg, rr, e2e_line)

@@ -44,6 +44,8 @@ class WorkflowDefinition:
     require_plan_approval: bool = False
     # The plan starts with `## Outcome: FIX|STOP`; implement only on FIX.
     plan_outcome_gate: bool = False
+    # The PR writer also writes the commit message (roles/commit_message.py).
+    commit_message: bool = False
 
     def task_intro(self, *, service: str, resource: str, field: str | None) -> str:
         return self.task_template.format(
@@ -207,4 +209,5 @@ FIX_BUG = WorkflowDefinition(
     context_env=("ISSUE_URL", "ISSUE_FILE"),
     require_plan_approval=True,
     plan_outcome_gate=True,
+    commit_message=True,
 )

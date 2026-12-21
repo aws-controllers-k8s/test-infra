@@ -50,8 +50,9 @@ from strands.agent.conversation_manager import SlidingWindowConversationManager
 
 from utils.bedrock import create_enhanced_bedrock_model
 
-from . import context
+from . import commit_message, context
 from .config import Config
+from .workflow import WorkflowDefinition
 
 
 def _conversation_manager() -> SlidingWindowConversationManager:
@@ -119,6 +120,13 @@ def _pr_writer_prompt() -> str:
     )
 
 
+def pr_writer_system_prompt(workflow: WorkflowDefinition) -> str:
+    prompt = workflow.pr_writer_prompt or _pr_writer_prompt()
+    if workflow.commit_message:
+        prompt += " " + commit_message.INSTRUCTIONS
+    return prompt
+
+
 def build_agents(cfg: Config) -> AgentSet:
     """Build the planner/implementer/reviewer agents for one run."""
     # Imported here (not at module top) so importing this module does not require
@@ -175,7 +183,7 @@ def build_agents(cfg: Config) -> AgentSet:
         cfg,
         name="ack-pr-writer",
         model_id=cfg.reviewer_model,
-        system_prompt=cfg.workflow.pr_writer_prompt or _pr_writer_prompt(),
+        system_prompt=pr_writer_system_prompt(cfg.workflow),
         tools=[],
     )
 

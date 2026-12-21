@@ -357,6 +357,11 @@ export ACK_DEV_SKILLS_DIR="${ACK_DEV_SKILLS_DIR:-/home/$JOB_USER/go/src/github.c
 # -F` below (falls back to a static body if the workflow didn't produce one).
 export PR_BODY_FILE="${PR_BODY_FILE:-/tmp/ack-pr-body.md}"
 
+# Where the workflow writes a validated commit message (fix-bug only); the
+# static COMMIT_MSG is used when it is empty.
+export COMMIT_MSG_FILE="${COMMIT_MSG_FILE:-/tmp/ack-commit-msg.txt}"
+: > "$COMMIT_MSG_FILE"
+
 # E2E setup, only when RUN_E2E=true (the agent-plugin sets it on the e2e pod). The
 # workflow runs `make kind-test` in-process, so Docker and the sandbox test-role
 # must be ready before `python -m workflows` is invoked below.
@@ -517,7 +522,13 @@ git checkout -b "$LOCAL_GIT_BRANCH" >/dev/null
 regenerate_attribution
 echo "$SCRIPT_NAME][INFO] Committing changes..."
 git add -A  >/dev/null
-git commit -am "$COMMIT_MSG" >/dev/null
+if [ "$WORKFLOW_NAME" = "fix-bug" ] && [ -s "$COMMIT_MSG_FILE" ]; then
+  printf '\nFixes %s/%s#%s\n' "$REPO_OWNER" "$REPO_NAME" "$ISSUE_NUMBER" >> "$COMMIT_MSG_FILE"
+  COMMIT_MSG=$(head -n 1 "$COMMIT_MSG_FILE")
+  git commit -a -F "$COMMIT_MSG_FILE" >/dev/null
+else
+  git commit -am "$COMMIT_MSG" >/dev/null
+fi
 
 # Push changes to the forked repository
 echo "$SCRIPT_NAME][INFO] Pushing changes to the forked repository..."
