@@ -14,7 +14,8 @@
             GITHUB_TOKEN:
                 name: agent-github-pat-token
                 key: token
-        e2e: true
+        # The PR presubmit runs e2e, so the job skips it.
+        e2e: false
         timeout: "5h"
         resources:
             cpu: "6"
