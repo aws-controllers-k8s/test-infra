@@ -37,4 +37,5 @@
             "--exclude-author", "backlog-burndown-agent",
             "--exclude-author", "dependabot[bot]",
             "--exclude-author", "tchenlin",
+            "--exclude-author", "mrkswn",
             "--exclude-author", "gobos12"]
