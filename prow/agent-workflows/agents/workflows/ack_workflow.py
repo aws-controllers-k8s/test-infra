@@ -128,6 +128,14 @@ class ACKWorkflowRunner:
                 except OSError as exc:
                     logger.warning("could not write PR body to %s: %s", pr_body_file, exc)
 
+        # prow-job.sh commits with its static message when this file is empty.
+        commit_msg_file = os.environ.get("COMMIT_MSG_FILE")
+        if run_result.commit_message and commit_msg_file:
+            try:
+                Path(commit_msg_file).write_text(run_result.commit_message + "\n")
+            except OSError as exc:
+                logger.warning("could not write commit message to %s: %s", commit_msg_file, exc)
+
         # prow-job.sh's address-feedback path posts these as review thread
         # replies. Missing replies only mean no thread replies are posted.
         replies_file = os.environ.get("FEEDBACK_REPLIES_FILE")

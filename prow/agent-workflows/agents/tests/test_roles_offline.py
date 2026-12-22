@@ -1214,6 +1214,66 @@ def test_issue_collection():
     check("long body truncated", long.endswith("[truncated]"), True)
 
 
+def test_commit_message():
+    """The fix-bug PR writer's commit message is split off and validated."""
+    print("commit message:")
+    from types import SimpleNamespace
+
+    from roles import orchestrator
+    from roles.agents import pr_writer_system_prompt
+    from roles.commit_message import COMMIT_HEADER, normalize, split_commit_message
+
+    check("split: no header", split_commit_message("Body."), ("Body.", ""))
+    check("split: header",
+          split_commit_message(f"Body.\n\n{COMMIT_HEADER}\nfix: x\n"), ("Body.", "fix: x"))
+
+    long_body = ("ReadOne reads sseType back from DescribeTable but the update "
+                 "returns desired, so an unset sseType differs from KMS on every "
+                 "reconcile and each one sends UpdateTable.")
+    msg = normalize(f"```\nfix: ignore unset sseType in Table SSE compare\n\n{long_body}\n\n"
+                    "Fixes aws-controllers-k8s/community#1\nCo-Authored-By: x\n```")
+    lines = msg.splitlines()
+    check("subject kept", lines[0], "fix: ignore unset sseType in Table SSE compare")
+    check("blank line after subject", lines[1], "")
+    check("body wrapped at 72", all(len(line) <= 72 for line in lines), True)
+    check("body text kept", " ".join(lines[2:]), long_body)
+    check("trailers dropped", "Fixes" in msg or "Co-Authored-By" in msg, False)
+    check("subject only", normalize("fix: guard nil Enabled"), "fix: guard nil Enabled")
+    check("colon in body kept", normalize("fix: guard nil\n\ncustomPreCompare: it panicked."),
+          "fix: guard nil\n\ncustomPreCompare: it panicked.")
+    check("scoped prefix", normalize("fix(table): guard nil Enabled"), "fix(table): guard nil Enabled")
+    check("closing trailer dropped", normalize("fix: guard nil\n\nResolves: #12"), "fix: guard nil")
+    for bad in ("Fix the bug", "fix: address Table bug.", "fix:" + " x" * 40, "", "fixes: x"):
+        check(f"rejected: {bad[:20]!r}", normalize(bad), "")
+
+    check("fix-bug prompt asks for it", COMMIT_HEADER in pr_writer_system_prompt(FIX_BUG), True)
+    check("add-field prompt does not", COMMIT_HEADER in pr_writer_system_prompt(ADD_FIELD), False)
+    check("feedback prompt does not", COMMIT_HEADER in pr_writer_system_prompt(ADDRESS_FEEDBACK), False)
+
+    def body_and_commit(workflow, inputs, output):
+        cfg = Config.resolve(
+            service="dynamodb", resource="Table", workflow=workflow,
+            controller_dir="/tmp/c", codegen_dir="/tmp/g", skills_dir=str(SKILLS),
+            inputs=inputs,
+        )
+        rr = orchestrator.RunResult(cfg=cfg)
+        body, _ = orchestrator.generate_pr_body(cfg, rr, SimpleNamespace(pr_writer=lambda prompt: output))
+        return body, rr.commit_message
+
+    out = f"Summary.\n\n{COMMIT_HEADER}\nfix: guard nil Enabled\n\nIt panicked."
+    body, commit = body_and_commit(FIX_BUG, {"ISSUE_URL": "u", "ISSUE_FILE": "f"}, out)
+    check("body has no commit block", COMMIT_HEADER in body or "guard nil" in body, False)
+    check("commit message set", commit, "fix: guard nil Enabled\n\nIt panicked.")
+    _, commit = body_and_commit(FIX_BUG, {"ISSUE_URL": "u", "ISSUE_FILE": "f"},
+                                f"Summary.\n\n{COMMIT_HEADER}\nfix: address Table bug from community#1")
+    check("invalid message falls back", commit, "")
+
+    script = (_PKG_ROOT / "prow-job.sh").read_text()
+    check("prow-job.sh commits from the file", 'git commit -a -F "$COMMIT_MSG_FILE"' in script, True)
+    check("prow-job.sh clears a stale file", ': > "$COMMIT_MSG_FILE"' in script, True)
+    check("prow-job.sh adds Fixes to the commit", '>> "$COMMIT_MSG_FILE"' in script, True)
+
+
 def main():
     for fn in (test_bedrock_sampling_config,
                test_verdict, test_snake, test_e2e_classify, test_conditions,
@@ -1238,7 +1298,8 @@ def main():
                test_plan_outcome,
                test_fix_bug_plan_gate,
                test_bug_config_and_context,
-               test_issue_collection):
+               test_issue_collection,
+               test_commit_message):
         fn()
     print("\nALL OFFLINE TESTS PASSED")
 
