@@ -38,6 +38,8 @@ var (
 	resourceNameRE = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9]*$`)
 	fieldPathRE    = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9]*(?:\.[A-Za-z][A-Za-z0-9]*)*$`)
 	commitSHARE    = regexp.MustCompile(`^[0-9a-f]{40}$`)
+	// The <Resource>-<issue repo>-<issue> tail of a fix-bug branch.
+	fixBranchRE = regexp.MustCompile(`^([A-Za-z][A-Za-z0-9]*)-(?:community|ack-private)-[0-9]+$`)
 )
 
 // agentBranch is what an agent PR's head branch says about the change.
@@ -50,16 +52,24 @@ type agentBranch struct {
 
 // parseAgentBranch reads the service, resource and field from the head branch
 // of a PR opened by an agent workflow. prow-job.sh names those branches
-// <service>-add-<Resource> (add-resource) or <service>-add-<Resource>-<field>
-// (add-field), and the repository is <service>-controller.
+// <service>-add-<Resource> (add-resource), <service>-add-<Resource>-<field>
+// (add-field) or <service>-fix-<Resource>-<issue repo>-<issue> (fix-bug), and
+// the repository is <service>-controller.
 func parseAgentBranch(repoName, headRef string) (agentBranch, error) {
 	service, ok := strings.CutSuffix(repoName, "-controller")
 	if !ok || service == "" {
 		return agentBranch{}, fmt.Errorf("repository %q is not a service controller", repoName)
 	}
+	if rest, ok := strings.CutPrefix(headRef, service+"-fix-"); ok {
+		m := fixBranchRE.FindStringSubmatch(rest)
+		if m == nil {
+			return agentBranch{}, fmt.Errorf("branch %q does not match %s-fix-<Resource>-<repo>-<issue>", headRef, service)
+		}
+		return agentBranch{Service: service, Resource: m[1]}, nil
+	}
 	rest, ok := strings.CutPrefix(headRef, service+"-add-")
 	if !ok {
-		return agentBranch{}, fmt.Errorf("branch %q does not match %s-add-<Resource>[-<field>]", headRef, service)
+		return agentBranch{}, fmt.Errorf("branch %q does not match %s-add-<Resource>[-<field>] or %s-fix-<Resource>-<repo>-<issue>", headRef, service, service)
 	}
 	// Neither resource names nor field paths contain hyphens, so the first
 	// hyphen separates them.

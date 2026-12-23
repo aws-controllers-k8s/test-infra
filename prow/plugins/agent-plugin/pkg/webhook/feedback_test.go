@@ -116,6 +116,15 @@ func TestParseAgentBranch(t *testing.T) {
 		{name: "not an agent branch", repo: "s3-controller", ref: "fix-tagging", wantErr: true},
 		{name: "empty resource", repo: "s3-controller", ref: "s3-add-", wantErr: true},
 		{name: "invalid field", repo: "s3-controller", ref: "s3-add-Bucket-a-b", wantErr: true},
+		{name: "fix-bug", repo: "sagemaker-controller", ref: "sagemaker-fix-Pipeline-community-3265",
+			want: agentBranch{Service: "sagemaker", Resource: "Pipeline"}},
+		{name: "fix-bug private issue", repo: "eks-controller", ref: "eks-fix-PodIdentityAssociation-ack-private-35",
+			want: agentBranch{Service: "eks", Resource: "PodIdentityAssociation"}},
+		{name: "fix-bug hyphenated service", repo: "opensearch-serverless-controller", ref: "opensearch-serverless-fix-Collection-community-1",
+			want: agentBranch{Service: "opensearch-serverless", Resource: "Collection"}},
+		{name: "fix-bug unknown issue repo", repo: "s3-controller", ref: "s3-fix-Bucket-other-12", wantErr: true},
+		{name: "fix-bug missing issue", repo: "s3-controller", ref: "s3-fix-Bucket-community", wantErr: true},
+		{name: "fix-bug non-numeric issue", repo: "s3-controller", ref: "s3-fix-Bucket-community-12a", wantErr: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -170,6 +179,26 @@ func TestStartFeedbackRun(t *testing.T) {
 	}
 	if len(gh.comments) != 1 || !strings.Contains(gh.comments[0], job.Name) {
 		t.Errorf("comments = %v, want one naming %s", gh.comments, job.Name)
+	}
+}
+
+func TestStartFeedbackRunFixBugBranch(t *testing.T) {
+	gh := &fakeGitHubClient{members: []string{"maintainer"}}
+	prow := &fakeProwClient{}
+	s := newFeedbackServer(t, gh, prow)
+
+	if err := s.startFeedbackRun(newFeedbackEvent("s3-fix-Bucket-community-3265"), testReviewSHA); err != nil {
+		t.Fatalf("startFeedbackRun() error = %v", err)
+	}
+	if len(prow.submitted) != 1 {
+		t.Fatalf("submitted %d jobs, want 1 (comments: %v)", len(prow.submitted), gh.comments)
+	}
+	gotArgs := containerArgs(t, prow.submitted[0])
+	if gotArgs["service"] != "s3" || gotArgs["resource"] != "Bucket" {
+		t.Errorf("args = %v, want service=s3 resource=Bucket", gotArgs)
+	}
+	if _, ok := gotArgs["field"]; ok {
+		t.Errorf("args = %v, want no field", gotArgs)
 	}
 }
 
