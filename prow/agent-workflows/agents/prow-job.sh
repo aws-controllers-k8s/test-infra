@@ -256,8 +256,10 @@ if [ "$WORKFLOW_NAME" = "address-feedback" ]; then
     echo "$SCRIPT_NAME][ERROR] head repository $HEAD_REPO does not match $REPO_NAME" >&2
     exit 1
   fi
-  if [ "$HEAD_REF" != "$LOCAL_GIT_BRANCH" ]; then
-    echo "$SCRIPT_NAME][ERROR] head branch $HEAD_REF does not match $LOCAL_GIT_BRANCH" >&2
+  # fix-bug PRs carry no field and end in the issue they fix.
+  FIX_BRANCH_RE="^$SERVICE-fix-$RESOURCE-(community|ack-private)-[0-9]+\$"
+  if [ "$HEAD_REF" != "$LOCAL_GIT_BRANCH" ] && ! [[ -z "$FIELD" && "$HEAD_REF" =~ $FIX_BRANCH_RE ]]; then
+    echo "$SCRIPT_NAME][ERROR] head branch $HEAD_REF does not match $LOCAL_GIT_BRANCH or $SERVICE-fix-$RESOURCE-<repo>-<issue>" >&2
     exit 1
   fi
   if [ "$HEAD_SHA" != "$REVIEW_SHA" ]; then
