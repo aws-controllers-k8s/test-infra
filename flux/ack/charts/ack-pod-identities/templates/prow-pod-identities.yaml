@@ -59,6 +59,19 @@ spec:
 apiVersion: eks.services.k8s.aws/v1alpha1
 kind: PodIdentityAssociation
 metadata:
+  name: prow-sweeper-pod-identity
+  annotations:
+    kustomize.toolkit.fluxcd.io/prune: disabled
+    helm.sh/resource-policy: keep
+spec:
+  clusterName: {{ $stackName }}-cluster
+  namespace: test-pods
+  serviceAccount: sweeper-service-account
+  roleARN: arn:aws:iam::{{ $accountId }}:role/{{ $stackName }}-prow-sweeper-role
+---
+apiVersion: eks.services.k8s.aws/v1alpha1
+kind: PodIdentityAssociation
+metadata:
   name: prow-mirror-pod-identity
   annotations:
     kustomize.toolkit.fluxcd.io/prune: disabled
