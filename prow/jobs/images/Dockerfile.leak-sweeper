@@ -1,0 +1,50 @@
+# Image for the weekly leak sweeper: the AWS CLI v2, jq, git and a pinned aws-nuke
+# (github.com/ekristen/aws-nuke). Versions and sha256 values live in leak-sweeper.pins.
+# The builder stage verifies aws-nuke before it reaches the final image: the
+# checksums file must carry a valid cosign signature from the project's release
+# workflow, and the tarball must match the pinned sha256.
+FROM public.ecr.aws/docker/library/debian:trixie-slim AS builder
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates curl \
+    && rm -rf /var/lib/apt/lists/*
+COPY leak-sweeper.pins /tmp/leak-sweeper.pins
+RUN set -eu \
+    && . /tmp/leak-sweeper.pins \
+    && cd /tmp \
+    && curl -fsSL "https://github.com/sigstore/cosign/releases/download/${COSIGN_VERSION}/cosign-linux-amd64" -o cosign \
+    && echo "${COSIGN_LINUX_AMD64_SHA256}  cosign" | sha256sum -c - \
+    && chmod +x cosign \
+    && base="https://github.com/ekristen/aws-nuke/releases/download/${AWS_NUKE_VERSION}" \
+    && tarball="aws-nuke-${AWS_NUKE_VERSION}-linux-amd64.tar.gz" \
+    && curl -fsSL "${base}/checksums.txt" -o checksums.txt \
+    && curl -fsSL "${base}/checksums.txt.sigstore.json" -o checksums.txt.sigstore.json \
+    && curl -fsSL "${base}/${tarball}" -o "${tarball}" \
+    && ./cosign verify-blob \
+        --bundle checksums.txt.sigstore.json \
+        --certificate-identity "https://github.com/ekristen/aws-nuke/.github/workflows/goreleaser.yml@refs/tags/${AWS_NUKE_VERSION}" \
+        --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+        checksums.txt \
+    && grep -qx "${AWS_NUKE_LINUX_AMD64_SHA256}  ${tarball}" checksums.txt \
+    && echo "${AWS_NUKE_LINUX_AMD64_SHA256}  ${tarball}" | sha256sum -c - \
+    && tar -xzf "${tarball}" aws-nuke \
+    && install -m 0755 aws-nuke /usr/local/bin/aws-nuke
+
+FROM public.ecr.aws/docker/library/debian:trixie-slim
+RUN apt-get update \
+    && apt-get upgrade -y \
+    && apt-get install -y --no-install-recommends \
+        bash \
+        ca-certificates \
+        curl \
+        git \
+        jq \
+        unzip \
+    && curl -fsSL https://awscli.amazonaws.com/awscli-exe-linux-x86_64.zip -o /tmp/awscliv2.zip \
+    && unzip -q /tmp/awscliv2.zip -d /tmp \
+    && /tmp/aws/install \
+    && rm -rf /tmp/awscliv2.zip /tmp/aws \
+    && apt-get remove -y curl unzip \
+    && apt-get autoremove -y \
+    && rm -rf /var/lib/apt/lists/*
+COPY --from=builder /usr/local/bin/aws-nuke /usr/local/bin/aws-nuke
+ENV AWS_PAGER=""

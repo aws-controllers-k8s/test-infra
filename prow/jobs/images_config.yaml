@@ -11,6 +11,7 @@ images:
     docs: prow-docs-0.0.45
     integration-test: prow-integration-0.0.63
     kubectl: prow-kubectl-0.0.8
+    leak-sweeper: prow-leak-sweeper-0.0.1
     olm-bundle-pr: prow-olm-bundle-pr-0.0.41
     olm-test: prow-olm-test-0.0.40
     scan-controllers-cve: prow-scan-controllers-cve-0.0.35
