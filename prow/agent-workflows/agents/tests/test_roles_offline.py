@@ -2698,7 +2698,7 @@ def test_preflight_before_push():
     script = (_PKG_ROOT / "prow-job.sh").read_text()
     build = script.find('go build -mod=mod -o "$PREFLIGHT_BIN" ./prow/jobs/tools/cmd')
     run = script.find('"$PREFLIGHT_BIN" "${PREFLIGHT_ARGS[@]}"')
-    workflow = script.find('python -m workflows "${WORKFLOW_ARGS[@]}"\necho')
+    workflow = script.find('python -m workflows "${WORKFLOW_ARGS[@]}"\nfi\necho')
     push = script.find('git push --force "https://github.com/$GITHUB_ACTOR/$SERVICE_REPO.git"')
     check("built before the agent runs", 0 < build < workflow, True)
     check("run after the commit, before the push",
