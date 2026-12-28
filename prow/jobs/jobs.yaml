@@ -150,7 +150,7 @@ periodics:
   spec:
     serviceAccountName: periodic-service-account
     containers:
-      - image: ${PROW_IMAGES_REPO_URI}:prow-detect-api-changes-0.0.2
+      - image: ${PROW_IMAGES_REPO_URI}:prow-detect-api-changes-0.0.3
         resources:
           limits:
             cpu: 1
