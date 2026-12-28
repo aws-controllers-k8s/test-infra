@@ -70,7 +70,11 @@ def result_fields(run_result: orchestrator.RunResult, run_e2e: bool) -> dict:
             "attempts": len(e2e.attempts_detail) if e2e is not None else 0,
         },
     }
-    if not run_result.impl_reviewer_ran:
+    if run_result.plan_stop_reason:
+        # A gated workflow (fix-bug) that decided not to implement: the plan
+        # says why, and a person decides what happens next.
+        fields.update(outcome="needs_human", reason="PLAN_STOPPED")
+    elif not run_result.impl_reviewer_ran:
         fields.update(outcome="failed", reason="REVIEWER_NO_VERDICT")
     elif not run_result.approved:
         fields.update(outcome="failed", reason="REVIEW_NOT_APPROVED")

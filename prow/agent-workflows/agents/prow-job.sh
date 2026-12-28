@@ -205,14 +205,17 @@ case "${WORKFLOW_NAME:-}" in
   fix-bug)
     if [ -n "$FIELD" ]; then
       echo "$SCRIPT_NAME][ERROR] --field is not supported by fix-bug" >&2
+      set_result needs_human INVALID_INPUT
       exit 2
     fi
     if ! [[ "${ISSUE_NUMBER:-}" =~ ^[0-9]+$ ]]; then
       echo "$SCRIPT_NAME][ERROR] ISSUE_NUMBER must be a number" >&2
+      set_result needs_human INVALID_INPUT
       exit 2
     fi
     if ! [[ "${REPO_OWNER:-}" == "$GITHUB_ORG" && "${REPO_NAME:-}" =~ ^(community|ack-private)$ ]]; then
       echo "$SCRIPT_NAME][ERROR] fix-bug runs only on issues in $GITHUB_ORG/community or $GITHUB_ORG/ack-private" >&2
+      set_result needs_human INVALID_INPUT
       exit 2
     fi
     WORKFLOW_COMMAND="fix-bug"

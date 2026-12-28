@@ -1515,6 +1515,9 @@ def test_harness_result_fields():
 
     check("no verdict", ending(result_fields(rr(None, reviewer_ran=False), run_e2e=False)),
           ("failed", "REVIEWER_NO_VERDICT"))
+    stopped = rr(None, reviewer_ran=False)
+    stopped.plan_stop_reason = "The planner's outcome is STOP."
+    check("plan stopped", ending(result_fields(stopped, run_e2e=False)), ("needs_human", "PLAN_STOPPED"))
     check("revise", ending(result_fields(rr(Decision.REVISE), run_e2e=False)), ("failed", "REVIEW_NOT_APPROVED"))
     check("e2e fail", ending(result_fields(rr(Decision.APPROVE, E2EResult(status="FAIL")), run_e2e=True)),
           ("failed", "E2E_FAIL"))

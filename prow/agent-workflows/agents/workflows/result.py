@@ -41,7 +41,7 @@ from pathlib import Path
 SCHEMA = "ack.autopilot.result/v1"
 # Every workflow that writes a result. A new one must be added here: the
 # writer and the shared golden tests refuse an unknown one.
-WORKFLOWS = ("add-resource", "add-field", "address-feedback")
+WORKFLOWS = ("add-resource", "add-field", "address-feedback", "fix-bug")
 # The outcomes a run can report, plus pr_opened (a run that left a PR
 # for review) and pr_updated (address-feedback pushed to an existing PR).
 OUTCOMES = frozenset({
