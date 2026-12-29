@@ -35,6 +35,8 @@ metadata:
   annotations:
     kustomize.toolkit.fluxcd.io/prune: disabled
     helm.sh/resource-policy: keep
+    # spec.addonVersion is set by the addon-version-updater periodic, not git.
+    addon-version-updater.ack.aws.dev/owner: addon-version-updater
 spec:
   clusterName: {{ $stackName }}-cluster
   name: external-dns
@@ -49,6 +51,8 @@ metadata:
   annotations:
     kustomize.toolkit.fluxcd.io/prune: disabled
     helm.sh/resource-policy: keep
+    # spec.addonVersion is set by the addon-version-updater periodic, not git.
+    addon-version-updater.ack.aws.dev/owner: addon-version-updater
 spec:
   clusterName: {{ $stackName }}-cluster
   name: coredns
