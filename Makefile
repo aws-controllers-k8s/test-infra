@@ -13,6 +13,12 @@ prow-gen: ## Compiles the Prow jobs
 unit-test-tools: ## Run Go unit tests for ack-build-tools
 	@go test ./prow/jobs/tools/... -count=1
 
+leak-sweeper-coverage: ## Check the leak sweeper includes and kind mapping against the pinned aws-nuke resource types
+	@go test ./prow/jobs/tools/cmd/command/leaksweeper -run 'TestCoverage|TestIncludes|TestNever|TestTier1' -count=1
+
+leak-sweeper-update-types: ## Regenerate the pinned aws-nuke type list; needs the pinned aws-nuke on PATH
+	@aws-nuke resource-types | grep -v '^ *>' | awk '{print $$1}' | LC_ALL=C sort > prow/jobs/tools/cmd/command/leaksweeper/testdata/resource-types-v3.69.1.txt
+
 kind-test: ## Run functional tests for SERVICE
 	@AWS_SERVICE=$(AWS_SERVICE) ./scripts/run-e2e-tests.sh
 

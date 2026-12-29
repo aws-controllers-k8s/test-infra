@@ -1,0 +1,300 @@
+acm	acmedomainvalidations	N	
+acm	acmeendpoints	N	
+acm	acmeexternalaccountbindings	N	
+acm	certificates	C	ACMCertificate
+acmpca	certificateauthorities	C	ACMPCACertificateAuthority,ACMPCACertificateAuthorityState
+acmpca	certificateauthorityactivations	N	
+acmpca	certificates	N	
+apigateway	apiintegrationresponses	P	APIGatewayRestAPI
+apigateway	apikeys	C	APIGatewayAPIKey
+apigateway	apimethodresponses	P	APIGatewayRestAPI
+apigateway	authorizers	P	APIGatewayRestAPI
+apigateway	deployments	P	APIGatewayRestAPI
+apigateway	integrations	P	APIGatewayRestAPI
+apigateway	methods	P	APIGatewayRestAPI
+apigateway	resources	P	APIGatewayRestAPI
+apigateway	restapis	C	APIGatewayRestAPI
+apigateway	stages	P	APIGatewayRestAPI
+apigateway	vpclinks	C	APIGatewayVpcLink
+apigatewayv2	apimappings	P	APIGatewayDomainName
+apigatewayv2	apis	C	APIGatewayV2API
+apigatewayv2	authorizers	P	APIGatewayV2API
+apigatewayv2	deployments	P	APIGatewayV2API
+apigatewayv2	domainnames	A	APIGatewayDomainName
+apigatewayv2	integrations	P	APIGatewayV2API
+apigatewayv2	routes	P	APIGatewayV2API
+apigatewayv2	stages	P	APIGatewayV2API
+apigatewayv2	vpclinks	C	APIGatewayV2VpcLink
+applicationautoscaling	scalabletargets	C	ApplicationAutoScalingScalableTarget
+applicationautoscaling	scalingpolicies	P	ApplicationAutoScalingScalableTarget
+athena	datacatalogs	C	AthenaDataCatalog
+athena	preparedstatements	C	AthenaPreparedStatement
+athena	workgroups	C	AthenaWorkGroup
+autoscaling	autoscalinggroups	C	AutoScalingGroup
+backup	backupplans	C	AWSBackupPlan
+backup	backupselections	C	AWSBackupSelection
+backup	backupvaults	C	BackupVault,AWSBackupRecoveryPoint
+backup	logicallyairgappedbackupvaults	A	BackupVault
+bedrock	inferenceprofiles	C	BedrockInferenceProfile
+bedrockagent	agents	C	BedrockAgent,BedrockAgentAlias,BedrockKnowledgeBase,BedrockDataSource
+bedrockagentcorecontrol	agentruntimeendpoints	P	BedrockAgentCoreAgentRuntime
+bedrockagentcorecontrol	agentruntimes	C	BedrockAgentCoreAgentRuntime
+bedrockagentcorecontrol	apikeycredentialproviders	C	BedrockAgentCoreAPIKeyCredentialProvider
+bedrockagentcorecontrol	browserprofiles	G	
+bedrockagentcorecontrol	browsers	C	BedrockAgentCoreBrowser
+bedrockagentcorecontrol	codeinterpreters	C	BedrockAgentCoreCodeInterpreter
+bedrockagentcorecontrol	gatewayratelimits	G	
+bedrockagentcorecontrol	gateways	C	BedrockAgentCoreGateway
+bedrockagentcorecontrol	gatewaytargets	C	BedrockAgentCoreGatewayTarget
+bedrockagentcorecontrol	harnessendpoints	A	BedrockAgentCoreHarness
+bedrockagentcorecontrol	harnesses	C	BedrockAgentCoreHarness
+bedrockagentcorecontrol	memories	C	BedrockAgentCoreMemory
+bedrockagentcorecontrol	policies	G	
+bedrockagentcorecontrol	policyengines	G	
+bedrockagentcorecontrol	workloadidentities	C	BedrockAgentCoreWorkloadIdentity
+cloudfront	cachepolicies	C	CloudFrontCachePolicy
+cloudfront	connectiongroups	G	
+cloudfront	distributions	C	CloudFrontDistribution,CloudFrontDistributionDeployment
+cloudfront	distributiontenants	G	
+cloudfront	functions	C	CloudFrontFunction
+cloudfront	originaccesscontrols	C	CloudFrontOriginAccessControl
+cloudfront	originrequestpolicies	C	CloudFrontOriginRequestPolicy
+cloudfront	responseheaderspolicies	C	CloudFrontResponseHeadersPolicy
+cloudfront	vpcorigins	G	
+cloudtrail	eventdatastores	G	
+cloudtrail	trails	C	CloudTrailTrail
+cloudwatch	dashboards	C	CloudWatchDashboard
+cloudwatch	metricalarms	C	CloudWatchAlarm
+cloudwatch	metricstreams	G	
+cloudwatchlogs	deliveries	G	
+cloudwatchlogs	deliverydestinationpolicies	G	
+cloudwatchlogs	deliverydestinations	G	
+cloudwatchlogs	deliverysources	G	
+cloudwatchlogs	loggroups	C	CloudWatchLogsLogGroup
+cloudwatchlogs	resourcepolicies	C	CloudWatchLogsResourcePolicy
+codeartifact	domains	C	CodeArtifactDomain,CodeArtifactRepository
+codeartifact	packagegroups	G	
+cognitoidentityprovider	resourceservers	P	CognitoUserPool
+cognitoidentityprovider	userpoolclients	C	CognitoUserPoolClient
+cognitoidentityprovider	userpools	C	CognitoUserPool
+dms	certificates	C	DatabaseMigrationServiceCertificate
+dms	endpoints	C	DatabaseMigrationServiceEndpoint
+dms	eventsubscriptions	C	DatabaseMigrationServiceEventSubscription
+dms	replicationinstances	C	DatabaseMigrationServiceReplicationInstance
+dms	replicationsubnetgroups	C	DatabaseMigrationServiceSubnetGroup
+dms	replicationtasks	C	DatabaseMigrationServiceReplicationTask
+documentdb	dbclusters	C	DocDBCluster
+documentdb	dbinstances	C	DocDBInstance
+documentdb	dbsubnetgroups	C	DocDBSubnetGroup
+dsql	clusters	C	DSQLCluster
+dynamodb	backups	C	DynamoDBBackup
+dynamodb	globaltables	A	DynamoDBTable
+dynamodb	tables	C	DynamoDBTable
+ec2	capacityreservations	G	
+ec2	dhcpoptions	C	EC2DHCPOption
+ec2	egressonlyinternetgateways	C	EC2EgressOnlyInternetGateway
+ec2	elasticipaddresses	C	EC2Address
+ec2	flowlogs	G	
+ec2	instances	C	EC2Instance
+ec2	internetgateways	C	EC2InternetGateway,EC2InternetGatewayAttachment
+ec2	launchtemplates	C	EC2LaunchTemplate
+ec2	managedprefixlists	G	
+ec2	natgateways	C	EC2NATGateway
+ec2	networkacls	C	EC2NetworkACL
+ec2	routetables	C	EC2RouteTable
+ec2	securitygroups	C	EC2SecurityGroup
+ec2	subnets	C	EC2Subnet
+ec2	transitgateways	C	EC2TGW
+ec2	transitgatewayvpcattachments	C	EC2TGWAttachment
+ec2	vpcendpoints	C	EC2VPCEndpoint
+ec2	vpcendpointserviceconfigurations	C	EC2VPCEndpointServiceConfiguration
+ec2	vpcpeeringconnections	C	EC2VPCPeeringConnection
+ec2	vpcs	C	EC2VPC
+ecr	pullthroughcacherules	C	AWS::ECR::PullThroughCacheRule
+ecr	repositories	C	ECRRepository
+ecr	repositorycreationtemplates	G	
+ecrpublic	repositories	C	ECRPublicRepository
+ecs	capacityproviders	C	ECSCapacityProvider
+ecs	clusters	C	ECSCluster,ECSService,ECSTask,ECSClusterInstance
+ecs	services	C	ECSService
+ecs	taskdefinitions	C	ECSTaskDefinition
+efs	accesspoints	A	EFSFileSystem
+efs	filesystems	C	EFSFileSystem,EFSMountTarget
+efs	mounttargets	C	EFSMountTarget
+eks	accessentries	P	EKSCluster
+eks	addons	P	EKSCluster
+eks	capabilities	A	EKSCluster
+eks	clusters	C	EKSCluster,EKSNodegroup,EKSFargateProfile
+eks	fargateprofiles	C	EKSFargateProfile
+eks	identityproviderconfigs	P	EKSCluster
+eks	nodegroups	C	EKSNodegroup
+eks	podidentityassociations	P	EKSCluster
+elasticache	cacheclusters	C	ElasticacheCacheCluster
+elasticache	cacheparametergroups	C	ElasticacheCacheParameterGroup
+elasticache	cachesubnetgroups	C	ElasticacheSubnetGroup
+elasticache	replicationgroups	C	ElasticacheReplicationGroup
+elasticache	serverlesscaches	G	
+elasticache	serverlesscachesnapshots	G	
+elasticache	snapshots	G	
+elasticache	usergroups	C	ElasticacheUserGroup
+elasticache	users	C	ElasticacheUser
+elbv2	listeners	P	ELBv2
+elbv2	loadbalancers	C	ELBv2
+elbv2	rules	C	ELBv2ListenerRule
+elbv2	targetgroups	C	ELBv2TargetGroup
+emr	securityconfigurations	C	EMRSecurityConfiguration
+emrcontainers	jobruns	G	
+emrcontainers	virtualclusters	G	
+emrserverless	applications	C	EMRServerlessApplication,EMRServerlessJobRun
+eventbridge	archives	G	
+eventbridge	endpoints	G	
+eventbridge	eventbuses	C	CloudWatchEventsBuses
+eventbridge	rules	C	CloudWatchEventsRule,CloudWatchEventsTarget
+firehose	deliverystreams	C	FirehoseDeliveryStream
+fsx	backups	C	FSxBackup
+fsx	datarepositoryassociations	P	FSxFileSystem
+fsx	filesystems	C	FSxFileSystem
+fsx	snapshots	G	
+fsx	storagevirtualmachines	G	
+fsx	volumes	G	
+glue	databases	C	GlueDatabase
+glue	jobs	C	GlueJob
+iam	groups	C	IAMGroup
+iam	instanceprofiles	C	IAMInstanceProfile
+iam	openidconnectproviders	C	IAMOpenIDConnectProvider
+iam	policies	C	IAMPolicy
+iam	roles	C	IAMRole,IAMRolePolicyAttachment,IAMRolePolicy
+iam	servicelinkedroles	A	IAMRole
+iam	users	C	IAMUser
+iam	workloadidentityproviders	G	
+iam	workloadidentitytemplates	G	
+kafka	clusters	C	MSKCluster
+kafka	configurations	C	MSKConfiguration
+kafka	serverlessclusters	A	MSKCluster
+kafka	vpcconnections	G	
+kinesis	streams	C	KinesisStream
+kms	aliases	C	KMSAlias
+kms	grants	P	KMSKey
+kms	keys	C	KMSKey,KMSAlias
+keyspaces	keyspaces	G	
+keyspaces	tables	G	
+lambda	aliases	P	LambdaFunction
+lambda	codesigningconfigs	G	
+lambda	eventsourcemappings	C	LambdaEventSourceMapping
+lambda	functions	C	LambdaFunction
+lambda	functionurlconfigs	P	LambdaFunction
+lambda	layerversions	C	LambdaLayer
+lambda	versions	P	LambdaFunction
+lambdamicrovms	microvmimages	G	
+lambdamicrovms	microvms	G	
+memorydb	acls	C	MemoryDBACL
+memorydb	clusters	C	MemoryDBCluster
+memorydb	multiregionclusters	G	
+memorydb	parametergroups	C	MemoryDBParameterGroup
+memorydb	snapshots	G	
+memorydb	subnetgroups	C	MemoryDBSubnetGroup
+memorydb	users	C	MemoryDBUser
+mq	brokers	C	MQBroker
+mwaa	environments	C	AWS::MWAA::Environment
+mwaaserverless	workflows	G	
+networkfirewall	firewallpolicies	C	NetworkFirewallPolicy
+networkfirewall	firewalls	C	NetworkFirewall,NetworkFirewallLoggingConfiguration
+networkfirewall	rulegroups	C	NetworkFirewallRuleGroup
+networkmanager	globalnetworks	C	NetworkManagerGlobalNetwork
+networkmanager	vpcattachments	A	NetworkManagerNetworkAttachment
+opensearchservice	domains	C	OSDomain
+opensearchservice	vpcendpointaccesses	P	OSDomain
+opensearchservice	vpcendpoints	C	OSVPCEndpoint
+opensearchserverless	accesspolicies	G	
+opensearchserverless	collectiongroups	G	
+opensearchserverless	collections	C	OSCollection
+opensearchserverless	lifecyclepolicies	G	
+opensearchserverless	securitypolicies	G	
+organizations	accounts	G	
+organizations	organizationalunits	G	
+pipes	pipes	C	PipesPipe
+prometheusservice	alertmanagerdefinitions	P	AMPWorkspace
+prometheusservice	loggingconfigurations	P	AMPWorkspace
+prometheusservice	rulegroupsnamespaces	P	AMPWorkspace
+prometheusservice	workspaces	C	AMPWorkspace
+quicksight	analyses	G	
+quicksight	dashboards	G	
+quicksight	datasets	G	
+quicksight	datasources	G	
+ram	permissions	G	
+ram	resourceshares	C	RAMResourceShare
+rds	dbclusterendpoints	P	RDSDBCluster
+rds	dbclusterparametergroups	C	RDSDBClusterParameterGroup
+rds	dbclusters	C	RDSDBCluster
+rds	dbclustersnapshots	C	RDSClusterSnapshot
+rds	dbinstances	C	RDSInstance
+rds	dbparametergroups	C	RDSDBParameterGroup
+rds	dbproxies	C	RDSProxy
+rds	dbsnapshots	C	RDSSnapshot
+rds	dbsubnetgroups	C	RDSDBSubnetGroup
+rds	globalclusters	G	
+recyclebin	rules	G	
+redshift	clusterparametergroups	C	RedshiftParameterGroup
+redshift	clusters	C	RedshiftCluster
+redshift	clustersubnetgroups	C	RedshiftSubnetGroup
+route53	healthchecks	C	Route53HealthCheck
+route53	hostedzones	C	Route53HostedZone,Route53ResourceRecordSet
+route53	recordsets	C	Route53ResourceRecordSet
+route53resolver	resolverendpoints	C	Route53ResolverEndpoint
+route53resolver	resolverquerylogconfigassociations	A	Route53ResolverQueryLogConfig
+route53resolver	resolverquerylogconfigs	C	Route53ResolverQueryLogConfig
+route53resolver	resolverruleassociations	P	Route53ResolverRule
+route53resolver	resolverrules	C	Route53ResolverRule
+s3	buckets	C	S3Bucket
+s3control	accesspoints	C	S3AccessPoint
+s3files	accesspoints	C	S3FilesAccessPoint
+s3files	filesystems	C	S3FilesFileSystem
+s3files	mounttargets	C	S3FilesMountTarget
+s3tables	namespaces	C	S3TablesNamespace
+s3tables	tablebuckets	C	S3TablesBucket
+s3tables	tables	C	S3TablesTable
+s3vectors	indices	C	S3VectorsIndex
+s3vectors	vectorbuckets	C	S3VectorsBucket
+sagemaker	apps	C	SageMakerApp
+sagemaker	dataqualityjobdefinitions	G	
+sagemaker	domains	C	SageMakerDomain
+sagemaker	endpointconfigs	C	SageMakerEndpointConfig
+sagemaker	endpoints	C	SageMakerEndpoint
+sagemaker	featuregroups	G	
+sagemaker	hyperparametertuningjobs	G	
+sagemaker	inferencecomponents	G	
+sagemaker	labelingjobs	G	
+sagemaker	modelbiasjobdefinitions	G	
+sagemaker	modelexplainabilityjobdefinitions	G	
+sagemaker	modelpackagegroups	G	
+sagemaker	modelpackages	G	
+sagemaker	modelqualityjobdefinitions	G	
+sagemaker	models	C	SageMakerModel
+sagemaker	monitoringschedules	G	
+sagemaker	notebookinstancelifecycleconfigs	C	SageMakerNotebookInstanceLifecycleConfig
+sagemaker	notebookinstances	C	SageMakerNotebookInstance
+sagemaker	pipelineexecutions	G	
+sagemaker	pipelines	G	
+sagemaker	processingjobs	G	
+sagemaker	projects	G	
+sagemaker	spaces	C	SageMakerSpace
+sagemaker	trainingjobs	G	
+sagemaker	transformjobs	G	
+sagemaker	userprofiles	C	SageMakerUserProfiles
+secretsmanager	secrets	C	SecretsManagerSecret
+ses	configurationsets	C	SESConfigurationSet
+sfn	activities	G	
+sfn	statemachinealiases	P	SFNStateMachine
+sfn	statemachines	C	SFNStateMachine
+sns	platformapplications	C	SNSPlatformApplication
+sns	platformendpoints	C	SNSEndpoint
+sns	subscriptions	C	SNSSubscription
+sns	topics	C	SNSTopic
+sqs	queues	C	SQSQueue
+ssm	documents	C	SSMDocument
+ssm	parameters	C	SSMParameter
+ssm	patchbaselines	C	SSMPatchBaseline
+ssm	resourcedatasyncs	C	SSMResourceDataSync
+wafv2	ipsets	C	WAFv2IPSet
+wafv2	rulegroups	C	WAFv2RuleGroup
+wafv2	webacls	C	WAFv2WebACL
