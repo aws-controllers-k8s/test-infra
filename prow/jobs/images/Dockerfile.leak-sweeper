@@ -1,13 +1,23 @@
-# Image for the weekly leak sweeper: the AWS CLI v2, jq, git and a pinned aws-nuke
-# (github.com/ekristen/aws-nuke). Versions and sha256 values live in leak-sweeper.pins.
+# Image for the weekly leak sweeper: ack-build-tools, the AWS CLI v2, jq, git and a
+# pinned aws-nuke (github.com/ekristen/aws-nuke). Versions and sha256 values live in leak-sweeper.pins.
 # The builder stage verifies aws-nuke before it reaches the final image: the
 # checksums file must carry a valid cosign signature from the project's release
 # workflow, and the tarball must match the pinned sha256.
+ARG GO_VERSION=1.22.5
+
+# Builds ack-build-tools. The build context is the repository root.
+FROM public.ecr.aws/docker/library/golang:${GO_VERSION}-alpine AS tools-builder
+RUN apk add --no-cache git
+ENV GOPROXY=direct
+COPY . .
+RUN go mod download
+RUN CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o ack-build-tools ./prow/jobs/tools/cmd
+
 FROM public.ecr.aws/docker/library/debian:trixie-slim AS builder
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates curl \
     && rm -rf /var/lib/apt/lists/*
-COPY leak-sweeper.pins /tmp/leak-sweeper.pins
+COPY prow/jobs/images/leak-sweeper.pins /tmp/leak-sweeper.pins
 RUN set -eu \
     && . /tmp/leak-sweeper.pins \
     && cd /tmp \
@@ -47,4 +57,5 @@ RUN apt-get update \
     && apt-get autoremove -y \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=builder /usr/local/bin/aws-nuke /usr/local/bin/aws-nuke
+COPY --from=tools-builder /go/ack-build-tools /usr/local/bin/
 ENV AWS_PAGER=""

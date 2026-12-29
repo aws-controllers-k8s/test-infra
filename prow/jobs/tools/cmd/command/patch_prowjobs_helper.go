@@ -214,7 +214,7 @@ func buildAndPushImages(
 func buildContextForImage(postfix string) string {
 	switch postfix {
 	// These Dockerfiles build ./prow/jobs/tools/cmd and need the root go.mod.
-	case "build-prow-images", "upgrade-go-version", "scan-controllers-cve", "detect-api-changes":
+	case "build-prow-images", "upgrade-go-version", "scan-controllers-cve", "detect-api-changes", "leak-sweeper":
 		return "."
 	case "agent-plugin":
 		return "./prow/plugins/agent-plugin"

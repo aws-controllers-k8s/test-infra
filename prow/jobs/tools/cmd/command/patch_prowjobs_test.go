@@ -269,6 +269,7 @@ func TestBuildContextForImage(t *testing.T) {
 		"upgrade-go-version":   ".",
 		"scan-controllers-cve": ".",
 		"detect-api-changes":   ".",
+		"leak-sweeper":         ".",
 		"agent-plugin":         "./prow/plugins/agent-plugin",
 		"add-resource":         "./prow/agent-workflows/agents",
 		"integration-test":     "./prow/jobs/images",
