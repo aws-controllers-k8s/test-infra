@@ -34,22 +34,34 @@ type ImageContext struct {
 // Structure for prow job configurations stored in
 // jobs.yaml
 type JobsConfig struct {
-	PeriodicsEnabled              bool     `yaml:"periodics_enabled"`
-	AWSServices                   []string `yaml:"aws_services"`
-	CarmTestServices              []string `yaml:"carm_test_services"`
-	IRSTestServices               []string `yaml:"irs_test_services"`
-	IgnoreFieldDriftTestServices  []string `yaml:"ignore_field_drift_test_services"`
-	ChainsawTestServices          []string `yaml:"chainsaw_test_services"`
-	SoakTestOnReleaseServiceNames []string `yaml:"soak_test_on_release_service_names"`
-	CodegenPresubmitServices      []string `yaml:"code_gen_presubmit_services"`
-	RuntimePresubmitServices      []string `yaml:"runtime_presubmit_services"`
-	ACKTestPresubmitServices      []string `yaml:"acktest_presubmit_services"`
-	APINotificationServices       []string `yaml:"api_notification_services"`
-	APINotificationMaxOpenIssues  int      `yaml:"api_notification_max_open_issues"`
+	PeriodicsEnabled              bool              `yaml:"periodics_enabled"`
+	AWSServices                   []string          `yaml:"aws_services"`
+	CarmTestServices              []string          `yaml:"carm_test_services"`
+	IRSTestServices               []string          `yaml:"irs_test_services"`
+	IgnoreFieldDriftTestServices  []string          `yaml:"ignore_field_drift_test_services"`
+	ChainsawTestServices          []string          `yaml:"chainsaw_test_services"`
+	SoakTestOnReleaseServiceNames []string          `yaml:"soak_test_on_release_service_names"`
+	CodegenPresubmitServices      []string          `yaml:"code_gen_presubmit_services"`
+	RuntimePresubmitServices      []string          `yaml:"runtime_presubmit_services"`
+	ACKTestPresubmitServices      []string          `yaml:"acktest_presubmit_services"`
+	APINotificationServices       []string          `yaml:"api_notification_services"`
+	APINotificationMaxOpenIssues  int               `yaml:"api_notification_max_open_issues"`
+	LeakSweeper                   LeakSweeperConfig `yaml:"leak_sweeper"`
 	// PresubmitCluster routes pre-submit jobs to a named Prow build cluster
 	// (the kubeconfig context name, e.g. "build"). Empty => jobs omit the
 	// `cluster:` field and run on the implicit in-cluster "default" cluster.
 	PresubmitCluster string `yaml:"presubmit_cluster"`
+}
+
+// LeakSweeperConfig holds the settings of the weekly leak-sweeper periodic. The
+// leak-sweeper command validates them when the job runs.
+type LeakSweeperConfig struct {
+	// Mode is "dry-run" (scan only) or "apply" (delete).
+	Mode string `yaml:"mode"`
+	// ApplyServices lists the services whose accounts may be deleted from in apply mode.
+	ApplyServices []string `yaml:"apply_services"`
+	// MaxRemovePerAccount refuses an account whose scan would remove more resources.
+	MaxRemovePerAccount int `yaml:"max_remove_per_account"`
 }
 
 func loadImages(imageConfigPath string) (*ImageContext, error) {
