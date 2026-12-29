@@ -428,7 +428,9 @@ spec:
             "Effect": "Allow",
             "Action": ["ssm:GetParameter"],
             "Resource": [
-              "arn:aws:ssm:{{ $region }}:{{ $accountId }}:parameter/ack/prow/service_team_role/*"
+              "arn:aws:ssm:{{ $region }}:{{ $accountId }}:parameter/ack/prow/service_team_role/*",
+              "arn:aws:ssm:{{ $region }}:{{ $accountId }}:parameter/ack/prow/agent-e2e-role",
+              "arn:aws:ssm:{{ $region }}:{{ $accountId }}:parameter/ack/prow/leak_sweeper/blocklist_accounts"
             ]
           }
         ]
