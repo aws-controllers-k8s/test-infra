@@ -14,7 +14,7 @@ metadata:
 rules:
 - apiGroups: ["eks.services.k8s.aws"]
   resources: ["addons"]
-  resourceNames: ["secrets-store-csi", "build-cluster-secrets-store-csi"]
+  resourceNames: ["secrets-store-csi", "build-cluster-secrets-store-csi", "coredns", "external-dns-addon"]
   verbs: ["get", "patch"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1

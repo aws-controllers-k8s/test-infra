@@ -40,6 +40,8 @@
             # to them names the same CRs.
             TARGETS=(
               "${STACK_NAME}-cluster aws-secrets-store-csi-driver-provider secrets-store-csi"
+              "${STACK_NAME}-cluster coredns coredns"
+              "${STACK_NAME}-cluster external-dns external-dns-addon"
               "${STACK_NAME}-build-cluster aws-secrets-store-csi-driver-provider build-cluster-secrets-store-csi"
             )
 
