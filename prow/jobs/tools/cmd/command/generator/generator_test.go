@@ -183,3 +183,22 @@ func TestLoadConfigRejectsAnEmptyConfig(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "parsed to nothing")
 }
+
+func TestLoadConfigReadsLeakSweeperSettings(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "jobs_config.yaml")
+	require.NoError(t, os.WriteFile(path, []byte(`
+aws_services:
+- s3
+leak_sweeper:
+  mode: apply
+  apply_services: [s3, ecr]
+  max_remove_per_account: 50
+`), 0o600))
+	cfg, err := loadConfig(path)
+	require.NoError(t, err)
+	assert.Equal(t, LeakSweeperConfig{
+		Mode:                "apply",
+		ApplyServices:       []string{"s3", "ecr"},
+		MaxRemovePerAccount: 50,
+	}, cfg.LeakSweeper)
+}

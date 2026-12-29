@@ -178,3 +178,17 @@ api_notification_services:
 # non-empty; must not exceed its length. A lower value is fine: services past the
 # cap are skipped until a slot frees.
 api_notification_max_open_issues: 5
+
+# Settings of the weekly leak-sweeper periodic (leak-sweeper.tpl), which looks for
+# resources left behind in the service test accounts.
+# - mode: dry-run only scans; apply deletes in the accounts of apply_services.
+# - apply_services: services whose accounts may be deleted from. An account needs all
+#   of its services listed. Ignored in dry-run mode.
+# - max_remove_per_account: in apply mode, an account whose scan would remove more
+#   resources than this is refused. Must be positive in apply mode.
+# The accounts that are never swept are read by the job from the SSM parameter
+# /ack/prow/leak_sweeper/blocklist_accounts (see leak-sweeper.tpl); no account IDs live here.
+leak_sweeper:
+  mode: dry-run
+  apply_services: []
+  max_remove_per_account: 0
