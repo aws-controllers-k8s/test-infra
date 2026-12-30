@@ -18,10 +18,13 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/aws-controllers-k8s/test-infra/prow/jobs/tools/cmd/command/autopilot/issuefinder"
 )
 
 // dispatchScript is scripts/autopilot-dispatch.sh, relative to this package.
@@ -136,6 +139,7 @@ func pushHarness(t *testing.T, race bool, hook string) (string, int, error) {
 	bin := filepath.Join(dir, "ack-build-tools")
 	require.NoError(t, os.WriteFile(bin, []byte("#!/bin/sh\n[ \"$2\" = dispatch ] || exit 0\n"+
 		"n=$(( $(cat "+calls+" 2>/dev/null || echo 0) + 1 )); echo $n > "+calls+"\n"+
+		"echo \"args $*\"\n"+
 		"echo tick$n > "+ledger+"/autopilot/workitems/tick\n"+raceCmd+"exit 0\n"), 0o755))
 
 	cmd := exec.Command("sh", dispatchScript, "aws-controllers-k8s")
@@ -156,6 +160,20 @@ func TestDispatchScriptRetriesALostPushRace(t *testing.T) {
 	assert.Contains(t, out, "push rejected (attempt 1): main moved; retrying")
 	assert.Contains(t, out, "ledger pushed")
 	assert.Equal(t, 2, calls)
+}
+
+// The script changes into the ledger clone before it runs dispatch, so the
+// default aliases path must be absolute, and the default alias must exist in
+// this repo's OWNERS_ALIASES.
+func TestDispatchScriptPassesTheRepoOwnersAliases(t *testing.T) {
+	out, _, err := pushHarness(t, false, "")
+	require.NoError(t, err, out)
+	m := regexp.MustCompile(`--owners-aliases (\S+) --team-alias (\S+)`).FindStringSubmatch(out)
+	require.NotNil(t, m, out)
+	require.True(t, filepath.IsAbs(m[1]), m[1])
+	team, err := issuefinder.LoadTeam(m[1], m[2])
+	require.NoError(t, err)
+	assert.NotEmpty(t, team)
 }
 
 func TestDispatchScriptDoesNotRetryOtherPushFailures(t *testing.T) {
