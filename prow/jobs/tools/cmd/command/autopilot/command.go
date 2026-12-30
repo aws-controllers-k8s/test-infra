@@ -320,22 +320,6 @@ var (
 	statusOpts         statusOptions
 )
 
-// teamClientFor is the client that lists the team whose members' commands
-// count. The ledger token is a separate classic PAT (scope repo) of ack-bot for
-// now, later of ack-autopilot, an outside collaborator on ack-private that
-// cannot see the org's teams, so in write mode autopilot-dispatch.sh passes
-// the shared token here as AUTOPILOT_TEAM_GITHUB_TOKEN; it is only used for
-// that read. Unset, the tick's own client is used.
-func teamClientFor(getenv func(string) string, client *github.Client) *github.Client {
-	token := getenv("AUTOPILOT_TEAM_GITHUB_TOKEN")
-	if token == "" {
-		return client
-	}
-	c := github.NewClient(&http.Client{Timeout: requestTimeout}).WithAuthToken(token)
-	c.BaseURL = client.BaseURL
-	return c
-}
-
 func githubClient() (*github.Client, error) {
 	token := os.Getenv("GITHUB_TOKEN")
 	if token == "" {

@@ -56,8 +56,7 @@ aws secretsmanager create-secret \
 # org with Write on ack-private, and an outside collaborator's fine-grained PAT
 # cannot reach org repos). It reaches every repo ack-bot can; that is accepted
 # until the dedicated GitHub user ack-autopilot is available and invited to ack-private with Write; its classic
-# repo PAT then replaces this one under the same secret name. The ack-admin team
-# lookup keeps the shared token. Expires after 90 days: rotate before then (create
+# repo PAT then replaces this one under the same secret name. Expires after 90 days: rotate before then (create
 # the new PAT, put-secret-value, revoke the old one). Only autopilot-dispatcher-role
 # can read it, through the autopilot-ledger-token SecretProviderClass
 # (prow/autopilot/deploy/). It is not under ack/prow/: prow-periodic-role,
