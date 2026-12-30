@@ -73,6 +73,12 @@ func FetchIssues(ctx context.Context, c *github.Client, owner, repo string) ([]I
 	}
 }
 
+// FetchComments lists the comments on one issue, oldest first. It only reads
+// from GitHub.
+func FetchComments(ctx context.Context, c *github.Client, owner, repo string, number int) ([]Comment, error) {
+	return fetchComments(ctx, c, owner, repo, number)
+}
+
 func fetchComments(ctx context.Context, c *github.Client, owner, repo string, number int) ([]Comment, error) {
 	opt := &github.IssueListCommentsOptions{ListOptions: github.ListOptions{PerPage: 100}}
 	var out []Comment
@@ -82,7 +88,7 @@ func fetchComments(ctx context.Context, c *github.Client, owner, repo string, nu
 			return nil, fmt.Errorf("listing comments on #%d: %w", number, err)
 		}
 		for _, ic := range page {
-			out = append(out, Comment{Author: ic.GetUser().GetLogin(), Body: ic.GetBody()})
+			out = append(out, Comment{ID: ic.GetID(), Author: ic.GetUser().GetLogin(), Body: ic.GetBody()})
 		}
 		if resp.NextPage == 0 {
 			return out, nil
