@@ -96,25 +96,3 @@ func fetchComments(ctx context.Context, c *github.Client, owner, repo string, nu
 		opt.Page = resp.NextPage
 	}
 }
-
-// FetchTeam returns the logins of an org team's members. An empty login is
-// never added, so an authorless comment cannot match a member.
-func FetchTeam(ctx context.Context, c *github.Client, org, slug string) (map[string]bool, error) {
-	opt := &github.TeamListTeamMembersOptions{ListOptions: github.ListOptions{PerPage: 100}}
-	out := map[string]bool{}
-	for {
-		page, resp, err := c.Teams.ListTeamMembersBySlug(ctx, org, slug, opt)
-		if err != nil {
-			return nil, fmt.Errorf("listing members of %s/%s: %w", org, slug, err)
-		}
-		for _, u := range page {
-			if l := u.GetLogin(); l != "" {
-				out[l] = true
-			}
-		}
-		if resp.NextPage == 0 {
-			return out, nil
-		}
-		opt.Page = resp.NextPage
-	}
-}

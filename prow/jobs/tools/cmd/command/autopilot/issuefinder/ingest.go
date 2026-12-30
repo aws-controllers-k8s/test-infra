@@ -61,8 +61,8 @@ type Config struct {
 	// BotLogin is the account detect-api-changes files issues as. When empty,
 	// no issue is trusted.
 	BotLogin string
-	// Team holds the logins whose /autopilot commands count. A comment with
-	// an empty Author never counts, whatever Team holds.
+	// Team holds the logins, in lower case, whose /autopilot commands count. A
+	// comment with an empty Author never counts, whatever Team holds.
 	Team map[string]bool
 	// Now stamps new history entries (RFC 3339, UTC).
 	Now string
@@ -277,8 +277,7 @@ func Ingest(cfg Config, issues []Issue, items map[string]*ledger.WorkItem) Resul
 			}
 		}
 		for _, c := range is.Comments {
-			// An empty Author (a deleted account, say) is nobody's.
-			if c.Author == "" || !cfg.Team[c.Author] {
+			if !cfg.inTeam(c.Author) {
 				continue
 			}
 			// Defence in depth: our own status comment is never a command.

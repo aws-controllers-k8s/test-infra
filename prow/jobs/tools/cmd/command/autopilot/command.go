@@ -49,20 +49,11 @@ var Command = &cobra.Command{
 }
 
 type ingestOptions struct {
-	Owner, Repo, BotLogin, TeamSlug, LedgerDir string
-	// TeamOwner is the org that owns TeamSlug. Empty means Owner.
-	TeamOwner string
-	DryRun    bool
-}
-
-// teamOwner is the org to ask for the team's members: --team-owner, or
-// --issues-owner when that is not set. A sandbox repo owned by a user needs the
-// two to differ, because only an org has teams.
-func (o ingestOptions) teamOwner() string {
-	if strings.TrimSpace(o.TeamOwner) == "" {
-		return o.Owner
-	}
-	return o.TeamOwner
+	Owner, Repo, BotLogin, LedgerDir string
+	// OwnersAliases is the path of an OWNERS_ALIASES file, and TeamAlias the
+	// alias in it whose members' /autopilot commands count.
+	OwnersAliases, TeamAlias string
+	DryRun                   bool
 }
 
 // validate rejects empty values. MarkFlagRequired only checks that a flag was
@@ -73,7 +64,8 @@ func (o ingestOptions) validate() error {
 		{"issues-owner", o.Owner},
 		{"issues-repo", o.Repo},
 		{"bot-login", o.BotLogin},
-		{"team-slug", o.TeamSlug},
+		{"owners-aliases", o.OwnersAliases},
+		{"team-alias", o.TeamAlias},
 		{"ledger-dir", o.LedgerDir},
 	} {
 		if strings.TrimSpace(f.value) == "" {
@@ -144,18 +136,18 @@ var lintCmd = &cobra.Command{
 
 // bindIngestFlags registers the flags ingest-issues and dispatch share.
 func bindIngestFlags(fs *pflag.FlagSet, o *ingestOptions, dryRunHelp string) {
-	fs.StringVar(&o.Owner, "issues-owner", "aws-controllers-k8s", "owner of the issues repo (and of the team, unless --team-owner is set)")
+	fs.StringVar(&o.Owner, "issues-owner", "aws-controllers-k8s", "owner of the issues repo")
 	fs.StringVar(&o.Repo, "issues-repo", "ack-private", "repo where detect-api-changes files issues")
 	fs.StringVar(&o.BotLogin, "bot-login", "", "account detect-api-changes files issues as; other authors are ignored")
-	fs.StringVar(&o.TeamSlug, "team-slug", "", "team whose members' /autopilot commands count")
-	fs.StringVar(&o.TeamOwner, "team-owner", "", "org that owns --team-slug (default: the value of --issues-owner)")
+	fs.StringVar(&o.OwnersAliases, "owners-aliases", "", "path of the OWNERS_ALIASES file that defines --team-alias")
+	fs.StringVar(&o.TeamAlias, "team-alias", "", "alias whose members' /autopilot commands count")
 	fs.StringVar(&o.LedgerDir, "ledger-dir", "", "the autopilot/ directory of an ack-private checkout")
 	fs.BoolVar(&o.DryRun, "dry-run", false, dryRunHelp)
 }
 
 func init() {
 	bindIngestFlags(ingestCmd.Flags(), &ingestOpts, "report changes without writing the ledger")
-	for _, name := range []string{"bot-login", "team-slug", "ledger-dir"} {
+	for _, name := range []string{"bot-login", "owners-aliases", "team-alias", "ledger-dir"} {
 		_ = ingestCmd.MarkFlagRequired(name)
 	}
 	lintCmd.Flags().StringVar(&lintDir, "ledger-dir", "", "the autopilot/ directory of an ack-private checkout")
@@ -163,7 +155,7 @@ func init() {
 	Command.AddCommand(ingestCmd, lintCmd)
 
 	bindIngestFlags(dispatchCmd.Flags(), &dispatchOpts, "report the tick without writing the ledger or starting any run")
-	for _, name := range []string{"bot-login", "team-slug", "ledger-dir"} {
+	for _, name := range []string{"bot-login", "owners-aliases", "team-alias", "ledger-dir"} {
 		_ = dispatchCmd.MarkFlagRequired(name)
 	}
 	s := postStatusCmd.Flags()
@@ -223,9 +215,9 @@ func checkIngest(cfg issuefinder.Config, issues []issuefinder.Issue, items map[s
 	return nil
 }
 
-// ingest reads issues and the team from GitHub, reconciles the ledger at
-// o.LedgerDir and reports to out. It fails when issues were read but none
-// was trusted. Without o.DryRun it saves the ledger and fails if the result
+// ingest reads the team from o.OwnersAliases and the issues from GitHub,
+// reconciles the ledger at o.LedgerDir and reports to out. It fails when issues
+// were read but none was trusted. Without o.DryRun it saves the ledger and fails if the result
 // does not lint clean; with it, it fails if a second ingest would change
 // anything.
 func ingest(ctx context.Context, client *github.Client, o ingestOptions, now string, out io.Writer) error {
@@ -239,7 +231,7 @@ func ingest(ctx context.Context, client *github.Client, o ingestOptions, now str
 			return err
 		}
 	}
-	team, err := issuefinder.FetchTeam(ctx, client, o.teamOwner(), o.TeamSlug)
+	team, err := issuefinder.LoadTeam(o.OwnersAliases, o.TeamAlias)
 	if err != nil {
 		return err
 	}
@@ -375,7 +367,7 @@ func dispatch(ctx context.Context, client *github.Client, o ingestOptions, now t
 			return err
 		}
 	}
-	team, err := issuefinder.FetchTeam(ctx, client, o.teamOwner(), o.TeamSlug)
+	team, err := issuefinder.LoadTeam(o.OwnersAliases, o.TeamAlias)
 	if err != nil {
 		return err
 	}

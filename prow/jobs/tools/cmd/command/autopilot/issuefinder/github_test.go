@@ -24,7 +24,7 @@ func newTestClient(t *testing.T, h http.Handler) *github.Client {
 	return client
 }
 
-func TestFetchIssuesAndTeam(t *testing.T) {
+func TestFetchIssues(t *testing.T) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/repos/o/r/issues", func(w http.ResponseWriter, r *http.Request) {
 		assert.Equal(t, http.MethodGet, r.Method)
@@ -40,10 +40,6 @@ func TestFetchIssuesAndTeam(t *testing.T) {
 		fmt.Fprint(w, `[{"user":{"login":"maintainer"},"body":"/autopilot wontfix sha256:0123456789abcdef"}]`)
 	})
 	// No handler for issue 29's comments: closed issues must not be asked for them.
-	mux.HandleFunc("/orgs/o/teams/t/members", func(w http.ResponseWriter, r *http.Request) {
-		assert.Equal(t, http.MethodGet, r.Method)
-		fmt.Fprint(w, `[{"login":"maintainer"}]`)
-	})
 	client := newTestClient(t, mux)
 
 	issues, err := FetchIssues(context.Background(), client, "o", "r")
@@ -58,10 +54,6 @@ func TestFetchIssuesAndTeam(t *testing.T) {
 	assert.False(t, issues[1].Open)
 	assert.Equal(t, "not_planned", issues[1].StateReason)
 	assert.Nil(t, issues[1].Comments)
-
-	team, err := FetchTeam(context.Background(), client, "o", "t")
-	require.NoError(t, err)
-	assert.Equal(t, map[string]bool{"maintainer": true}, team)
 }
 
 // paged serves page 1 with a Link header pointing at page 2, and page 2 without.
@@ -82,7 +74,7 @@ func paged(t *testing.T, page1, page2 string) http.HandlerFunc {
 	}
 }
 
-func TestFetchIssuesAndTeamPaginate(t *testing.T) {
+func TestFetchIssuesPaginate(t *testing.T) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/repos/o/r/issues", paged(t,
 		`[{"number":1,"state":"open","user":{"login":"b"}}]`,
@@ -93,7 +85,6 @@ func TestFetchIssuesAndTeamPaginate(t *testing.T) {
 	mux.HandleFunc("/repos/o/r/issues/2/comments", func(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprint(w, `[]`)
 	})
-	mux.HandleFunc("/orgs/o/teams/t/members", paged(t, `[{"login":"a"}]`, `[{"login":"b"}]`))
 	client := newTestClient(t, mux)
 
 	issues, err := FetchIssues(context.Background(), client, "o", "r")
@@ -102,10 +93,6 @@ func TestFetchIssuesAndTeamPaginate(t *testing.T) {
 	assert.Equal(t, 1, issues[0].Number)
 	assert.Equal(t, []Comment{{Author: "a", Body: "one"}, {Author: "b", Body: "two"}}, issues[0].Comments)
 	assert.Equal(t, 2, issues[1].Number)
-
-	team, err := FetchTeam(context.Background(), client, "o", "t")
-	require.NoError(t, err)
-	assert.Equal(t, map[string]bool{"a": true, "b": true}, team)
 }
 
 func TestFetchErrors(t *testing.T) {
@@ -113,8 +100,6 @@ func TestFetchErrors(t *testing.T) {
 		http.Error(w, "boom", http.StatusInternalServerError)
 	}))
 	_, err := FetchIssues(context.Background(), client, "o", "r")
-	assert.Error(t, err)
-	_, err = FetchTeam(context.Background(), client, "o", "t")
 	assert.Error(t, err)
 }
 
@@ -130,16 +115,4 @@ func TestFetchIssuesFailsWhenPagesShift(t *testing.T) {
 	_, err := FetchIssues(context.Background(), client, "o", "r")
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "#2")
-}
-
-func TestFetchTeamSkipsEmptyLogins(t *testing.T) {
-	mux := http.NewServeMux()
-	mux.HandleFunc("/orgs/o/teams/t/members", func(w http.ResponseWriter, r *http.Request) {
-		fmt.Fprint(w, `[{"login":""},{},{"login":"a"}]`)
-	})
-	client := newTestClient(t, mux)
-
-	team, err := FetchTeam(context.Background(), client, "o", "t")
-	require.NoError(t, err)
-	assert.Equal(t, map[string]bool{"a": true}, team)
 }

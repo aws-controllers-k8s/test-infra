@@ -75,14 +75,12 @@ func fakeGitHub(t *testing.T) *github.Client {
 			fmt.Fprint(w, `[]`)
 		})
 	}
-	mux.HandleFunc("/orgs/o/teams/ack-admin/members", func(w http.ResponseWriter, r *http.Request) {
-		fmt.Fprint(w, `[]`)
-	})
 	return newClient(t, mux)
 }
 
 func opts(dir string) ingestOptions {
-	return ingestOptions{Owner: "o", Repo: "ack-private", BotLogin: "ack-bot", TeamSlug: "ack-admin", LedgerDir: dir}
+	return ingestOptions{Owner: "o", Repo: "ack-private", BotLogin: "ack-bot", LedgerDir: dir,
+		OwnersAliases: filepath.Join("testdata", "OWNERS_ALIASES"), TeamAlias: "core"}
 }
 
 func TestIngestDryRunWritesNothing(t *testing.T) {
@@ -140,7 +138,6 @@ func TestIngestFailsWhenNoIssueIsTrusted(t *testing.T) {
 func TestIngestNoIssuesIsNotAnError(t *testing.T) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/repos/o/ack-private/issues", func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, `[]`) })
-	mux.HandleFunc("/orgs/o/teams/ack-admin/members", func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, `[]`) })
 	o := opts(t.TempDir())
 	o.DryRun = true
 	var out bytes.Buffer
@@ -215,11 +212,12 @@ func TestIngestRejectsMissingOptions(t *testing.T) {
 		t.Errorf("unexpected request %s", r.URL)
 	}))
 	for name, mutate := range map[string]func(*ingestOptions){
-		"bot-login":    func(o *ingestOptions) { o.BotLogin = "" },
-		"team-slug":    func(o *ingestOptions) { o.TeamSlug = " " },
-		"ledger-dir":   func(o *ingestOptions) { o.LedgerDir = "" },
-		"issues-owner": func(o *ingestOptions) { o.Owner = "" },
-		"issues-repo":  func(o *ingestOptions) { o.Repo = "" },
+		"bot-login":      func(o *ingestOptions) { o.BotLogin = "" },
+		"owners-aliases": func(o *ingestOptions) { o.OwnersAliases = "" },
+		"team-alias":     func(o *ingestOptions) { o.TeamAlias = " " },
+		"ledger-dir":     func(o *ingestOptions) { o.LedgerDir = "" },
+		"issues-owner":   func(o *ingestOptions) { o.Owner = "" },
+		"issues-repo":    func(o *ingestOptions) { o.Repo = "" },
 	} {
 		t.Run(name, func(t *testing.T) {
 			o := opts(t.TempDir())
@@ -233,7 +231,7 @@ func TestIngestRejectsMissingOptions(t *testing.T) {
 
 func TestIngestRequiresToken(t *testing.T) {
 	t.Setenv("GITHUB_TOKEN", "")
-	Command.SetArgs([]string{"ingest-issues", "--bot-login", "ack-bot", "--team-slug", "t", "--ledger-dir", t.TempDir()})
+	Command.SetArgs([]string{"ingest-issues", "--bot-login", "ack-bot", "--owners-aliases", "f", "--team-alias", "t", "--ledger-dir", t.TempDir()})
 	Command.SetOut(&bytes.Buffer{})
 	Command.SetErr(&bytes.Buffer{})
 	err := Command.Execute()
@@ -244,7 +242,7 @@ func TestIngestRequiresToken(t *testing.T) {
 func TestIngestCommandRejectsEmptyBotLogin(t *testing.T) {
 	// The flag is given, so MarkFlagRequired is satisfied; it is still empty.
 	t.Setenv("GITHUB_TOKEN", "unused")
-	Command.SetArgs([]string{"ingest-issues", "--bot-login", "", "--team-slug", "t", "--ledger-dir", t.TempDir()})
+	Command.SetArgs([]string{"ingest-issues", "--bot-login", "", "--owners-aliases", "f", "--team-alias", "t", "--ledger-dir", t.TempDir()})
 	Command.SetOut(&bytes.Buffer{})
 	Command.SetErr(&bytes.Buffer{})
 	err := Command.Execute()
@@ -368,50 +366,29 @@ func TestLintLedgerRequiresDir(t *testing.T) {
 	assert.NoError(t, run(empty))
 }
 
-// teamRecorder serves the fakeGitHub issues but answers the team request only
-// on teamPath, and records the paths of all team requests.
-func teamRecorder(t *testing.T, teamPath string, seen *[]string) *github.Client {
-	t.Helper()
+// The team comes from the aliases file: a GitHub that hides the org's teams, as
+// it does from an account outside the org, does not stop a run.
+func TestTeamIsNotReadFromGitHub(t *testing.T) {
 	mux := http.NewServeMux()
-	mux.HandleFunc("/repos/o/ack-private/issues", func(w http.ResponseWriter, r *http.Request) {
-		fmt.Fprint(w, `[]`)
-	})
-	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-		if strings.Contains(r.URL.Path, "/teams/") {
-			*seen = append(*seen, r.URL.Path)
-		}
-		if r.URL.Path == teamPath {
-			fmt.Fprint(w, `[]`)
-			return
-		}
+	mux.HandleFunc("/repos/o/ack-private/issues", func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, `[]`) })
+	mux.HandleFunc("/orgs/", func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("unexpected request %s", r.URL)
 		http.NotFound(w, r)
 	})
-	return newClient(t, mux)
-}
-
-func TestIngestTeamOwnerDefaultsToIssuesOwner(t *testing.T) {
-	var seen []string
 	o := opts(t.TempDir())
 	o.DryRun = true
-	require.NoError(t, ingest(context.Background(), teamRecorder(t, "/orgs/o/teams/ack-admin/members", &seen), o, now, &bytes.Buffer{}))
-	assert.Equal(t, []string{"/orgs/o/teams/ack-admin/members"}, seen)
+	require.NoError(t, ingest(context.Background(), newClient(t, mux), o, now, io.Discard))
+	require.NoError(t, dispatch(context.Background(), newClient(t, mux), o, tickTime, io.Discard))
 }
 
-func TestIngestUsesExplicitTeamOwnerForTeamRequest(t *testing.T) {
-	var seen []string
+func TestUnknownTeamAliasFailsBeforeAnyRequest(t *testing.T) {
+	client := newClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("unexpected request %s", r.URL)
+	}))
 	o := opts(t.TempDir())
-	o.DryRun = true
-	o.TeamOwner = "aws-controllers-k8s"
-	require.NoError(t, ingest(context.Background(),
-		teamRecorder(t, "/orgs/aws-controllers-k8s/teams/ack-admin/members", &seen), o, now, &bytes.Buffer{}))
-	// The issues owner "o" is never asked for the team.
-	assert.Equal(t, []string{"/orgs/aws-controllers-k8s/teams/ack-admin/members"}, seen)
-}
-
-func TestTeamOwnerFlagIsRegistered(t *testing.T) {
-	f := ingestCmd.Flags().Lookup("team-owner")
-	require.NotNil(t, f)
-	assert.Equal(t, "", f.DefValue)
+	o.DryRun, o.TeamAlias = true, "nope"
+	assert.ErrorContains(t, ingest(context.Background(), client, o, now, io.Discard), `alias "nope"`)
+	assert.ErrorContains(t, dispatch(context.Background(), client, o, tickTime, io.Discard), `alias "nope"`)
 }
 
 // copyPolicy puts the Phase 1 policy files into a ledger dir.
@@ -601,7 +578,7 @@ func TestDispatchAndPostStatusFlagsAreRequired(t *testing.T) {
 		cmd   *cobra.Command
 		flags []string
 	}{
-		{dispatchCmd, []string{"bot-login", "team-slug", "ledger-dir"}},
+		{dispatchCmd, []string{"bot-login", "owners-aliases", "team-alias", "ledger-dir"}},
 		{postStatusCmd, []string{"ledger-dir", "comment-login", "bot-login"}},
 	} {
 		for _, name := range c.flags {
@@ -610,7 +587,6 @@ func TestDispatchAndPostStatusFlagsAreRequired(t *testing.T) {
 			assert.Equal(t, []string{"true"}, f.Annotations[cobra.BashCompOneRequiredFlag], "%s --%s", c.cmd.Name(), name)
 		}
 	}
-	assert.NotNil(t, dispatchCmd.Flags().Lookup("team-owner"))
 	assert.NotNil(t, dispatchCmd.Flags().Lookup("dry-run"))
 }
 

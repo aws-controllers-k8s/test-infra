@@ -24,8 +24,10 @@
 # Optional overrides, for running against a sandbox repo (unset = production):
 #   AUTOPILOT_ISSUES_REPO   repo with the issues and the ledger (default ack-private)
 #   AUTOPILOT_BOT_LOGIN     account the issues are filed as (default ack-bot)
-#   AUTOPILOT_TEAM_OWNER    org that owns the team (default: <org>)
-#   AUTOPILOT_TEAM_SLUG     team whose members' commands count (default ack-admin)
+#   AUTOPILOT_OWNERS_ALIASES absolute path of the OWNERS_ALIASES file with the
+#                           team (default: the one in this test-infra checkout)
+#   AUTOPILOT_TEAM_ALIAS    alias in it whose members' commands count (default
+#                           core-ack-team)
 #   AUTOPILOT_COMMENT_LOGIN account the ledger token comments as; post-status
 #                           checks it (default ack-bot)
 #   AUTOPILOT_GIT_NAME      commit author name (default ack-bot)
@@ -67,8 +69,10 @@ LEDGER_DIR="$LEDGER_REPO/autopilot"
 BRANCH=main
 ISSUES_REPO="${AUTOPILOT_ISSUES_REPO:-ack-private}"
 BOT_LOGIN="${AUTOPILOT_BOT_LOGIN:-ack-bot}"
-TEAM_OWNER="${AUTOPILOT_TEAM_OWNER:-$OWNER}"
-TEAM_SLUG="${AUTOPILOT_TEAM_SLUG:-ack-admin}"
+# Absolute, because the script changes directory below. Not the ack-admin org
+# team: GitHub hides it from ack-bot, which is not a member of the org.
+OWNERS_ALIASES="${AUTOPILOT_OWNERS_ALIASES:-$(cd "$(dirname "$0")/.." && pwd)/OWNERS_ALIASES}"
+TEAM_ALIAS="${AUTOPILOT_TEAM_ALIAS:-core-ack-team}"
 COMMENT_LOGIN="${AUTOPILOT_COMMENT_LOGIN:-ack-bot}"
 GIT_NAME="${AUTOPILOT_GIT_NAME:-ack-bot}"
 GIT_EMAIL="${AUTOPILOT_GIT_EMAIL:-ack-bot@users.noreply.github.com}"
@@ -125,7 +129,7 @@ git config user.email "$GIT_EMAIL"
 dispatch() {
   "$BIN" autopilot dispatch \
     --issues-owner "$OWNER" --issues-repo "$ISSUES_REPO" \
-    --bot-login "$BOT_LOGIN" --team-owner "$TEAM_OWNER" --team-slug "$TEAM_SLUG" \
+    --bot-login "$BOT_LOGIN" --owners-aliases "$OWNERS_ALIASES" --team-alias "$TEAM_ALIAS" \
     --ledger-dir "$LEDGER_DIR" "$@"
 }
 
