@@ -42,8 +42,7 @@ func TestReadResultShowsTheTriageVerdict(t *testing.T) {
 	assert.Contains(t, out.String(), "triage verdict present; pass --work-item to check it\n")
 }
 
-// triageGitHub serves fakeGitHub's bot issue #27, a team holding
-// "maintainer", and comments (a JSON array) on #27. Comment POSTs are
+// triageGitHub serves fakeGitHub's bot issue #27 and comments (a JSON array) on #27. Comment POSTs are
 // appended to posted.
 func triageGitHub(t *testing.T, comments string, posted *[]string) *github.Client {
 	t.Helper()
@@ -62,9 +61,6 @@ func triageGitHub(t *testing.T, comments string, posted *[]string) *github.Clien
 			return
 		}
 		fmt.Fprint(w, comments)
-	})
-	mux.HandleFunc("/orgs/o/teams/ack-admin/members", func(w http.ResponseWriter, r *http.Request) {
-		fmt.Fprint(w, `[{"login":"maintainer"}]`)
 	})
 	// post-status checks the token's login before it writes.
 	mux.HandleFunc("/user", func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, `{"login":"ack-bot"}`) })

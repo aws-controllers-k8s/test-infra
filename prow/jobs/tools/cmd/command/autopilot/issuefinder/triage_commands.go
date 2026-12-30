@@ -69,7 +69,7 @@ func TriageCommands(cfg Config, issues []Issue) (cmds []TriageCommand, skipped [
 			continue
 		}
 		for _, c := range is.Comments {
-			if c.Author == "" || !cfg.Team[c.Author] ||
+			if !cfg.inTeam(c.Author) ||
 				strings.HasPrefix(c.Body, StatusMarker) || strings.HasPrefix(c.Body, TriageMarker) {
 				continue
 			}
