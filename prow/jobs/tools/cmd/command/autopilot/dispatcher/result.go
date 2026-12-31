@@ -55,6 +55,11 @@ var infraReasons = map[string]bool{
 	"FEEDBACK_COLLECTION_FAILED": true,
 	"PUSH_FAILED":                true,
 	"PR_CREATE_FAILED":           true,
+	// prow-job.sh: GET /user for the token's account, and the pre-push
+	// preflight failing to build or decide. PREFLIGHT_FAILED (the preflight
+	// blocked the commit) is the agent's work.
+	"IDENTITY_LOOKUP_FAILED": true,
+	"PREFLIGHT_UNAVAILABLE":  true,
 	// prow-job.sh and the harness: e2e setup (Docker, the test role, the
 	// test config) or an e2e run that timed out or could not start.
 	"E2E_SETUP_FAILED": true,

@@ -35,6 +35,9 @@
 #   AUTOPILOT_LEDGER_REPO   where to clone the ledger repo; must not exist
 #                           (default /tmp/ack-private)
 #   AUTOPILOT_BIN           the ack-build-tools binary (default /tmp/ack-build-tools)
+#   AUTOPILOT_AGENT_AUTHOR  login add-field and add-resource PRs are opened as:
+#                           the login of agent-github-pat-token (default ack-agent)
+#   AUTOPILOT_SDK_BUMP_AUTHOR login sdk-bump PRs are opened as (default ack-bot)
 #
 # Requires GITHUB_TOKEN (from the preset-github-secrets preset; a dry run reads
 # with it) and the ack-build-tools binary at AUTOPILOT_BIN. Run it from the
@@ -43,6 +46,12 @@
 # The launcher is policy/autopilot.yaml's; "prow" also needs
 # AUTOPILOT_LAUNCHER_ENABLED=true (the periodic sets "false"), and creates
 # ProwJobs as the pod's ServiceAccount. A dry run never starts or aborts one.
+#
+# The tick reads the PRs its items link to with GITHUB_TOKEN. It marks a
+# gated draft ready only with AUTOPILOT_PR_WRITE=true (the periodic sets "false")
+# and AUTOPILOT_PR_GITHUB_TOKEN; a dry run never does. It trusts a dod verdict
+# only with a valid signature from AUTOPILOT_DOD_PUBLIC_KEY (base64, the public
+# half of autopilot-dod-signing-key; empty trusts none, invalid stops the tick).
 #
 # POSIX sh only: the job image (golang alpine) has no bash.
 #
@@ -83,6 +92,8 @@ BOT_LOGIN="${AUTOPILOT_BOT_LOGIN:-ack-bot}"
 OWNERS_ALIASES="${AUTOPILOT_OWNERS_ALIASES:-$(cd "$(dirname "$0")/.." && pwd)/OWNERS_ALIASES}"
 TEAM_ALIAS="${AUTOPILOT_TEAM_ALIAS:-core-ack-team}"
 COMMENT_LOGIN="${AUTOPILOT_COMMENT_LOGIN:-ack-bot}"
+AGENT_AUTHOR="${AUTOPILOT_AGENT_AUTHOR:-ack-agent}"
+SDK_BUMP_AUTHOR="${AUTOPILOT_SDK_BUMP_AUTHOR:-ack-bot}"
 GIT_NAME="${AUTOPILOT_GIT_NAME:-ack-bot}"
 GIT_EMAIL="${AUTOPILOT_GIT_EMAIL:-ack-bot@users.noreply.github.com}"
 COMMENT="${AUTOPILOT_COMMENT:-false}"
@@ -139,7 +150,8 @@ dispatch() {
   "$BIN" autopilot dispatch \
     --issues-owner "$OWNER" --issues-repo "$ISSUES_REPO" \
     --bot-login "$BOT_LOGIN" --owners-aliases "$OWNERS_ALIASES" --team-alias "$TEAM_ALIAS" \
-    --ledger-dir "$LEDGER_DIR" --test-infra-dir "$TEST_INFRA_DIR" "$@"
+    --ledger-dir "$LEDGER_DIR" --test-infra-dir "$TEST_INFRA_DIR" \
+    --agent-author "$AGENT_AUTHOR" --sdk-bump-author "$SDK_BUMP_AUTHOR" "$@"
 }
 
 post_status() {

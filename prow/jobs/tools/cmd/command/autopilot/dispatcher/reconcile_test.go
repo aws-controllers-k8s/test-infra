@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"math"
 	"os"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -67,9 +68,11 @@ func last(w *ledger.WorkItem) ledger.Transition { return w.History[len(w.History
 func TestReconcilePROpened(t *testing.T) {
 	w, problems := runWith(t, 1, 3, finished("pr_opened", "", "https://github.com/aws-controllers-k8s/s3-controller/pull/240"))
 	assert.Empty(t, problems)
-	assert.Equal(t, ledger.HumanReview, w.State)
+	// RUNNING -> GATING. The claim stays until gate reads the
+	// verdict; gate, not reconcile, moves the item on.
+	assert.Equal(t, ledger.Gating, w.State)
 	assert.Equal(t, "https://github.com/aws-controllers-k8s/s3-controller/pull/240", w.Links.PR)
-	assert.Nil(t, w.Claim)
+	require.NotNil(t, w.Claim)
 	assert.Nil(t, w.Verdict)
 	assert.Equal(t, "PR_OPENED", last(w).Reason)
 }
@@ -110,12 +113,64 @@ func TestReconcileUnknownOutcomeKeptVerbatim(t *testing.T) {
 	assert.Equal(t, &ledger.Verdict{Outcome: "needs_human", Reason: `UNKNOWN_VERDICT "wont_fix:bogus"`}, w.Verdict)
 }
 
-// pr_updated is a valid run outcome (address-feedback) but not a work-item
-// verdict, so the Dispatcher escalates it verbatim rather than accept it.
-func TestReconcilePRUpdatedEscalates(t *testing.T) {
+// TestReconcilePRUpdatedGates: a run that updated its open PR is
+// gated like a new one, for sdk-bump and for an LLM lane (its rule only
+// covers decisions, not PRs).
+func TestReconcilePRUpdatedGates(t *testing.T) {
 	w, _ := runWith(t, 1, 3, finished("pr_updated", "", "https://github.com/aws-controllers-k8s/s3-controller/pull/1"))
+	assert.Equal(t, ledger.Gating, w.State)
+	assert.Equal(t, "PR_UPDATED", last(w).Reason)
+
+	field := running(item(fieldKey, "config-only", ledger.Queued), "2026-11-12T08:30:00Z", 2, 3)
+	field.Links.PR = s3PR
+	f := &fakeLauncher{statuses: map[string]Status{field.Claim.LaunchID: *finished("pr_updated", "", s3PR)}}
+	items := ledgerOf(field)
+	assert.Empty(t, reconcile(context.Background(), items, f, testPolicy(t).Budgets, now))
+	assert.Equal(t, ledger.Gating, field.State)
+	assert.Equal(t, "PR_UPDATED", last(field).Reason)
+	assertLints(t, items)
+}
+
+// TestReconcileKnowsEveryResultOutcome (#1229 reply): every outcome
+// result.py's OUTCOMES allows reaches a decided state in apply, never
+// UNKNOWN_VERDICT, for both the sdk-bump and the add-field lane.
+func TestReconcileKnowsEveryResultOutcome(t *testing.T) {
+	src, err := os.ReadFile("../../../../../../agent-workflows/agents/workflows/result.py")
+	require.NoError(t, err)
+	block := regexp.MustCompile(`(?s)\nOUTCOMES = frozenset\(\{(.*?)\}\)`).FindSubmatch(src)
+	require.NotNil(t, block, "OUTCOMES in result.py")
+	outcomes := regexp.MustCompile(`"([a-z_:]+)"`).FindAllSubmatch(block[1], -1)
+	require.NotEmpty(t, outcomes)
+	for _, m := range outcomes {
+		outcome := string(m[1])
+		for _, key := range []string{bumpKey, fieldKey} {
+			class := "SDK-bump"
+			if key == fieldKey {
+				class = "config-only"
+			}
+			w := running(item(key, class, ledger.Queued), "2026-11-12T08:30:00Z", 1, 3)
+			apply(w, RunResult{Outcome: outcome, PR: s3PR}, testPolicy(t).Budgets, now)
+			assert.NotEqual(t, "UNKNOWN_VERDICT", last(w).Reason, "%s from %s", outcome, class)
+			assert.NotEqual(t, ledger.Running, w.State, "%s from %s", outcome, class)
+		}
+	}
+}
+
+func TestReconcileSDKBumpGateEnvGates(t *testing.T) {
+	// sdk-bump's in-process gate hit an environment failure after opening
+	// its PR: gate retries it with a dod job, no attempt charged.
+	w, _ := runWith(t, 1, 3, finishedAs(JobFailed, "failed", "GATE_ENV", "https://github.com/aws-controllers-k8s/s3-controller/pull/1"))
+	assert.Equal(t, ledger.Gating, w.State)
+	assert.Equal(t, 1, w.Attempts.Runs)
+}
+
+func TestReconcileRefusesAnotherPR(t *testing.T) {
+	w := running(item(bumpKey, "SDK-bump", ledger.Queued), "2026-11-12T08:30:00Z", 1, 3)
+	w.Links.PR = "https://github.com/aws-controllers-k8s/s3-controller/pull/1"
+	f := &fakeLauncher{statuses: map[string]Status{w.Claim.LaunchID: *finished("pr_opened", "", "https://github.com/aws-controllers-k8s/s3-controller/pull/2")}}
+	reconcile(context.Background(), ledgerOf(w), f, testPolicy(t).Budgets, now)
 	assert.Equal(t, ledger.Escalated, w.State)
-	assert.Equal(t, &ledger.Verdict{Outcome: "needs_human", Reason: `UNKNOWN_VERDICT "pr_updated"`}, w.Verdict)
+	assert.Equal(t, "INVALID_PR_LINK", w.Verdict.Reason)
 }
 
 func TestReconcileFailedRequeuesThenEscalates(t *testing.T) {
@@ -258,14 +313,18 @@ func TestReconcileEmptyRepoRejectsPR(t *testing.T) {
 	assert.Equal(t, "INVALID_PR_LINK", w.Verdict.Reason)
 }
 
-func TestReconcileOtherActiveStates(t *testing.T) {
+func TestReconcileLeavesGatingToGate(t *testing.T) {
+	// GATING and RETRY_ENV claims are gate's; reconcile never reads
+	// them, even when the claimed job finished or is overdue.
 	for _, s := range []ledger.State{ledger.Gating, ledger.RetryEnv} {
-		w := running(item(bumpKey, "SDK-bump", ledger.Queued), "2026-11-12T08:30:00Z", 1, 3)
+		w := running(early(item(bumpKey, "SDK-bump", ledger.Queued)), "2026-11-12T00:30:00Z", 1, 3)
 		w.State = s
+		w.History = append(w.History, ledger.Transition{TS: t0, To: s, By: actor})
 		f := &fakeLauncher{statuses: map[string]Status{w.Claim.LaunchID: *finished("completed_no_change", "", "")}}
 		items := ledgerOf(w)
-		reconcile(context.Background(), items, f, testPolicy(t).Budgets, now)
-		assert.Equal(t, ledger.Done, w.State, s)
+		reconcile(context.Background(), items, f, testPolicy(t).Budgets, now.Add(24*time.Hour))
+		assert.Equal(t, s, w.State)
+		assert.NotNil(t, w.Claim)
 		assertLints(t, items)
 	}
 }
@@ -456,7 +515,7 @@ func TestReconcileGoldenResults(t *testing.T) {
 
 func TestApplySDKBumpOutcomes(t *testing.T) {
 	for outcome, want := range map[string]ledger.State{
-		"pr_opened":           ledger.HumanReview,
+		"pr_opened":           ledger.Gating,
 		"completed_no_change": ledger.Done,
 		"needs_human":         ledger.Escalated,
 	} {
@@ -501,7 +560,7 @@ func TestReconcileCrossChecksTheJobState(t *testing.T) {
 		state  ledger.State
 		reason string
 	}{
-		"succeeded, pr_opened":       {finishedAs(JobSucceeded, "pr_opened", "", pr), ledger.HumanReview, "PR_OPENED"},
+		"succeeded, pr_opened":       {finishedAs(JobSucceeded, "pr_opened", "", pr), ledger.Gating, "PR_OPENED"},
 		"succeeded, no change":       {finishedAs(JobSucceeded, "completed_no_change", "NEWER_BUMP_OPEN", ""), ledger.Done, "NEWER_BUMP_OPEN"},
 		"failed, failed":             {finishedAs(JobFailed, "failed", "BUILD_FAILED", ""), ledger.Queued, "RETRY BUILD_FAILED"},
 		"failed, needs_human":        {finishedAs(JobFailed, "needs_human", "GATE_FAILED", ""), ledger.Escalated, "GATE_FAILED"},
@@ -520,7 +579,11 @@ func TestReconcileCrossChecksTheJobState(t *testing.T) {
 			assert.Empty(t, problems)
 			assert.Equal(t, tc.state, w.State)
 			assert.Equal(t, tc.reason, last(w).Reason)
-			assert.Nil(t, w.Claim)
+			if tc.state == ledger.Gating {
+				assert.NotNil(t, w.Claim, "gate reads the verdict of the claimed run")
+			} else {
+				assert.Nil(t, w.Claim)
+			}
 			if tc.reason == "RETRY RESULT_STATE_MISMATCH" {
 				assert.Empty(t, w.Links.PR, "a mismatched file never reaches the ledger")
 				assert.Nil(t, w.Usage)
@@ -631,4 +694,44 @@ func TestReconcileKeepsOverdueRunWhenAbortFails(t *testing.T) {
 	assert.Contains(t, problems[0], "forbidden")
 	assert.Equal(t, ledger.Running, w.State, "retried next tick")
 	assert.NotNil(t, w.Claim)
+}
+
+// TestReconcileNoChangeWithAnOpenPR: a rerun of an item whose
+// PR is still open that finds nothing to change escalates, so a person
+// closes the redundant PR. sdk-bump's NEWER_BUMP_OPEN is done: the shared
+// branch's PR holds the newer bump.
+func TestReconcileNoChangeWithAnOpenPR(t *testing.T) {
+	for name, tc := range map[string]struct {
+		key, class, reason, pr string
+		state                  ledger.State
+		want                   string
+	}{
+		"bump, no diff":          {bumpKey, "SDK-bump", "NO_DIFF", s3PR, ledger.Escalated, "NO_CHANGE_PR_OPEN"},
+		"bump, newer bump open":  {bumpKey, "SDK-bump", "NEWER_BUMP_OPEN", s3PR, ledger.Done, "NEWER_BUMP_OPEN"},
+		"field, no diff":         {fieldKey, "config-only", "NO_DIFF", s3PR, ledger.Escalated, "NO_CHANGE_PR_OPEN"},
+		"field, newer bump open": {fieldKey, "config-only", "NEWER_BUMP_OPEN", s3PR, ledger.Escalated, "NO_CHANGE_PR_OPEN"},
+		"no PR yet":              {bumpKey, "SDK-bump", "NO_DIFF", "", ledger.Done, "NO_DIFF"},
+		// An LLM lane's no-change outcome escalates anyway; with a PR open,
+		// the reason says to close it.
+		"field, needs human": {fieldKey, "config-only", "NO_CODE_CHANGE", s3PR, ledger.Escalated, "NO_CHANGE_PR_OPEN"},
+		"field, no PR yet":   {fieldKey, "config-only", "NO_CODE_CHANGE", "", ledger.Escalated, "NO_CODE_CHANGE"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := running(item(tc.key, tc.class, ledger.Queued), "2026-11-12T08:30:00Z", 2, 3)
+			w.Links.PR = tc.pr
+			outcome, job := "completed_no_change", JobSucceeded
+			if tc.reason == "NO_CODE_CHANGE" {
+				outcome, job = "needs_human", JobFailed
+			}
+			f := &fakeLauncher{statuses: map[string]Status{
+				w.Claim.LaunchID: *finishedAs(job, outcome, tc.reason, s3PR)}}
+			items := ledgerOf(w)
+			assert.Empty(t, reconcile(context.Background(), items, f, testPolicy(t).Budgets, now))
+			assert.Equal(t, tc.state, w.State)
+			assert.Equal(t, tc.want, last(w).Reason)
+			assert.Equal(t, tc.want, w.Verdict.Reason)
+			assert.Nil(t, w.Claim)
+			assertLints(t, items)
+		})
+	}
 }

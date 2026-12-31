@@ -41,6 +41,13 @@ func item(key, class string, state ledger.State) *ledger.WorkItem {
 	}
 }
 
+// early dates w's first history entry before the earliest time these tests
+// run it at, so the ledger's timestamp order holds.
+func early(w *ledger.WorkItem) *ledger.WorkItem {
+	w.History[0].TS = "2026-11-12T00:00:00Z"
+	return w
+}
+
 // serverDefaultDep is a BLOCKED needs-config item with the server-default
 // mark that depends on bump.
 func serverDefaultDep(key, bump string) *ledger.WorkItem {
