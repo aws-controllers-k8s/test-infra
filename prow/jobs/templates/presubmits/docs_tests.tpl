@@ -5,10 +5,10 @@
 {{- end }}
     decorate: true
     optional: false
-    always_run: true
+    run_if_changed: "^(website/|Makefile$)"
     annotations:
       # karpenter.sh/do-not-evict is deprecated: https://github.com/aws/karpenter-provider-aws/issues/5394
-    karpenter.sh/do-not-disrupt: "true"
+      karpenter.sh/do-not-disrupt: "true"
     spec:
       serviceAccountName: pre-submit-service-account
       containers:
@@ -16,8 +16,8 @@
         resources:
           limits:
             cpu: 2
-            memory: "8Gi"
+            memory: "4Gi"
           requests:
             cpu: 1
-            memory: "8Gi"
+            memory: "4Gi"
         command: ["make", "build"]
