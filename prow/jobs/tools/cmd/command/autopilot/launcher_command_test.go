@@ -78,6 +78,9 @@ func usePolicy(t *testing.T, dir, launcher string) {
 	require.NoError(t, os.WriteFile(p, []byte(strings.Replace(string(b), "launcher: shadow", "launcher: "+launcher, 1)), 0o644))
 }
 
+// TestDispatchProwLauncherOffLaunchesNothing: a policy that names the prow
+// launcher in a job that has not enabled it launches nothing, and fails the
+// dry run too, so RunSucceeded is 0.
 func TestDispatchProwLauncherOffLaunchesNothing(t *testing.T) {
 	saved := getenv
 	t.Cleanup(func() { getenv = saved })
@@ -88,7 +91,8 @@ func TestDispatchProwLauncherOffLaunchesNothing(t *testing.T) {
 	o := opts(dir)
 	o.DryRun = true
 	var out strings.Builder
-	require.NoError(t, dispatch(context.Background(), fakeGitHub(t), o, tickTime, &out))
+	err := dispatch(context.Background(), fakeGitHub(t), o, tickTime, &out)
+	require.ErrorContains(t, err, `AUTOPILOT_LAUNCHER_ENABLED is not "true"`)
 	assert.Contains(t, out.String(), `problem policy: policy names launcher "prow" but AUTOPILOT_LAUNCHER_ENABLED is not "true" in this job; nothing reconciled or launched`)
 	assert.NotContains(t, out.String(), "\nlaunch ")
 }
