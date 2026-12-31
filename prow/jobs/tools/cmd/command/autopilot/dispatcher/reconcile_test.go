@@ -448,7 +448,10 @@ func TestReconcileGoldenResults(t *testing.T) {
 	assert.ErrorContains(t, err, "work item")
 	r, err := ParseResultAny(data)
 	require.NoError(t, err)
-	assert.Equal(t, RunResult{Outcome: OutcomeNoChange, Reason: "NO_CODE_CHANGE"}, r)
+	assert.Equal(t, RunResult{
+		Outcome: OutcomeNoChange, Reason: "NO_CODE_CHANGE",
+		Workflow: "add-field", ProwJobID: "b2f1c3d4-0000-4000-8000-000000000001",
+	}, r)
 }
 
 func TestApplySDKBumpOutcomes(t *testing.T) {
@@ -469,16 +472,163 @@ func TestApplySDKBumpOutcomes(t *testing.T) {
 
 func TestApplySDKBumpFailures(t *testing.T) {
 	at := time.Date(2026, 11, 16, 0, 0, 0, 0, time.UTC)
-	// The gate's environment failing backs off; a regeneration failure is
-	// the bump's own work and is retried at once.
-	w := running(item("sdk-bump|s3|*|service/s3/v1.97.3", "SDK-bump", ledger.Queued), t0, 1, 3)
-	apply(w, RunResult{Outcome: OutcomeFailed, Reason: "GATE_ENV"}, testPolicy(t).Budgets, at)
-	assert.Equal(t, ledger.Queued, w.State)
-	assert.Equal(t, "2026-11-16T01:00:00Z", w.NotBefore)
+	// The gate's or the regeneration's environment failing backs off; a
+	// moved branch is the bump's own failure and is retried at once.
+	for _, reason := range []string{"GATE_ENV", "REGEN_ENV_FAILED"} {
+		w := running(item("sdk-bump|s3|*|service/s3/v1.97.3", "SDK-bump", ledger.Queued), t0, 1, 3)
+		apply(w, RunResult{Outcome: OutcomeFailed, Reason: reason}, testPolicy(t).Budgets, at)
+		assert.Equal(t, ledger.Queued, w.State, reason)
+		assert.Equal(t, "2026-11-16T01:00:00Z", w.NotBefore, reason)
+	}
 
-	w = running(item("sdk-bump|s3|*|service/s3/v1.97.3", "SDK-bump", ledger.Queued), t0, 1, 3)
-	apply(w, RunResult{Outcome: OutcomeFailed, Reason: "BUILD_CONTROLLER_FAILED"}, testPolicy(t).Budgets, at)
+	w := running(item("sdk-bump|s3|*|service/s3/v1.97.3", "SDK-bump", ledger.Queued), t0, 1, 3)
+	apply(w, RunResult{Outcome: OutcomeFailed, Reason: "BRANCH_MOVED"}, testPolicy(t).Budgets, at)
 	assert.Equal(t, ledger.Queued, w.State)
 	assert.Equal(t, "", w.NotBefore)
-	assert.Equal(t, "RETRY BUILD_CONTROLLER_FAILED", last(w).Reason)
+	assert.Equal(t, "RETRY BRANCH_MOVED", last(w).Reason)
+}
+
+func finishedAs(job JobState, outcome, reason, pr string) *Status {
+	st := finished(outcome, reason, pr)
+	st.Job = job
+	return st
+}
+
+func TestReconcileCrossChecksTheJobState(t *testing.T) {
+	pr := "https://github.com/aws-controllers-k8s/s3-controller/pull/240"
+	for name, tc := range map[string]struct {
+		st     *Status
+		state  ledger.State
+		reason string
+	}{
+		"succeeded, pr_opened":       {finishedAs(JobSucceeded, "pr_opened", "", pr), ledger.HumanReview, "PR_OPENED"},
+		"succeeded, no change":       {finishedAs(JobSucceeded, "completed_no_change", "NEWER_BUMP_OPEN", ""), ledger.Done, "NEWER_BUMP_OPEN"},
+		"failed, failed":             {finishedAs(JobFailed, "failed", "BUILD_FAILED", ""), ledger.Queued, "RETRY BUILD_FAILED"},
+		"failed, needs_human":        {finishedAs(JobFailed, "needs_human", "GATE_FAILED", ""), ledger.Escalated, "GATE_FAILED"},
+		"failed job says pr_opened":  {finishedAs(JobFailed, "pr_opened", "", pr), ledger.Queued, "RETRY RESULT_STATE_MISMATCH"},
+		"failed job says no change":  {finishedAs(JobFailed, "completed_no_change", "", ""), ledger.Queued, "RETRY RESULT_STATE_MISMATCH"},
+		"succeeded job says failed":  {finishedAs(JobSucceeded, "failed", "X", ""), ledger.Queued, "RETRY RESULT_STATE_MISMATCH"},
+		"succeeded job says wontfix": {finishedAs(JobSucceeded, "wont_fix:not_real", "", ""), ledger.Queued, "RETRY RESULT_STATE_MISMATCH"},
+		"aborted by someone":         {&Status{Phase: PhaseFinished, Job: JobAborted}, ledger.Escalated, "RUN_ABORTED"},
+		"aborted ignores the file":   {finishedAs(JobAborted, "pr_opened", "", pr), ledger.Escalated, "RUN_ABORTED"},
+		"errored":                    {&Status{Phase: PhaseFinished, Job: JobErrored}, ledger.Queued, "RETRY INFRA_JOB_ERROR"},
+		"no file":                    {&Status{Phase: PhaseFinished, Job: JobSucceeded, Problem: "RESULT_MISSING"}, ledger.Queued, "RETRY RESULT_MISSING"},
+		"bad problem token":          {&Status{Phase: PhaseFinished, Job: JobFailed, Problem: "not a token"}, ledger.Queued, "RETRY INVALID_REASON"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w, problems := runWith(t, 1, 3, tc.st)
+			assert.Empty(t, problems)
+			assert.Equal(t, tc.state, w.State)
+			assert.Equal(t, tc.reason, last(w).Reason)
+			assert.Nil(t, w.Claim)
+			if tc.reason == "RETRY RESULT_STATE_MISMATCH" {
+				assert.Empty(t, w.Links.PR, "a mismatched file never reaches the ledger")
+				assert.Nil(t, w.Usage)
+			}
+		})
+	}
+}
+
+// TestReconcileLLMDecisionsEscalate: an add-field run may not close its
+// finding (DONE, WONT_FIX) or be retried when it asks for a human. Every such
+// outcome goes to ESCALATED with the run's words in the verdict, whatever the
+// exit code. failed still retries.
+func TestReconcileLLMDecisionsEscalate(t *testing.T) {
+	for name, tc := range map[string]struct {
+		st     *Status
+		state  ledger.State
+		reason string
+	}{
+		"no change (older image)":        {finishedAs(JobSucceeded, "completed_no_change", "NO_CODE_CHANGE", ""), ledger.Escalated, "NO_CODE_CHANGE"},
+		"no change, no job state":        {finished("completed_no_change", "", ""), ledger.Escalated, "COMPLETED_NO_CHANGE"},
+		"needs_human NO_CODE_CHANGE":     {finishedAs(JobFailed, "needs_human", "NO_CODE_CHANGE", ""), ledger.Escalated, "NO_CODE_CHANGE"},
+		"needs_human, job succeeded":     {finishedAs(JobSucceeded, "needs_human", "NO_CODE_CHANGE", ""), ledger.Escalated, "NO_CODE_CHANGE"},
+		"wont_fix, job succeeded":        {finishedAs(JobSucceeded, "wont_fix:not_real", "", ""), ledger.Escalated, "WONT_FIX_NOT_REAL"},
+		"wont_fix, job failed":           {finishedAs(JobFailed, "wont_fix:aws_api_blocker", "NO_API", ""), ledger.Escalated, "NO_API"},
+		"wont_fix, no job state":         {finished("wont_fix:product_decision", "", ""), ledger.Escalated, "WONT_FIX_PRODUCT_DECISION"},
+		"failed still retries":           {finishedAs(JobFailed, "failed", "REVIEW_REJECTED", ""), ledger.Queued, "RETRY REVIEW_REJECTED"},
+		"failed job says no change":      {finishedAs(JobFailed, "completed_no_change", "", ""), ledger.Escalated, "COMPLETED_NO_CHANGE"},
+		"succeeded job says failed":      {finishedAs(JobSucceeded, "failed", "X", ""), ledger.Queued, "RETRY RESULT_STATE_MISMATCH"},
+		"unknown wont_fix stays unknown": {finishedAs(JobSucceeded, "wont_fix:bogus", "", ""), ledger.Queued, "RETRY RESULT_STATE_MISMATCH"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := running(item(fieldKey, "config-only", ledger.Queued), "2026-11-12T08:30:00Z", 1, 3)
+			require.Equal(t, "add-field", w.Claim.Workflow)
+			st := *tc.st
+			res := *st.Result
+			res.Tokens = 100
+			st.Result = &res
+			f := &fakeLauncher{statuses: map[string]Status{w.Claim.LaunchID: st}}
+			items := ledgerOf(w)
+			assert.Empty(t, reconcile(context.Background(), items, f, testPolicy(t).Budgets, now))
+			assertLints(t, items)
+			assert.Equal(t, tc.state, w.State)
+			assert.Equal(t, tc.reason, last(w).Reason)
+			assert.Nil(t, w.Claim)
+			assert.Equal(t, 1, w.Attempts.Runs)
+			if tc.state == ledger.Escalated {
+				assert.Equal(t, &ledger.Verdict{Outcome: res.Outcome, Reason: tc.reason}, w.Verdict)
+				if consistent(st.Job, res.Outcome) {
+					assert.Equal(t, int64(100), w.Usage.Tokens)
+				} else {
+					assert.Nil(t, w.Usage, "a mismatched file adds no usage")
+				}
+			}
+		})
+	}
+}
+
+// TestReconcileRoutesStatusProblems: a job Prow could not run, or one whose
+// pod left no file, backs off (now is 09:00, so run 2 waits until 10:00); a
+// file the run wrote but reconcile cannot use is retried at once; a schema
+// this Dispatcher cannot read escalates.
+func TestReconcileRoutesStatusProblems(t *testing.T) {
+	for name, tc := range map[string]struct {
+		st        *Status
+		state     ledger.State
+		reason    string
+		notBefore string
+	}{
+		"job errored":      {&Status{Phase: PhaseFinished, Job: JobErrored}, ledger.Queued, "RETRY INFRA_JOB_ERROR", "2026-11-12T10:00:00Z"},
+		"no problem given": {&Status{Phase: PhaseFinished, Job: JobFailed}, ledger.Queued, "RETRY INFRA_NO_VERDICT", "2026-11-12T10:00:00Z"},
+		"unlocatable":      {&Status{Phase: PhaseFinished, Job: JobSucceeded, Problem: ProblemResultUnlocatable}, ledger.Queued, "RETRY RESULT_UNLOCATABLE", "2026-11-12T10:00:00Z"},
+		"missing":          {&Status{Phase: PhaseFinished, Job: JobFailed, Problem: ProblemResultMissing}, ledger.Queued, "RETRY RESULT_MISSING", "2026-11-12T10:00:00Z"},
+		"invalid":          {&Status{Phase: PhaseFinished, Job: JobSucceeded, Problem: ProblemResultInvalid}, ledger.Queued, "RETRY RESULT_INVALID", ""},
+		"too large":        {&Status{Phase: PhaseFinished, Job: JobSucceeded, Problem: ProblemResultTooLarge}, ledger.Queued, "RETRY RESULT_TOO_LARGE", ""},
+		"other job":        {&Status{Phase: PhaseFinished, Job: JobSucceeded, Problem: ProblemResultForOtherJob}, ledger.Queued, "RETRY RESULT_FOR_OTHER_JOB", ""},
+		"other workflow":   {&Status{Phase: PhaseFinished, Job: JobFailed, Problem: ProblemResultForOtherWorkflow}, ledger.Queued, "RETRY RESULT_FOR_OTHER_WORKFLOW", ""},
+		"schema":           {&Status{Phase: PhaseFinished, Job: JobSucceeded, Problem: ProblemResultSchema}, ledger.Escalated, "RESULT_SCHEMA_UNSUPPORTED", ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w, problems := runWith(t, 1, 3, tc.st)
+			assert.Empty(t, problems)
+			assert.Equal(t, tc.state, w.State)
+			assert.Equal(t, tc.reason, last(w).Reason)
+			assert.Equal(t, tc.notBefore, w.NotBefore)
+			if tc.state == ledger.Escalated {
+				assert.Equal(t, &ledger.Verdict{Outcome: OutcomeNeedsHuman, Reason: "RESULT_SCHEMA_UNSUPPORTED"}, w.Verdict)
+			}
+		})
+	}
+}
+
+func TestReconcileAbortsLiveOverdueRuns(t *testing.T) {
+	w := running(item(bumpKey, "SDK-bump", ledger.Queued), "2026-11-12T02:00:00Z", 1, 3)
+	f := &fakeLauncher{statuses: map[string]Status{w.Claim.LaunchID: {Phase: PhaseRunning}}}
+	id := w.Claim.LaunchID
+	problems := reconcile(context.Background(), ledgerOf(w), f, testPolicy(t).Budgets, now.Add(2*time.Hour))
+	assert.Empty(t, problems)
+	assert.Equal(t, []string{id}, f.aborted)
+	assert.Equal(t, ledger.Escalated, w.State)
+	assert.Equal(t, "RUN_OVERDUE", last(w).Reason)
+}
+
+func TestReconcileKeepsOverdueRunWhenAbortFails(t *testing.T) {
+	w := running(item(bumpKey, "SDK-bump", ledger.Queued), "2026-11-12T02:00:00Z", 1, 3)
+	f := &fakeLauncher{statuses: map[string]Status{w.Claim.LaunchID: {Phase: PhaseRunning}}, abortErr: errors.New("forbidden")}
+	problems := reconcile(context.Background(), ledgerOf(w), f, testPolicy(t).Budgets, now.Add(2*time.Hour))
+	require.Len(t, problems, 1)
+	assert.Contains(t, problems[0], "forbidden")
+	assert.Equal(t, ledger.Running, w.State, "retried next tick")
+	assert.NotNil(t, w.Claim)
 }

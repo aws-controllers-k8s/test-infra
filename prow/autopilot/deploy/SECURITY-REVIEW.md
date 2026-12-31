@@ -1,0 +1,256 @@
+# ACK Autopilot Dispatcher: builder-security review checklist
+
+The real launcher lets the `autopilot-dispatch` periodic create ProwJobs. This
+is the checklist the builder-security review signs off before it goes live
+(owner decisions 2026-11-13 and 2026-11-16). Until every
+box in "Going live" is ticked, `AUTOPILOT_LAUNCHER_ENABLED` stays `"false"` in
+`prow/jobs/templates/periodics/autopilot-dispatch.tpl`, `policy/autopilot.yaml`
+says `launcher: shadow`, and nothing in this directory is applied.
+
+Nothing in this directory is deployed by Argo CD or Flux
+(`argocd/applications/values.yaml` has no path under `prow/autopilot`;
+`prowlaunch.TestNothingDeploysThisDirectory` checks it). A human applies it.
+
+## What changes
+
+| Before | After (live) |
+|---|---|
+| The Dispatcher logs the runs it would start (shadow launcher) | It creates ProwJobs in `prow`: `agent-workflow-add-field` (config-only lane, at most 2 at once) and `autopilot-sdk-bump` (SDK-bump lane and `--mode refresh`) |
+| Runs as `periodic-service-account` | Runs as `autopilot-dispatcher` (test-pods) with the Role in `rbac.yaml` and the AWS role in `pod-identity.yaml` |
+| No cluster API calls | `create`, `get`, `list`, `patch` on `prowjobs` in `prow` |
+| No result reads | One S3 GET per finished run: `logs/<job>/<build id>/artifacts/agent-result.json`, at most 64 KiB; `s3:ListBucket` only under the two jobs' `logs/<job>/` prefixes, so a missing result is a 404 and a 403 is an error (a wrong role or bucket never reads as "the run wrote nothing") |
+
+No listener is opened anywhere: the Dispatcher is a client of the Kubernetes
+API (pod ServiceAccount token, cluster CA, no proxy) and of S3 (SigV4 with the
+pod's Pod Identity credentials). There is no new endpoint, port, Service or
+Ingress, and no new public storage.
+
+## Identities and credentials
+
+| Credential | Where it lives | Who can read it | Lifetime |
+|---|---|---|---|
+| `autopilot-dispatcher` ServiceAccount token | projected into every container of the Dispatcher pod (test container, clonerefs, initupload, sidecar) | code running in that pod | bound token, rotated by the kubelet (about 1 h); the client re-reads it on every request |
+| Pod Identity credentials of `<stack>-autopilot-dispatcher-role` | EKS Pod Identity agent, per pod | code running in that pod | short-lived STS credentials |
+| ack-bot PAT (`ack/prow/github-pat-token`) | `prow-secrets` CSI mount, as today through `preset-github-secrets` | code running in that pod | long-lived (the `ack-autopilot` App replaces it before the Dispatcher writes the ledger) |
+
+Code in the Dispatcher pod is test-infra `main`, built in the pod at every tick
+(`go build -mod=mod`): whoever can merge to test-infra `main`, or publish a Go
+module version that test-infra resolves, controls these credentials. That is
+the same trust as every other test-infra periodic. Keep the dependency set
+small: the launcher uses no client-go, no sigs.k8s.io/prow and no new AWS SDK
+module (only the core module's SigV4 signer and `config`, already required).
+
+## What the token can do
+
+RBAC (`rbac.yaml`): `create`, `get`, `list`, `patch` on `prowjobs` in `prow`.
+No `update`, `delete`, `deletecollection`, `watch`; nothing else in any
+namespace; no ClusterRole.
+
+- **Why `patch`.** Abort sets `status.state=aborted` (Prow's plank then deletes
+  the pod: `syncAbortedJob`, sigs.k8s.io/prow v20260908 `pkg/plank/reconciler.go`).
+  The ProwJob CRD has `subresources: {}` (no status subresource,
+  `flux/prow/crds/prowjob_customresourcedefinition.yaml`), so this is a patch
+  of the object. The 2026-11-13 decision listed `create/get/list/watch`; the launcher
+  replaces `watch` (never used: each tick polls) with `patch`.
+- **What RBAC cannot stop.** A ProwJob is a pod spec Prow runs with its own
+  identity. With `create` alone, the token could start any image, as any
+  ServiceAccount, with any secret in `test-pods` (including the ack-bot PAT and
+  the postsubmit role's ECR publish rights), or privileged pods on the build
+  cluster. With `patch` it could rewrite any job's spec. agent-plugin's
+  ClusterRole has the same reach today (`create/get/list/watch/update/patch`
+  on `prowjobs`, cluster-wide).
+- **What closes it: `admission-policy.yaml`.** A ValidatingAdmissionPolicy that
+  matches only this ServiceAccount's requests (`failurePolicy: Fail`,
+  `Deny`). CREATE: only the two allowlisted job names, named by a launch id,
+  labelled `ack-autopilot/managed-by=autopilot-dispatcher`; for each, exactly
+  the cluster, ServiceAccount, image repository and tag prefix, command,
+  secret, SecretProviderClass and volumes `prowlaunch.Build` makes; no
+  `spec.namespace`, `refs`, init or ephemeral containers, host namespaces,
+  `envFrom`, credential secrets in the decoration config, or other utility
+  images; extra_refs only `main` of four org repos; only the annotations
+  `Build` sets (Prow copies a job's annotations to its pod, so no AppArmor,
+  seccomp or other pod annotation), with `karpenter.sh/do-not-disrupt` only as
+  `"true"` (both jobs carry it: API-made jobs miss Prow's
+  `default_decoration_configs`, and agent-plugin's generator sets it too).
+  UPDATE: only an abort of a running job it made (spec, labels, annotations, finalizers, ownerReferences
+  and every status field but `state` and `description` unchanged; old state
+  not `success`/`failure`/`aborted`/`error`; new state `aborted`).
+  `prowlaunch.TestAdmissionPolicyAbortIsOnlyAnAbort` checks the status fields
+  against the CRD.
+  `prowlaunch.TestAdmissionPolicyAllowsWhatBuildMakes` fails when `Build`
+  gains an annotation or secret volume the policy does not name.
+- **Residual with the policy applied.** The token can start the two workflows
+  for any args the policy does not check (service, resource, field), so a
+  stolen token can start up to "add-field on any controller" runs (5 h, e2e
+  pod, ack-agent fork PAT) and sdk-bump runs (ack-bot token). It can abort
+  only the Dispatcher's own jobs, and read their state. On this branch the
+  CREATE rules still leave free: env entries with a literal value (any name,
+  duplicates; for example `GH_HOST`, `HTTPS_PROXY`, `GIT_CONFIG_*`, which could
+  send the PAT off cluster), add-field's args, `securityContext`, `resources`
+  and `volumeMounts`, pod fields the policy does not name (`tolerations`,
+  `hostAliases`, `dnsConfig`, ...) and decoration fields such as `timeout` or
+  `censor_secrets`. Per-job env-name allowlists with pinned values (as dod's)
+  land in autopilot-lifecycle (#1235), next to dod's; this review must not be
+  signed off before they do.
+
+## sdk-bump holds ack-bot's token while it builds untrusted code
+
+An sdk-bump pod has the shared ack-bot PAT (`GITHUB_TOKEN`, and the
+`prow-secrets` CSI mount at `/etc/github`) and runs code nobody reviewed for
+this run: `go get` of the new SDK and its dependencies, `make build-controller`
+at the controller's pinned code-generator revision (its scripts, `go install`s),
+`go mod tidy`, and the controller's `go test ./...` in the dod build check.
+Since #1232 the binary keeps `GITHUB_TOKEN` out of every child's environment
+(`sdkbump.ChildEnv`), git runs with hooks, fsmonitor and the global config off,
+and the token reaches only the GitHub API client and `git push`. The sdk-bump push
+guard (only `autopilot/<svc>/sdk-bump`, always a draft PR) limits what the
+**binary** pushes. It is not a limit on the token: anything that executes in
+the pod as the same user can still read the CSI mount or the process
+environment and use the PAT with all of ack-bot's rights.
+
+So sdk-bump has its own write switch, `AUTOPILOT_SDK_BUMP_WRITE_ENABLED` in
+`autopilot-dispatch.tpl` (`"false"`): the launcher passes it to every sdk-bump
+job as `AUTOPILOT_SDK_BUMP_WRITE`. While it is `"false"`, bump and refresh runs
+are dry runs (no push, no PR edit) even with the launcher on and the service
+listed. It stays `"false"` until the two sdk-bump items in "Going live" are
+done. The periodic added in #1232 has the same exposure in its dry runs (it
+holds the token too); it never writes.
+
+## What the Dispatcher can launch (code-side controls)
+
+- **Allowlist** (`prowlaunch.Allowed`): `add-field` -> `agent-workflow-add-field`
+  (from `prow/agent-workflows/agent-workflows.yaml`, the same entry agent-plugin
+  uses) and `sdk-bump` -> `autopilot-sdk-bump` (defined in code, kept out of
+  `agent-workflows.yaml` so no `/agent` comment can start it with ack-bot's
+  token). `add-resource` and `address-feedback` are refused.
+- **Args**: every arg must be in the workflow's `required_args`/`optional_args`
+  and match a fixed shape (`prowlaunch` `validators`); `work-item` must be the
+  launch id's key hash; `change-class` must be the workflow's class. Args reach
+  the pod as container args or environment variables, never through a shell.
+  An item whose args or launch id fail these checks can never launch: it is
+  escalated `INVALID_LAUNCH_ARGS` at once (`dispatcher.ErrLaunchInvalid`) and
+  gives its lane slot back, so it cannot hold a slot tick after tick.
+- **Names**: the job name is the launch id
+  (`autopilot-<16 hex>-g<gen>-(r<run>|f<8 hex>)`), so Launch is idempotent and
+  adopts a job only when its `ack-autopilot/request` digest matches.
+- **Golden test**: `prowlaunch.TestAddFieldMatchesAgentPlugin` and agent-plugin's
+  `TestAutopilotGolden` pin the add-field job to what agent-plugin builds.
+
+## Log censoring
+
+Prow's sidecar censors the values of **secret volumes** mounted in the test
+container (`censor_secrets: true`); it does not read the Secrets Store CSI
+mounts.
+- `autopilot-sdk-bump` mounts `prowjob-github-pat-token` read-only at
+  `/etc/github-censor` for that reason, as the sdk-bump periodic and
+  `autopilot-dispatch` do; its `GITHUB_TOKEN` is censored in the logs. The
+  volume is mode 0400 (root only), as the periodic's, and the policy pins it.
+- `agent-workflow-add-field` is agent-plugin's job byte for byte (golden):
+  its `agent-github-pat-token` reaches the pod as an env var and through the
+  `agent-secrets` CSI mount only, so the sidecar does not censor it. That is
+  agent-plugin's behaviour today for every `/agent add-field`; changing it is
+  an agent-plugin change (and the golden moves with it). Reviewer: decide
+  whether it blocks going live.
+
+## Results are untrusted
+
+The agents share the pod and can write `agent-result.json`. So can other
+jobs: every Prow pod role (deployment, postsubmit, presubmit, periodic,
+workflow-runner, build-workflow-runner in
+`flux/ack/charts/ack-pod-identity-roles/templates/prow-iam-roles.yaml`) has
+`s3:Put*` and `s3:DeleteObject` on the whole logs bucket, so a presubmit
+running PR code could overwrite a run's result before the next tick. The
+identity fields are not secret (the launch id is the job name, the work item
+its hash). The Dispatcher:
+- reads at most 64 KiB (`dispatcher.MaxResultBytes`), from one key shape;
+- requires the file's `work_item`, `prow_job_id` and `workflow` to be the
+  job's;
+- cross-checks the outcome against the job's exit state (a failed job may only
+  report `failed`/`needs_human`, a succeeded one only
+  `pr_opened`/`pr_updated`/`completed_no_change`); a mismatch is retried as
+  `RESULT_STATE_MISMATCH` and nothing from the file reaches the ledger;
+- never lets an LLM run (add-field, add-resource) close its finding: its
+  `completed_no_change`, `needs_human` or `wont_fix:*` goes to ESCALATED for a
+  person, whatever the exit state, and is not retried;
+- retries a file it cannot use (too large, invalid, another job's) at once,
+  as a run's own failure, so it counts against `max_runs_per_item` with no
+  back-off; only a missing file or a job Prow could not run backs off, and a
+  newer schema escalates as `RESULT_SCHEMA_UNSUPPORTED`;
+- keeps only token-shaped reasons and PR links in the item's repo.
+
+Residual: an agent, or any job that can write the bucket, can still make a
+failed run look like a different failure, send an item to a person early, or
+name another PR in the item's repo. A forged `pr_opened` reaches only
+HUMAN_REVIEW, where a person looks at the PR. Before any gate acts on that PR,
+autopilot-lifecycle (#1235) checks it through the GitHub API: author is the
+lane's login, head branch is the item's, and the body's `Work-Item:` trailer is
+the item's key hash. Signing results (as the dod verdict is), or an IAM Deny on
+the result keys for every role but the job's own uploader, is the Phase 2 item.
+The gate-agreement record and the ledger's `links.pr` are the checks
+after that.
+
+## Launch ids are used once
+
+A launch id is consumed once the ledger records it (the item's claim and
+`links.prowjobs`; `attempts.runs` picks the next run's id). The launcher does
+not remember ids after Prow's sinker deletes a job; it need not: a claimed run
+whose job is gone reads as unknown, is reaped after its deadline plus grace,
+and the next run gets a new id (`dispatcher.TestTickNeverRelaunchesAGoneJob`).
+Refresh ids are recorded in the bump's `links.prowjobs` the same way. The gap
+is a tick whose ledger push is lost: the next tick repeats the same id and
+adopts the job while it exists (the sinker keeps jobs for days; a tick is 30
+minutes), and the inventory counts it against the caps.
+
+## Kill switches and caps
+
+| Switch | Who flips it | Effect |
+|---|---|---|
+| `AUTOPILOT_LAUNCHER_ENABLED` in `autopilot-dispatch.tpl` | test-infra PR | not `"true"`: the prow launcher is refused; nothing reconciled or launched |
+| `AUTOPILOT_SDK_BUMP_WRITE_ENABLED` in `autopilot-dispatch.tpl` | test-infra PR | not `"true"`: sdk-bump runs (bump and refresh) are dry runs; nothing pushed, no PR edited |
+| `launcher: shadow` in `policy/autopilot.yaml` | ack-private PR | no runs start; runs in flight report unknown and are reaped after deadline + grace |
+| `paused: true` | ack-private PR | no launches (runs in flight continue) |
+| `abort_inflight: true` | ack-private PR | every run in flight (and every orphan) is aborted on the next tick, its item ESCALATED `ABORTED_BY_POLICY`; nothing launches |
+| `paused_repos`, `services` | ack-private PR | per repo / per service |
+| delete the RoleBinding | cluster admin | every create, read and abort fails; the tick reports problems and changes nothing |
+
+Caps (`policy/budgets.yaml`) plus a code ceiling: the config-only
+lane never runs more than 2 at once whatever the budgets say. Runs in flight
+that no item claims (a lost ledger push) are counted against the caps, and if
+the run list cannot be read, nothing launches. A tick is at most 30 minutes
+apart, so the time to stop everything is one tick after the switch merges.
+
+## Blast radius (worst case per lane, Phase 1 caps)
+
+| Lane | At once | Per day | Each run can |
+|---|---|---|---|
+| config-only (add-field) | 2 | bounded by caps and `max_runs_per_item` | 5 h privileged e2e pod on the build cluster, not evicted by Karpenter (`do-not-disrupt`); push to the ack-agent fork; open a PR (human-merge); real-AWS e2e in the agent test account |
+| SDK-bump | 1 per repo | 5 (`max_sdk_bump_launches_per_day`) | 3 h on 8 CPU / 8 Gi, not evicted by Karpenter (`do-not-disrupt`); with `AUTOPILOT_SDK_BUMP_WRITE_ENABLED`, push `autopilot/<svc>/sdk-bump` with ack-bot's token and open a draft PR |
+| sdk-bump refresh | 1 per bump (none while one is in flight); outside the caps | one per change of a bump's dependents, plus at most 2 retries of a failed one | 30 min on 2 CPU / 4 Gi; with `AUTOPILOT_SDK_BUMP_WRITE_ENABLED`, edit the bump PR's body, labels, status and draft state |
+
+All PRs stay human-merge (Phases 1-4); the org rulesets make that a control.
+
+## Going live (all required, in order)
+
+- [ ] Org rulesets on `main` of every controller repo (bypass: Tide only), ack-bot not admin.
+- [ ] This review signed off by the builder-security reviewer.
+- [ ] Ledger writes on, with the dedicated token.
+- [ ] Run `prowlaunch`'s `TestKindRBACAndAdmissionPolicy` (`-tags kindintegration`, a throwaway kind cluster with the ProwJob CRD and these manifests) and attach its output, with the list of denied cases, to the enabling PR. CI does not evaluate the policy's CEL.
+- [ ] Apply `serviceaccount.yaml`, `rbac.yaml`, then `admission-policy.yaml` (values resolved; `kubectl apply --server-side`).
+- [ ] Verify the policy before anything else: as the ServiceAccount (`kubectl create token autopilot-dispatcher -n test-pods`), a create of a job with another image is denied, and `kubectl auth can-i --as=system:serviceaccount:test-pods:autopilot-dispatcher delete prowjobs -n prow` says no.
+- [ ] Apply `pod-identity.yaml` (values resolved) and wait for the ACK Role and PodIdentityAssociation to be synced.
+- [ ] Land the policy change (ack-private) before or with enabling: merging adds the `autopilot-dispatch` periodic, which reads the policy every 30 minutes; with no lane enabled it launches nothing.
+- [ ] test-infra PR: `serviceAccountName: autopilot-dispatcher` and `AUTOPILOT_LAUNCHER_ENABLED: "true"` in `autopilot-dispatch.tpl`; `make prow-gen`.
+- [ ] Watch one dry tick on the new ServiceAccount (`AUTOPILOT_LEDGER_WRITE` unchanged): no `problem inventory:` line, Status reads work.
+- [ ] The image bot has updated `prow/agent-workflows/agent-workflows.yaml` to the stack's add-resource tag (the one in `prow/agent-workflows/images_config.yaml`) before any lane is enabled in the policy. The committed file keeps the older tag until the image is built.
+- [ ] ack-private PR: `launcher: prow`, `services:` reduced to one low-risk service first.
+- [ ] Before `AUTOPILOT_SDK_BUMP_WRITE_ENABLED: "true"`: sdk-bump's build steps (regeneration, `go get`, `go mod tidy`, attribution-gen, crd-compat-check, the dod build check) run as the sandbox user with a clean environment, and only the root process holds the token (autopilot-lifecycle).
+- [ ] Before `AUTOPILOT_SDK_BUMP_WRITE_ENABLED: "true"`: sdk-bump has its own fine-grained token (Contents and Pull requests on the controller repos only; org admin), so a stolen token is bounded by GitHub, not by the binary.
+- [ ] After the first finished run: the next tick reads its `agent-result.json` with the new role (no `problem` line for it), and a GET of a key that does not exist under `logs/autopilot-sdk-bump/` answers 404, not 403 (the `s3:prefix` condition on `s3:ListBucket`). If staging shows 403, drop the condition (ListBucket on the bucket shows only key names Deck already serves).
+- [ ] After the first runs: check the Dispatcher's own logs upload (`OwnLogs` in `pod-identity.yaml` is the minimum Prow needs; widen only inside `logs/autopilot-dispatch/`).
+
+## Rollback
+
+`launcher: shadow` (ledger PR) or `AUTOPILOT_LAUNCHER_ENABLED: "false"` (test-infra
+PR) stops new runs; `abort_inflight: true` stops running ones. Deleting the
+RoleBinding is the cluster-side stop. Items left RUNNING are reaped after
+their deadline plus grace.
