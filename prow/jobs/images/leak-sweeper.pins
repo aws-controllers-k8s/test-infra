@@ -1,0 +1,9 @@
+# Pinned third-party binaries for Dockerfile.leak-sweeper. Sourced by the build, so
+# keep it to plain KEY=value lines. The sha256 values come from each release's
+# checksums file. To bump a pin, change the version and the sha256 together; the
+# build also verifies the aws-nuke checksums file with cosign (keyless, GitHub
+# Actions identity) and fails when the pinned sha256 is not listed in it.
+AWS_NUKE_VERSION=v3.69.1
+AWS_NUKE_LINUX_AMD64_SHA256=e906e646482269400d11545fdfef4be37708923f0bbaee31dc36224f01d40136
+COSIGN_VERSION=v3.1.7
+COSIGN_LINUX_AMD64_SHA256=51c91de4d1a42872db0067b48518175e8cb08f6c1d53c21bdc8cb1c552f53afe

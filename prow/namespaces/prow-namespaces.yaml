@@ -55,6 +55,15 @@ metadata:
 apiVersion: v1
 kind: ServiceAccount
 metadata:
+  name: sweeper-service-account
+  namespace: test-pods
+  annotations:
+    kustomize.toolkit.fluxcd.io/prune: disabled
+    helm.sh/resource-policy: keep
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
   name: prow-mirror-service-account
   namespace: test-pods
 

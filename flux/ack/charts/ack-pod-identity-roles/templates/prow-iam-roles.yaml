@@ -366,6 +366,76 @@ spec:
         ]
       }
 ---
+# Sweeper Role - used by the leak-sweeper periodic to clean up leaked resources in the
+# test accounts. It can only assume the per-account test roles and read the SSM parameters
+# that name them; the sweeper narrows each assumed session with an inline session policy.
+# Deliberately separate from prow-periodic-role so no other periodic gets these grants.
+apiVersion: iam.services.k8s.aws/v1alpha1
+kind: Role
+metadata:
+  name: prow-sweeper-role
+  annotations:
+    kustomize.toolkit.fluxcd.io/prune: disabled
+    helm.sh/resource-policy: keep
+spec:
+  name: {{ $stackName }}-prow-sweeper-role
+  assumeRolePolicyDocument: |
+    {
+      "Version": "2012-10-17",
+      "Statement": [
+        {
+          "Effect": "Allow",
+          "Principal": {
+            "Service": "pods.eks.amazonaws.com"
+          },
+          "Action": ["sts:AssumeRole", "sts:TagSession"]
+        }
+      ]
+    }
+  inlinePolicies:
+    S3Logs: |
+      {
+        "Version": "2012-10-17",
+        "Statement": [
+          {
+            "Effect": "Allow",
+            "Action": ["s3:Get*", "s3:List*", "s3:Put*", "s3:DeleteObject"],
+            "Resource": [
+              "arn:aws:s3:::{{ $stackName }}-prow-logs-{{ $accountId }}",
+              "arn:aws:s3:::{{ $stackName }}-prow-logs-{{ $accountId }}/*"
+            ]
+          }
+        ]
+      }
+    AssumeTestRoles: |
+      {
+        "Version": "2012-10-17",
+        "Statement": [
+          {
+            "Effect": "Allow",
+            "Action": ["sts:AssumeRole", "sts:TagSession"],
+            "Resource": [
+              "arn:*:iam::*:role/*-ack-test-role-DO-NOT-DELETE"
+            ]
+          }
+        ]
+      }
+    SSMTestRoles: |
+      {
+        "Version": "2012-10-17",
+        "Statement": [
+          {
+            "Effect": "Allow",
+            "Action": ["ssm:GetParameter"],
+            "Resource": [
+              "arn:aws:ssm:{{ $region }}:{{ $accountId }}:parameter/ack/prow/service_team_role/*",
+              "arn:aws:ssm:{{ $region }}:{{ $accountId }}:parameter/ack/prow/agent-e2e-role",
+              "arn:aws:ssm:{{ $region }}:{{ $accountId }}:parameter/ack/prow/leak_sweeper/blocklist_accounts"
+            ]
+          }
+        ]
+      }
+---
 # Workflow Runner Role - used by agent workflow job pods in test-pods
 # to mount the SecretProviderClass via the Secrets Store CSI driver.
 # Grants access to secrets needed by workflow jobs.
