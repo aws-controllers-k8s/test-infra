@@ -60,6 +60,7 @@ func TestRunCodegenOracle(t *testing.T) {
 	assert.ElementsMatch(t, []string{"state"}, pathKeys(pin.Status))
 	assert.Equal(t, []string{"CreateWidget", "DeleteWidget", "DescribeWidget"}, latest.Ops)
 	assert.Equal(t, "CreateWidget", latest.Create)
+	assert.Equal(t, "DescribeWidget", latest.Read, "the read sdkFind calls")
 
 	// The ReadOne-only Region is not generated: Status comes from Create.
 	assert.Equal(t, map[string]string{"priority": "Priority", "config.labels.value": "Config.Labels.Value"},

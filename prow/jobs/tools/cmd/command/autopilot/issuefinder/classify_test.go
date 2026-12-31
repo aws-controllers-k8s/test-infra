@@ -139,12 +139,42 @@ func TestClassifyNoBumpWhenNothingNeedsIt(t *testing.T) {
 }
 
 func TestClassifyConfigOnlyWork(t *testing.T) {
-	for _, work := range []string{"create-only", "not-generated"} {
+	for _, work := range []string{"create-only", "not-generated", "server-default"} {
 		l := modeField
 		l.Work = work
 		w := classify(t, l)["api-change|s3|Bucket|spec:Mode|needs-config"]
 		require.NotNil(t, w, work)
 		assert.Equal(t, "config-only", w.ChangeClass, work)
+	}
+}
+
+// The server-default mark rides on any needs-config Work and does not change
+// the classification Work gives; duplicate lines keep it in any order.
+func TestClassifyServerDefaultMark(t *testing.T) {
+	for work, class := range map[string]string{
+		"server-default": "config-only", "create-only": "config-only", "custom-update": "hand-written-code",
+	} {
+		l := modeField
+		l.Work, l.ServerDefault = work, true
+		w := classify(t, l)["api-change|s3|Bucket|spec:Mode|needs-config"]
+		require.NotNil(t, w, work)
+		assert.True(t, w.ServerDefault, work)
+		assert.Equal(t, work, w.DetectorWork)
+		assert.Equal(t, class, w.ChangeClass, work)
+	}
+
+	plain := classify(t, modeField, regenABAC)
+	assert.False(t, plain["api-change|s3|Bucket|spec:Mode|needs-config"].ServerDefault)
+	assert.False(t, plain["sdk-bump|s3|*|service/s3/v1.97.3"].ServerDefault)
+
+	marked := modeField
+	marked.ServerDefault = true
+	for _, lines := range [][]findingsblock.Line{{modeField, marked}, {marked, modeField}} {
+		items, skipped := Classify(findingsblock.Block{Header: s3Header, Lines: lines}, issue27)
+		require.Empty(t, skipped)
+		w := byKey(items)["api-change|s3|Bucket|spec:Mode|needs-config"]
+		require.NotNil(t, w)
+		assert.True(t, w.ServerDefault)
 	}
 }
 

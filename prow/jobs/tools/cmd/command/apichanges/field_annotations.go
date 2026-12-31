@@ -31,6 +31,9 @@ import (
 //   - A Status `W.X` reading back Spec field X is folded into X.
 //
 // Last, each field's operations are split into those that set and return it.
+//
+// The server-default check runs later, in markServerDefaults, after
+// reconcileWithCodegen.
 func annotateFields(latest *SmithyModel, in *ControllerInputs, findings []Finding) []Finding {
 	findings = foldReadBacks(latest, findings)
 
@@ -89,43 +92,176 @@ func annotateFields(latest *SmithyModel, in *ControllerInputs, findings []Findin
 	roles := newRoleIndex(latest, in.Config)
 	for i := range findings {
 		f := &findings[i]
-		if !isFieldCandidate(f.Class) {
+		if isFieldCandidate(f.Class) {
+			splitRoles(roles, in, declared, append(f.evidenceOps(), newOps[f.Kind]...), f)
+		}
+	}
+
+	return findings
+}
+
+// splitRoles sets a field's SetBy, ReadBy and ReturnedBy from ops and the
+// operations its resource's package calls.
+func splitRoles(roles *roleIndex, in *ControllerInputs, declared, ops []string, f *Finding) {
+	ops = append(slices.Clone(ops), in.calledOps(f.Kind)...)
+	slices.Sort(ops)
+	var setBy, readBy, returnedBy []string
+	for _, opID := range slices.Compact(ops) {
+		sdkPaths := f.sdkPaths(opID)
+		opTypes, _ := in.ClassifyOpWithOverrides(opID, declared)
+		_, set := roles.find(opID, false, f.Kind, f.Subject)
+		if !set {
+			_, set = roles.findSDKPath(opID, false, sdkPaths)
+		}
+		if set && canSet(opTypes, opID) {
+			setBy = append(setBy, opID)
+		}
+		path, ok := roles.find(opID, true, f.Kind, f.Subject)
+		if !ok {
+			path, ok = roles.findSDKPath(opID, true, sdkPaths)
+		}
+		if !ok {
 			continue
 		}
-		ops := append(append(f.evidenceOps(), newOps[f.Kind]...), in.calledOps(f.Kind)...)
-		slices.Sort(ops)
-		var setBy, readBy, returnedBy []string
-		for _, opID := range slices.Compact(ops) {
-			sdkPaths := f.sdkPaths(opID)
-			opTypes, _ := in.ClassifyOpWithOverrides(opID, declared)
-			_, set := roles.find(opID, false, f.Kind, f.Subject)
-			if !set {
-				_, set = roles.findSDKPath(opID, false, sdkPaths)
-			}
-			if set && canSet(opTypes, opID) {
-				setBy = append(setBy, opID)
-			}
-			path, ok := roles.find(opID, true, f.Kind, f.Subject)
-			if !ok {
-				path, ok = roles.findSDKPath(opID, true, sdkPaths)
-			}
-			if !ok {
-				continue
-			}
-			entry := opID
-			if path != "" {
-				entry += "=" + path
-			}
-			if isReadOp(opTypes, opID) {
-				readBy = append(readBy, entry)
-			} else {
-				returnedBy = append(returnedBy, entry)
+		entry := opID
+		if path != "" {
+			entry += "=" + path
+		}
+		if isReadOp(opTypes, opID) {
+			readBy = append(readBy, entry)
+		} else {
+			returnedBy = append(returnedBy, entry)
+		}
+	}
+	f.SetBy, f.ReadBy, f.ReturnedBy = newEvidence(setBy), newEvidence(readBy), newEvidence(returnedBy)
+}
+
+// splitCodegenRoles runs the role split for fields only code-generator reports
+// (codegenEvidence). annotateFields never saw them, so without it they have no
+// ReadBy and markServerDefaults could not flag them. Their operations are the
+// ones codegen maps onto the resource.
+func splitCodegenRoles(latest *SmithyModel, in *ControllerInputs, view *codegenView, findings []Finding) []Finding {
+	declared := []string{}
+	if in.Config != nil {
+		declared = in.Config.ResourceNames()
+	}
+	roles := newRoleIndex(latest, in.Config)
+	for i := range findings {
+		f := &findings[i]
+		if f.Evidence != codegenEvidence || !isFieldCandidate(f.Class) || f.SetBy != "" || f.ReadBy != "" {
+			continue
+		}
+		var ops []string
+		if view != nil {
+			if crd := view.latest[strings.ToLower(f.Kind)]; crd != nil {
+				ops = crd.Ops
 			}
 		}
-		f.SetBy, f.ReadBy, f.ReturnedBy = newEvidence(setBy), newEvidence(readBy), newEvidence(returnedBy)
+		splitRoles(roles, in, declared, ops, f)
 	}
 	return findings
 }
+
+// markServerDefaults sets ServerDefault on new Spec fields a read the
+// controller calls, or will call after regeneration, returns (see
+// serverDefaultRead and workServerDefault). It runs after
+// reconcileWithCodegen, because a field codegen does not add (workNotGenerated)
+// is not in the CRD and so cannot show a delta.
+//
+// A field with no other work gets workServerDefault. A field that already needs
+// other work (create-only, custom-update, ...) keeps it, and the mark and its
+// Detail carry the hazard, so the findings block and the gates see it whatever
+// the Work. is_immutable does not remove the hazard: codegen renders it as a
+// CEL transition rule (self == oldSelf), which allows nil to a value, so the
+// harm is the same delta on every existing resource.
+func markServerDefaults(in *ControllerInputs, view *codegenView, findings []Finding) []Finding {
+	for i := range findings {
+		f := &findings[i]
+		if f.Class != ClassSpecField || !f.NewSincePin || f.Work == workNotGenerated || !serverDefaultRead(in, view, *f) {
+			continue
+		}
+		f.ServerDefault = true
+		if f.Work == workNone {
+			f.Work = workServerDefault
+		}
+		if f.Detail == "" {
+			f.Detail = serverDefaultDetail
+		} else {
+			f.Detail += "; " + serverDefaultDetail
+		}
+	}
+	return findings
+}
+
+// serverDefaultShare counts the actionable Spec fields and how many of them
+// carry the server-default mark, for the per-service log line: the rule flags
+// most new Spec fields a read returns, and its reach should be measured.
+func serverDefaultShare(findings []Finding) (marked, spec int) {
+	for _, f := range actionable(findings) {
+		if f.Class == ClassSpecField {
+			spec++
+			if f.ServerDefault {
+				marked++
+			}
+		}
+	}
+	return marked, spec
+}
+
+// serverDefaultRead reports whether a ReadBy operation is one the resource's
+// package calls, or the one its generated sdkFind calls after regeneration
+// (codegenCRD.Read: a new ReadOne replaces the ReadMany called today). When the
+// package's calls are unknown, or include no read (scanUsedOps can miss reads
+// made through helpers), any read counts, so missing data cannot route a field
+// to regeneration. view may be nil.
+//
+// Only a read codegen fills the Spec field from counts: one returning it at the
+// top level or under the resource wrapper (an entry with no path), or at one of
+// its recorded SDK paths (a rename or folded wrapper). An `Op=Path` entry
+// roleIndex.find matched by name alone (`Entries.Color`) is a different, nested
+// member, which codegen does not copy into Spec.
+func serverDefaultRead(in *ControllerInputs, view *codegenView, f Finding) bool {
+	if f.ReadBy == "" {
+		return false
+	}
+	called := in.UsedOps[kindToResourceDir(f.Kind)]
+	generated := ""
+	if view != nil {
+		if crd := view.latest[strings.ToLower(f.Kind)]; crd != nil {
+			generated = crd.Read
+		}
+	}
+	declared := []string{}
+	if in.Config != nil {
+		declared = in.Config.ResourceNames()
+	}
+	known := false
+	for op := range called {
+		if opTypes, _ := in.ClassifyOpWithOverrides(op, declared); isReadOp(opTypes, op) {
+			known = true
+			break
+		}
+	}
+	for _, entry := range strings.Split(f.ReadBy, ",") {
+		op, path, nested := strings.Cut(entry, "=")
+		if nested && !slices.Contains(f.sdkPaths(op), path) {
+			continue
+		}
+		if !known || called[op] || op == generated {
+			return true
+		}
+	}
+	return false
+}
+
+// serverDefaultDetail explains workServerDefault for the issue. The rendered
+// bullet already names the read. compare.is_ignored comes first: the runtime
+// calls Update before it late-initializes, so late_initialize heals the CR only
+// after an Update with the field unset has succeeded.
+const serverDefaultDetail = "read back by the controller: if the service fills it in when it is unset, " +
+	"every existing resource shows a Spec delta after the upgrade and the controller calls Update; " +
+	"decide `compare.is_ignored`, `late_initialize` (only when the Update is generated and harmless " +
+	"with no change, since Update runs before late initialization), or that it has no server default"
 
 // roleIndex answers where an operation's request or response carries a field,
 // caching each shape walk since every field is checked against every used operation.

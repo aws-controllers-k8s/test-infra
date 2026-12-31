@@ -18,6 +18,7 @@ package issuefinder
 import (
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -34,8 +35,9 @@ const source = "api-change"
 // for a field sent beside one that custom code reconciles, so adding it means
 // updating that hook.
 var configOnlyWork = map[string]bool{
-	"create-only":   true, // is_immutable
-	"not-generated": true, // a from: field codegen does not add itself
+	"create-only":    true, // is_immutable
+	"not-generated":  true, // a from: field codegen does not add itself
+	"server-default": true, // compare.is_ignored, late_initialize, or no default
 }
 
 // classToken shortens a detector FindingClass name for use in a key.
@@ -132,7 +134,11 @@ const (
 // hold no "|". Work is not part of any key; a needs-config line whose Work is
 // not valid text is classified hand-written-code with an empty DetectorWork.
 // Lines with the same key collapse to one item; the line that sorts first wins,
-// so the result does not depend on line order. Classify sets no state or
+// so the result does not depend on line order, except that the item keeps the
+// server-default mark if any of them has it.
+//
+// A needs-config item carries the line's server-default mark in ServerDefault,
+// whatever its Work; see ledger.WorkItem.ServerDefault. Classify sets no state or
 // history; Ingest does.
 func Classify(b findingsblock.Block, issueURL string) (items []*ledger.WorkItem, skipped []string) {
 	svc := b.Service
@@ -153,15 +159,15 @@ func Classify(b findingsblock.Block, issueURL string) (items []*ledger.WorkItem,
 	lines := slices.Clone(b.Lines)
 	slices.SortStableFunc(lines, func(x, y findingsblock.Line) int {
 		return slices.Compare(
-			[]string{x.Class, x.Kind, x.Subject, x.Bucket, x.Work},
-			[]string{y.Class, y.Kind, y.Subject, y.Bucket, y.Work})
+			[]string{x.Class, x.Kind, x.Subject, x.Bucket, x.Work, strconv.FormatBool(x.ServerDefault)},
+			[]string{y.Class, y.Kind, y.Subject, y.Bucket, y.Work, strconv.FormatBool(y.ServerDefault)})
 	})
 
 	// The bump key comes from the header alone.
 	bumpKey := fmt.Sprintf("sdk-bump|%s|*|%s", svc, b.To)
 	bumpOK := validSegment(svc, b.To)
 
-	seen := map[string]bool{}
+	seen := map[string]*ledger.WorkItem{}
 	needsBump := b.Omitted > 0
 	var regen []string
 	for _, l := range lines {
@@ -196,6 +202,7 @@ func Classify(b findingsblock.Block, issueURL string) (items []*ledger.WorkItem,
 					w.ChangeClass = "config-only"
 				}
 			}
+			w.ServerDefault = l.ServerDefault
 			w.AutonomyLevel, w.PriorityBand = "human-merge", 4
 			w.DependsOn = []string{bumpKey}
 		case findingsblock.BucketNewResource:
@@ -232,10 +239,11 @@ func Classify(b findingsblock.Block, issueURL string) (items []*ledger.WorkItem,
 			skip(fmt.Sprintf("item %q", w.Key), reasonText+` or contains "|"`)
 			continue
 		}
-		if seen[w.Key] {
+		if prev := seen[w.Key]; prev != nil {
+			prev.ServerDefault = prev.ServerDefault || w.ServerDefault
 			continue
 		}
-		seen[w.Key] = true
+		seen[w.Key] = w
 		items = append(items, w)
 	}
 

@@ -1223,8 +1223,8 @@ func TestRenderIssueBody(t *testing.T) {
 		"- `ResetWidget`\n" +
 		"\n" +
 		"<!-- ack-api-change-findings v1 service=\"demo\" from=\"v1.41.5\" to=\"v1.44.0\" count=2 omitted=0\n" +
-		"\"new-resource\"|\"Gizmo\"|\"Gizmo\"|\"new-resource\"|\"\"\n" +
-		"\"spec-field\"|\"Widget\"|\"Description\"|\"regen\"|\"\"\n" +
+		"\"new-resource\"|\"Gizmo\"|\"Gizmo\"|\"new-resource\"|\"\"|\"\"\n" +
+		"\"spec-field\"|\"Widget\"|\"Description\"|\"regen\"|\"\"|\"\"\n" +
 		"-->\n" +
 		"---\n" +
 		"Compared aws-sdk-go-v2 v1.41.5 -> v1.44.0 with code-generator " + codeGeneratorVersion + "\n" +
