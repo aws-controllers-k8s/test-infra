@@ -1,0 +1,153 @@
+#!/usr/bin/env bash
+# Runs ack-dod (ack-build-tools autopilot dod) on the controller PR a Prow
+# job checked out, the way the sdk-bump workflow does in-process. Writes
+# $ARTIFACTS/verdict.json and $ARTIFACTS/gate-verdict.txt (or, with
+# AUTOPILOT_DOD_CHECKS=exec, $ARTIFACTS/exec-result.json) and exits with dod's
+# code: 0 pass, 1 fail, 2 no verdict, 3 pending (static: the checks that ran
+# passed; build and regen-clean are delegated and must pass in their own job).
+#
+# No Prow job runs this script yet; the default (AUTOPILOT_DOD_CHECKS=all) is
+# for running every check by hand on a checkout.
+#
+# Environment:
+#   SERVICE                    service alias (required)
+#   PULL_BASE_SHA              the PR's base commit (set by Prow; required)
+#   PULL_PULL_SHA              the PR's head commit (set by Prow; required).
+#                              Prow's checkout HEAD is a merge commit, so it
+#                              is never used as the head.
+#   JOB_SPEC                   Prow's job spec; .refs.pulls[0].author is the
+#                              PR author, .refs.org/.refs.repo the controller
+#                              repository (required)
+#   ARTIFACTS                  where the verdict goes (set by Prow)
+#   AUTOPILOT_DOD_CLASS        change class (required)
+#   AUTOPILOT_DOD_WORK_ITEM    ledger key hash (required)
+#                              Both come from the ledger through the job's
+#                              trigger, never from the PR's commits
+#                              or body, which the PR author controls. Until
+#                              the launcher supplies them, the job gives no verdict.
+#   AUTOPILOT_DOD_BOT_LOGIN    GitHub login of the autopilot bot (default
+#                              ack-bot); the PR author decides "autopilot PR"
+#   AUTOPILOT_DOD_BOT_EMAIL    author email of autopilot commits
+#                              (default ack-bot@users.noreply.github.com;
+#                              ack-bot's GitHub noreply address
+#                              82905295+ack-bot@… is always accepted too)
+#   AUTOPILOT_DOD_PR_BODY_FILE the PR description to scan for leaks (default:
+#                              fetched anonymously from the GitHub API; not
+#                              read with AUTOPILOT_DOD_CHECKS=exec)
+#   AUTOPILOT_DOD_CHECKS       dod --checks (default all): all runs every
+#                              check here; static runs
+#                              no PR code (no regeneration, no go over the
+#                              PR; besides git only crd-compat-check, and the
+#                              SDK model fetched as data) and delegates build
+#                              and regen-clean; exec runs only those two and
+#                              writes an unsigned exec-result.json that no
+#                              gate trusts
+#   AUTOPILOT_DOD_ACK_GENERATE
+#                              static only: a prebuilt ack-generate for
+#                              crd-compat-check (default: built from the
+#                              code-generator checkout, as all does)
+#   AUTOPILOT_DOD_CRD_COMPAT_JSON
+#                              static only: the ack.crd-compat/v1 document
+#                              for this head (dod --crd-compat-json), instead
+#                              of running crd-compat-check
+#   AUTOPILOT_DOD_DELEGATED_REF
+#                              static only: where the delegated checks run,
+#                              recorded in the verdict (dod --delegated-ref)
+#
+# dod itself needs no credentials, but with all or exec the build check runs
+# the PR's code (go build/vet/test) with whatever the caller's environment
+# holds, in the same container that writes the verdict or exec result. An
+# unsigned verdict from all is therefore advisory, and an exec result is never
+# trusted, whoever runs it.
+set -euo pipefail
+
+DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+TEST_INFRA_DIR="$(cd "$DIR/.." && pwd)"
+WORKSPACE_DIR="$(cd "$TEST_INFRA_DIR/.." && pwd)"
+CODEGEN_DIR="$WORKSPACE_DIR/code-generator"
+RUNTIME_DIR="$WORKSPACE_DIR/runtime"
+# No verdict (exit 2) when an input is missing.
+die() { echo "autopilot-dod: $*" >&2; exit 2; }
+CHECKS="${AUTOPILOT_DOD_CHECKS:-all}"
+case "$CHECKS" in
+  all|static|exec) ;;
+  *) die "AUTOPILOT_DOD_CHECKS must be all, static or exec, not '$CHECKS'" ;;
+esac
+if [ "$CHECKS" != static ] && { [ -n "${AUTOPILOT_DOD_CRD_COMPAT_JSON:-}" ] || [ -n "${AUTOPILOT_DOD_DELEGATED_REF:-}" ] || [ -n "${AUTOPILOT_DOD_ACK_GENERATE:-}" ]; }; then
+  die "AUTOPILOT_DOD_ACK_GENERATE, AUTOPILOT_DOD_CRD_COMPAT_JSON and AUTOPILOT_DOD_DELEGATED_REF are for AUTOPILOT_DOD_CHECKS=static"
+fi
+if [ -n "${AUTOPILOT_DOD_ACK_GENERATE:-}" ] && [ -n "${AUTOPILOT_DOD_CRD_COMPAT_JSON:-}" ]; then
+  die "give AUTOPILOT_DOD_ACK_GENERATE or AUTOPILOT_DOD_CRD_COMPAT_JSON, not both"
+fi
+[ -n "${SERVICE:-}" ] || die "SERVICE must be set"
+[ -n "${PULL_BASE_SHA:-}" ] || die "PULL_BASE_SHA must be set"
+TARGET_DIR="$WORKSPACE_DIR/${SERVICE}-controller"
+ARTIFACTS="${ARTIFACTS:-/tmp/artifacts}"
+mkdir -p "$ARTIFACTS"
+
+[ -n "${PULL_PULL_SHA:-}" ] || die "PULL_PULL_SHA must be set"
+[ -n "${AUTOPILOT_DOD_CLASS:-}" ] || die "AUTOPILOT_DOD_CLASS must be set (from the ledger)"
+[ -n "${AUTOPILOT_DOD_WORK_ITEM:-}" ] || die "AUTOPILOT_DOD_WORK_ITEM must be set (from the ledger)"
+PR_AUTHOR="$(jq -r '.refs.pulls[0].author // empty' <<<"${JOB_SPEC:-}")" || die "JOB_SPEC is not JSON"
+[ -n "$PR_AUTHOR" ] || die "JOB_SPEC has no PR author"
+PR_NUMBER="$(jq -r '.refs.pulls[0].number // empty' <<<"${JOB_SPEC:-}")"
+# The repository Prow checked out, never a hard-coded org (a fork's Prow).
+ORG="$(jq -r '.refs.org // empty' <<<"${JOB_SPEC:-}")"
+REPO="$(jq -r '.refs.repo // empty' <<<"${JOB_SPEC:-}")"
+name_re='^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$'
+[[ "$ORG" =~ $name_re ]] || die "JOB_SPEC .refs.org ${ORG@Q} is not a GitHub owner"
+[[ "$REPO" =~ $name_re ]] || die "JOB_SPEC .refs.repo ${REPO@Q} is not a GitHub repository"
+
+PR_BODY="${AUTOPILOT_DOD_PR_BODY_FILE:-}"
+if [ -z "$PR_BODY" ] && [ "$CHECKS" != exec ]; then
+  [[ "$PR_NUMBER" =~ ^[0-9]+$ ]] || die "JOB_SPEC has no PR number"
+  PR_BODY="$ARTIFACTS/pr-body.md"
+  curl -fsSL --retry 3 "https://api.github.com/repos/${ORG}/${REPO}/pulls/${PR_NUMBER}" \
+    | jq -r '.body // ""' > "$PR_BODY" || die "could not read the PR body"
+fi
+
+(cd "$TEST_INFRA_DIR" && go build -mod=mod -o /tmp/ack-build-tools ./prow/jobs/tools/cmd) || die "could not build ack-build-tools"
+
+args=(autopilot dod --checks "$CHECKS"
+  --repo-dir "$TARGET_DIR" --repo "${ORG}/${REPO}" --service "$SERVICE"
+  --base-ref "$PULL_BASE_SHA" --head-ref "$PULL_PULL_SHA" --change-class "$AUTOPILOT_DOD_CLASS"
+  --work-item "$AUTOPILOT_DOD_WORK_ITEM"
+  --pr-author "$PR_AUTHOR" --bot-login "${AUTOPILOT_DOD_BOT_LOGIN:-ack-bot}"
+  --bot-email "${AUTOPILOT_DOD_BOT_EMAIL:-ack-bot@users.noreply.github.com}"
+  --bot-email 82905295+ack-bot@users.noreply.github.com)
+case "$CHECKS" in
+  all)
+    make -C "$CODEGEN_DIR" build-ack-generate || die "could not build ack-generate"
+    args+=(--pr-body-file "$PR_BODY"
+      --codegen-dir "$CODEGEN_DIR" --runtime-dir "$RUNTIME_DIR"
+      --ack-generate "$CODEGEN_DIR/bin/ack-generate"
+      --verdict-out "$ARTIFACTS/verdict.json" --trailer-out "$ARTIFACTS/gate-verdict.txt")
+    ;;
+  static)
+    # No regeneration and no go over the PR: no --codegen-dir/--runtime-dir.
+    # crd-compat-check (a code-generator build, not PR code) only parses the
+    # PR's CRD YAML; dod fetches the SDK model into its cache as data.
+    args+=(--pr-body-file "$PR_BODY"
+      --verdict-out "$ARTIFACTS/verdict.json" --trailer-out "$ARTIFACTS/gate-verdict.txt")
+    if [ -n "${AUTOPILOT_DOD_CRD_COMPAT_JSON:-}" ]; then
+      args+=(--crd-compat-json "$AUTOPILOT_DOD_CRD_COMPAT_JSON")
+    elif [ -n "${AUTOPILOT_DOD_ACK_GENERATE:-}" ]; then
+      args+=(--ack-generate "$AUTOPILOT_DOD_ACK_GENERATE")
+    else
+      make -C "$CODEGEN_DIR" build-ack-generate || die "could not build ack-generate"
+      args+=(--ack-generate "$CODEGEN_DIR/bin/ack-generate")
+    fi
+    [ -z "${AUTOPILOT_DOD_DELEGATED_REF:-}" ] || args+=(--delegated-ref "$AUTOPILOT_DOD_DELEGATED_REF")
+    ;;
+  exec)
+    args+=(--codegen-dir "$CODEGEN_DIR" --runtime-dir "$RUNTIME_DIR"
+      --exec-result-out "$ARTIFACTS/exec-result.json")
+    ;;
+esac
+
+set +e
+/tmp/ack-build-tools "${args[@]}"
+code=$?
+set -e
+echo "ack-dod --checks $CHECKS exit code $code (0 pass, 1 fail, 2 no verdict, 3 pending)"
+exit "$code"
