@@ -17,6 +17,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -106,6 +108,14 @@ func TestReconcileUnknownOutcomeKeptVerbatim(t *testing.T) {
 	w, _ := runWith(t, 1, 3, finished("wont_fix:bogus", "", ""))
 	assert.Equal(t, ledger.Escalated, w.State)
 	assert.Equal(t, &ledger.Verdict{Outcome: "needs_human", Reason: `UNKNOWN_VERDICT "wont_fix:bogus"`}, w.Verdict)
+}
+
+// pr_updated is a valid run outcome (address-feedback) but not a work-item
+// verdict, so the Dispatcher escalates it verbatim rather than accept it.
+func TestReconcilePRUpdatedEscalates(t *testing.T) {
+	w, _ := runWith(t, 1, 3, finished("pr_updated", "", "https://github.com/aws-controllers-k8s/s3-controller/pull/1"))
+	assert.Equal(t, ledger.Escalated, w.State)
+	assert.Equal(t, &ledger.Verdict{Outcome: "needs_human", Reason: `UNKNOWN_VERDICT "pr_updated"`}, w.Verdict)
 }
 
 func TestReconcileFailedRequeuesThenEscalates(t *testing.T) {
@@ -329,12 +339,114 @@ func TestReconcileReapedRunBacksOff(t *testing.T) {
 }
 
 func TestReconcileWorkFailureHasNoBackoff(t *testing.T) {
-	// A run that reports "failed" did its work and failed: no back-off, and
-	// no new generation once max_runs_per_item is used up.
-	w, _ := runWith(t, 1, 3, finished("failed", "TESTS_RED", ""))
-	assert.Equal(t, ledger.Queued, w.State)
-	assert.Empty(t, w.NotBefore)
-	w, _ = runWith(t, 3, 3, finished("failed", "TESTS_RED", ""))
+	// A run that reports "failed" with an agent-work reason, or a reason
+	// nobody classified, did its work and failed: no back-off, and no new
+	// generation once max_runs_per_item is used up.
+	for _, reason := range []string{"TESTS_RED", "REVIEW_NOT_APPROVED", "REVIEWER_NO_VERDICT", "E2E_FAIL", "E2E_SKIPPED", ""} {
+		w, _ := runWith(t, 1, 3, finished("failed", reason, ""))
+		assert.Equal(t, ledger.Queued, w.State, reason)
+		assert.Empty(t, w.NotBefore, reason)
+		w, _ = runWith(t, 3, 3, finished("failed", reason, ""))
+		assert.Equal(t, ledger.Escalated, w.State, reason)
+		assert.Equal(t, "ATTEMPTS_EXHAUSTED", last(w).Reason, reason)
+		assert.Equal(t, 1, w.Generation, reason)
+	}
+}
+
+func TestReconcileInfraReasonBacksOff(t *testing.T) {
+	// A run that reports "failed" with an infrastructure reason backs off
+	// like a job with no verdict, and keeps its reason.
+	for _, reason := range []string{"JOB_INCOMPLETE", "PUSH_FAILED", "MODEL_UNAVAILABLE", "E2E_SETUP_FAILED"} {
+		w, _ := runWith(t, 1, 3, finished("failed", reason, ""))
+		assert.Equal(t, ledger.Queued, w.State, reason)
+		assert.Equal(t, "RETRY "+reason, last(w).Reason)
+		assert.Equal(t, "2026-11-12T10:00:00Z", w.NotBefore, reason)
+
+		w, _ = runWith(t, 3, 3, finished("failed", reason, ""))
+		assert.Equal(t, ledger.Queued, w.State, reason)
+		assert.Equal(t, "NEW_GENERATION 2 "+reason, last(w).Reason)
+		assert.Equal(t, 2, w.Generation, reason)
+		assert.Equal(t, "2026-11-13T09:00:00Z", w.NotBefore, reason)
+	}
+}
+
+func TestReconcileInfraReasonOnlyForFailed(t *testing.T) {
+	// The classification applies only to "failed": a needs_human run with an
+	// infrastructure-looking reason still goes to a person.
+	w, _ := runWith(t, 1, 3, finished("needs_human", "PUSH_FAILED", ""))
 	assert.Equal(t, ledger.Escalated, w.State)
-	assert.Equal(t, 1, w.Generation)
+	assert.Empty(t, w.NotBefore)
+}
+
+func TestReconcileRecordsUsage(t *testing.T) {
+	st := &Status{Phase: PhaseFinished, Result: &RunResult{Outcome: "failed", Reason: "E2E_FAIL", Tokens: 900, E2ERuns: 2}}
+	w, _ := runWith(t, 1, 3, st)
+	require.NotNil(t, w.Usage)
+	assert.Equal(t, int64(900), w.Usage.Tokens)
+	assert.Equal(t, 2, w.Usage.E2ERuns)
+}
+
+func TestReconcileAccumulatesUsage(t *testing.T) {
+	w := running(item(bumpKey, "SDK-bump", ledger.Queued), "2026-11-12T08:30:00Z", 1, 3)
+	w.Usage = &ledger.Usage{Tokens: 1000, E2ERuns: 1}
+	f := &fakeLauncher{statuses: map[string]Status{w.Claim.LaunchID: {Phase: PhaseFinished, Result: &RunResult{Outcome: "failed", Reason: "E2E_FAIL", Tokens: 900, E2ERuns: 2}}}}
+	items := ledgerOf(w)
+	reconcile(context.Background(), items, f, testPolicy(t).Budgets, now)
+	assertLints(t, items)
+	require.NotNil(t, w.Usage)
+	assert.Equal(t, int64(1900), w.Usage.Tokens)
+	assert.Equal(t, 3, w.Usage.E2ERuns)
+}
+
+func TestAddUsageSaturates(t *testing.T) {
+	w := &ledger.WorkItem{Usage: &ledger.Usage{Tokens: math.MaxInt64 - 10, E2ERuns: math.MaxInt - 1}}
+	addUsage(w, RunResult{Tokens: 1 << 40, E2ERuns: 1000})
+	assert.Equal(t, int64(math.MaxInt64), w.Usage.Tokens)
+	assert.Equal(t, math.MaxInt, w.Usage.E2ERuns)
+	addUsage(w, RunResult{Tokens: 5, E2ERuns: 5})
+	assert.Equal(t, int64(math.MaxInt64), w.Usage.Tokens)
+	assert.Equal(t, math.MaxInt, w.Usage.E2ERuns)
+}
+
+func TestReconcileNoUsageLeavesFieldUnset(t *testing.T) {
+	w, _ := runWith(t, 1, 3, finished("completed_no_change", "", ""))
+	assert.Nil(t, w.Usage)
+}
+
+func TestReconcileGoldenResults(t *testing.T) {
+	// The golden files result.py's tests write byte for byte, applied as
+	// reconcile would.
+	for _, tc := range []struct {
+		file      string
+		state     ledger.State
+		reason    string
+		notBefore string
+	}{
+		// The file prow-job.sh creates: the job died before recording
+		// anything, an infrastructure failure.
+		{"agent-result-v1-incomplete.json", ledger.Queued, "RETRY JOB_INCOMPLETE", "2026-11-12T10:00:00Z"},
+		// A Dispatcher run that changed nothing goes to a person.
+		{"agent-result-v1-needs-human.json", ledger.Escalated, "NO_CODE_CHANGE", ""},
+	} {
+		t.Run(tc.file, func(t *testing.T) {
+			data, err := os.ReadFile("testdata/" + tc.file)
+			require.NoError(t, err)
+			r, err := ParseResult(data, "sha256:0123456789abcdef")
+			require.NoError(t, err)
+			w, _ := runWith(t, 1, 3, &Status{Phase: PhaseFinished, Result: &r})
+			assert.Equal(t, tc.state, w.State)
+			assert.Equal(t, tc.reason, last(w).Reason)
+			assert.Equal(t, tc.notBefore, w.NotBefore)
+		})
+	}
+
+	// A /agent run's no-change file has no work item: only ParseResultAny
+	// reads it, so a Dispatcher can never apply it to an item.
+	data, err := os.ReadFile("testdata/agent-result-v1-no-change.json")
+	require.NoError(t, err)
+	_, err = ParseResult(data, "sha256:0123456789abcdef")
+	assert.ErrorContains(t, err, "work item")
+	r, err := ParseResultAny(data)
+	require.NoError(t, err)
+	assert.Equal(t, RunResult{Outcome: OutcomeNoChange, Reason: "NO_CODE_CHANGE"}, r)
 }

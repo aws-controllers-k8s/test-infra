@@ -1,0 +1,22 @@
+{
+  "e2e": {
+    "attempts": 0,
+    "status": "NOT_RUN"
+  },
+  "iterations": {
+    "impl": 0,
+    "replan": 0
+  },
+  "outcome": "completed_no_change",
+  "pr": "",
+  "prow_job_id": "b2f1c3d4-0000-4000-8000-000000000001",
+  "reason": "NO_CODE_CHANGE",
+  "schema": "ack.autopilot.result/v1",
+  "tokens": {
+    "input": 0,
+    "output": 0,
+    "total": 0
+  },
+  "work_item": "",
+  "workflow": "add-field"
+}
