@@ -70,6 +70,7 @@ func TestBuildRefuses(t *testing.T) {
 		"bad sdk-to":                {withArgs(goldenSDKBump, func(a map[string]string) { a["sdk-to"] = "v1.2.3" }), `"sdk-to" has a value`},
 		"bad mode":                  {withArgs(goldenSDKBump, func(a map[string]string) { a["mode"] = "push" }), `"mode" has a value`},
 		"unknown detector work":     {withArgs(goldenAddField, func(a map[string]string) { a["detector-work"] = "from-sibling" }), `"detector-work" has a value`},
+		"bad server-default mark":   {withArgs(goldenAddField, func(a map[string]string) { a["server-default"] = "yes" }), `"server-default" has a value`},
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, err := c.Build(testConfig, tc.req)

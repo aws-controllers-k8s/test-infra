@@ -55,6 +55,9 @@ type Action struct {
 	// oldest first, excluding the one Update or Unchanged names. Nothing
 	// deletes them; the caller reports them.
 	Duplicates []int64
+	// LaunchID names the triage proposal a triage comment is for; empty for
+	// the status comment.
+	LaunchID string
 }
 
 // Render lists items (those whose view issue this is), sorted by key. It uses
@@ -73,6 +76,24 @@ func Render(items []*ledger.WorkItem) string {
 		if ledger.PRInRepo(w.Repo, w.Links.PR) {
 			line += " " + w.Links.PR
 		}
+		if t := w.Triage; t != nil {
+			switch {
+			case t.Claim != nil:
+				line += " triage `running`"
+			case t.Proposal != nil && t.Review == nil:
+				line += fmt.Sprintf(" triage `%s` `pending`", code(t.Proposal.Decision))
+			case t.Proposal != nil:
+				line += fmt.Sprintf(" triage `%s` `%s`", code(t.Proposal.Decision), code(t.Review.Outcome))
+			case t.Failed != "":
+				line += fmt.Sprintf(" triage `failed` `%s`", code(t.Failed))
+				if e, ok := t.LastFailed(); ok {
+					line += fmt.Sprintf(" (to run it again: `/autopilot triage retry %s`)", code(e.LaunchID))
+				}
+			case t.NotBefore != "":
+				// Backing off after an infrastructure failure.
+				line += fmt.Sprintf(" triage `retry` `%s`", code(t.NotBefore))
+			}
+		}
 		if v := w.Verdict; v != nil {
 			line += fmt.Sprintf(" (`%s` `%s`)", code(v.Outcome), code(v.Reason))
 		}
@@ -87,7 +108,8 @@ func Render(items []*ledger.WorkItem) string {
 }
 
 // code makes s safe inside a single-backtick code span on one line: backticks
-// become apostrophes and every control character (a newline, say) a space.
+// become apostrophes, every control character (a newline, say) a space, and
+// format characters (bidi overrides, zero-width characters) are dropped.
 func code(s string) string {
 	return strings.Map(func(r rune) rune {
 		switch {
@@ -95,6 +117,8 @@ func code(s string) string {
 			return '\''
 		case unicode.IsControl(r):
 			return ' '
+		case unicode.Is(unicode.Cf, r):
+			return -1
 		}
 		return r
 	}, s)
